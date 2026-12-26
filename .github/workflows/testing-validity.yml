@@ -381,7 +381,7 @@ jobs:
             -R '^(inspector_preflush_shutdown|inspector_service_security|inspector_execution_isolation|worker_binary_audit|worker_binary_audit_negative_controls)$'
           nodebug_app="${nodebug_build}/inspect-off-app"
           mkdir -p "${nodebug_app}"
-          printf '{"apiVersion":"workerlet/app-v2"}\n' > "${nodebug_app}/workerlet.json"
+          printf '{"apiVersion":"workerlet/app-v4"}\n' > "${nodebug_app}/workerlet.json"
           printf 'export default { fetch() { return new Response("ok"); } };\n' > "${nodebug_app}/bundle.mjs"
           set +e
           inspect_err="$(timeout 15 "${nodebug_build}/workerlet" \

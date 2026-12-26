@@ -142,7 +142,7 @@ jobs:
           app_dir="${RUNNER_TEMP}/cdp-smoke-app"
           mkdir -p "${app_dir}"
           cat > "${app_dir}/workerlet.json" <<'EOF'
-          {"apiVersion":"workerlet/app-v3","entry":"bundle.mjs"}
+          {"apiVersion":"workerlet/app-v4","entry":"bundle.mjs"}
           EOF
           cat > "${app_dir}/bundle.mjs" <<'EOF'
           export default {

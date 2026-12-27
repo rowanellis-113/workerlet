@@ -7,56 +7,60 @@ includes a verifier for all eight routes.
 
 ## 1. Inbound WebSockets (`WebSocketPair`)
 
-Create a connected `[client, server]` pair, call `server.accept()` on the
-worker-held endpoint, and return the paired `client` endpoint in a `101`
-`Response`:
+Use the [local app setup](run-application.md#run-the-local-host) and save this
+handler as `bundle.mjs`. It accepts a WebSocket upgrade, echoes text and
+binary frames, and returns 426 for ordinary HTTP requests.
 
 ```js
 export default {
-  fetch(request, env, ctx) {
+  fetch(request) {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('Upgrade required', { status: 426 });
     }
-    const [client, server] = Object.values(new WebSocketPair());
+
+    const [client, server] = new WebSocketPair();
     server.accept();
     server.binaryType = 'arraybuffer';
-
     server.addEventListener('message', (event) => {
       server.send(event.data);
     });
-
-    // On workerlet/app-v4 Module Workers, ctx.waitUntil() tail work runs
-    // independently of the retained 101 WebSocket lifetime.
-    ctx?.waitUntil?.(Promise.resolve());
 
     return new Response(null, { status: 101, webSocket: client });
   },
 };
 ```
 
+With the Host listening on port 8080, run this in a second terminal with
+Node.js 24 and Bash. Expect `hello` and close code `1000`.
+
+```sh
+node --input-type=module <<'JS'
+const ws = new WebSocket('ws://127.0.0.1:8080/');
+ws.onopen = () => ws.send('hello');
+ws.onmessage = (event) => {
+  console.log(event.data);
+  ws.close(1000);
+};
+ws.onclose = (event) => console.log(event.code);
+JS
+```
+
 ### Important inbound behaviors
 
-- **Default `binaryType`:** under the pinned workerd `2026-08-20` profile,
-  `binaryType` defaults to `"blob"`. Set `server.binaryType = 'arraybuffer'`
-  when you want incoming binary frames as `ArrayBuffer` without allocating a
-  `Blob`. Invalid assignments are ignored and preserve the current mode.
-- **Subprotocol negotiation:** inspect `request.headers.get('sec-websocket-protocol')`
-  and include the chosen protocol in the `101` `Response` `headers`.
-- **Graceful half-open drain (`allowHalfOpen`):** call
-  `server.accept({ allowHalfOpen: true })` to send a final message from the
-  `close` handler after observing the peer's clean Close frame before calling
-  reciprocal `server.close(1000, 'done')`.
-- **Delayed `accept()`:** returning `101` before `server.accept()` buffers early
-  incoming frames in order until `accept()` runs (provisional coupling is
-  bounded by the earlier of the request deadline and 10 seconds).
-- **Retained connection lifetime &amp; `ctx.waitUntil()` dual-branch (`workerlet/app-v4`):** once upgraded, an inbound WebSocket can live
-  beyond the initial HTTP response as a bounded Host-owned duplex connection,
-  and active WebSocket sessions are exempt from elastic idle eviction. On
-  `workerlet/app-v4` Module Workers, `ctx.waitUntil()` tail work settles on its own
-  `request.tailTimeout` branch without closing the upgraded WebSocket.
-- **Fail-closed `Response` checks:** coupling a `webSocket` to a non-`101`
-  status throws `RangeError`, a non-empty body on `101` is rejected, and
-  cloning an upgraded `101` `Response` is rejected.
+**Known issue in 0.7.2.** Keep `ctx.waitUntil()` out of this upgrade
+handler. With `ctx.waitUntil(Promise.resolve())` immediately before the
+101 response, the Linux and Windows x86_64 release builds logged
+`terminal continuation leak` and the echo failed. The handler above
+needs no background task to keep the connection open.
+
+| Task | Behavior |
+| --- | --- |
+| Receive binary data | The pinned workerd `2026-08-20` profile defaults to `"blob"`. Set `binaryType` to `"arraybuffer"` to receive an `ArrayBuffer`. Invalid assignments leave the mode unchanged. |
+| Choose a subprotocol | Read `Sec-WebSocket-Protocol` and include the selected protocol in the 101 response headers. |
+| Send a final message | Call `server.accept({ allowHalfOpen: true })`. After a clean peer Close frame, send the last message in the `close` handler and call `server.close(1000, 'done')`. |
+| Delay acceptance | Early frames wait in order until `accept()`. The deadline is the earlier of the request deadline and 10 seconds. |
+| Keep a connection open | Active WebSockets are exempt from elastic idle eviction. Host connection limits and drain deadlines still apply. |
+| Build the response | A `webSocket` requires status 101. Other statuses throw `RangeError`. An upgrade requires an empty body and cannot be cloned. |
 
 ## 2. Outbound WebSockets (`ws://` / `wss://`)
 
@@ -79,7 +83,8 @@ denied by default:
 }
 ```
 
-*(Legacy `workerlet/app-v4` single-argument manifests use `"apiVersion": "workerlet/app-v4"` with the same `permissions.fetch.allow` field.)*
+The grant covers the outbound connection only. An inbound echo server
+does not need this permission.
 
 ```js
 export default {

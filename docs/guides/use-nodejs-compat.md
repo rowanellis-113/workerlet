@@ -4,9 +4,8 @@ Use `nodejs_compat` when your code imports Node built-ins such as `node:buffer`
 or `node:events`. workerlet runs the bundle in QuickJS-Turbo. You can keep the
 standard `fetch(request, env, ctx)` entry point.
 
-Use a matching Host and worker from the 0.7 series.
-[Build the Host](build-from-source.md) with `WORKERLET_BUILD_HOST=ON` and
-put the binaries on your path. Check the version with `workerlet --version`.
+[Install workerlet 0.7.2](install-packages.md) or [build the Host](build-from-source.md).
+Check `workerlet --version` before running the examples.
 
 The [Linux benchmarks](../reference/benchmarks.md#serving-and-memory) run
 workerlet with `nodejs_compat` off. To measure its cost, run your application
@@ -50,7 +49,7 @@ workerlet --app-dir . --listen 127.0.0.1:8080 --ready-fd 1
 In a second terminal, run `curl -fsS http://127.0.0.1:8080/`. The response
 should be `d29ya2VybGV0`, the Base64 encoding of `workerlet`.
 
-To try the flag without editing a v3 manifest, use the local CLI.
+For a local test, pass the flag on the command line.
 
 ```sh
 workerlet --app-dir . --listen 127.0.0.1:8080 --compat-flag nodejs_compat
@@ -65,9 +64,8 @@ workerlet --app-dir . --listen 127.0.0.1:8080 --compat-flag nodejs_compat
 | Registers a global `fetch` listener | `["service_worker_syntax"]` |
 | Uses both Node built-ins and a global listener | `["nodejs_compat", "service_worker_syntax"]` |
 
-For local development, repeat `--compat-flag` for each option. Both flags
-require `workerlet/app-v4`. An app using `workerlet/app-v4` must migrate its entry
-point and manifest before enabling them.
+In `workerlet/app-v4` both flags are optional. Use either one or both.
+For a local test, repeat `--compat-flag` for each option.
 
 When a Host configuration is present, omitting `compatibility.flags` inherits
 `defaults.compatibility.flags` from `host.json`. Set `"flags": []` to opt out.

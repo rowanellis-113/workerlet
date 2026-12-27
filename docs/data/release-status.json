@@ -1,191 +1,191 @@
 {
   "schema": 1,
-  "observedAtUTC": "2026-12-15T19:57:22Z",
+  "observedAtUTC": "2026-12-27T02:33:37Z",
   "readOnly": true,
-  "repository": "rowanellis-113/capsid",
+  "repository": "rowanellis-113/workerlet",
   "developmentBranch": "main",
   "stable": {
     "channel": "stable",
-    "tag": "v0.6.1",
-    "releaseId": 483769304,
+    "tag": "v0.7.2",
+    "releaseId": 498938562,
     "draft": false,
     "prerelease": false,
     "githubLatest": true,
-    "publishedAt": "2026-12-15T19:28:59Z",
-    "url": "https://github.com/rowanellis-113/capsid/releases/tag/v0.6.1",
-    "sourceCommit": "372b29874dfadecafc5f6639ab58add64cd3cd00",
-    "sourceTree": "56bb088174cb37e5f8948f58a1f3936da3549dcb",
-    "runtimeVersion": "0.6.1",
-    "publicationEvidence": "docs/evidence/v0.6.1/2026-12-15-v061-publication/v061-publication-final-r1.json",
+    "publishedAt": "2026-12-26T22:44:43Z",
+    "url": "https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2",
+    "sourceCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
+    "sourceTree": "90743b1ac9615054accc74754b776586cf235592",
+    "runtimeVersion": "0.7.2",
+    "publicationEvidence": "docs/evidence/v0.7.2/2026-12-27-v072-publication/v072-publication-final-r1.json",
     "assets": [
       {
-        "id": 886772703,
-        "name": "capsid-0.6.1-darwin-arm64.tar.gz",
-        "size": 11394524,
-        "digest": "sha256:20d2d1d3efdf261c775432f36b8209380dbcf2dccb6561f3101cca85c268a526",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-darwin-arm64.tar.gz"
-      },
-      {
-        "id": 886772702,
-        "name": "capsid-0.6.1-darwin-arm64.tar.gz.sha256",
-        "size": 99,
-        "digest": "sha256:78fab728e3846fe5d093d8d4095d9d1c88801efe4c18504064636f1194e913a9",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-darwin-arm64.tar.gz.sha256"
-      },
-      {
-        "id": 886815749,
-        "name": "capsid-0.6.1-darwin-x86_64.tar.gz",
-        "size": 11617298,
-        "digest": "sha256:7aa05ac3058b9dff1245a9930f1f8fb7fae9fe56f0146c4a9211b307e7166e04",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-darwin-x86_64.tar.gz"
-      },
-      {
-        "id": 886815730,
-        "name": "capsid-0.6.1-darwin-x86_64.tar.gz.sha256",
-        "size": 100,
-        "digest": "sha256:3f25ba99fa916ef33374a1a822b220eb724fd02bc82450a37071cb7d935c6f04",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-darwin-x86_64.tar.gz.sha256"
-      },
-      {
-        "id": 886786778,
-        "name": "capsid-0.6.1-linux-gnu-arm64.tar.gz",
-        "size": 22421370,
-        "digest": "sha256:2c2cfddb3b3f71d12ffeee5f4d1db4068114da8ee2d6d2b75fba7fbc5e9ff092",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-linux-gnu-arm64.tar.gz"
-      },
-      {
-        "id": 886786779,
-        "name": "capsid-0.6.1-linux-gnu-arm64.tar.gz.sha256",
-        "size": 102,
-        "digest": "sha256:32c47bdacccf23aa1808f8ffb345dba6541be1459a78efbf84ed87dfe0ce427c",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-linux-gnu-arm64.tar.gz.sha256"
-      },
-      {
-        "id": 886772059,
-        "name": "capsid-0.6.1-linux-gnu-x86_64.tar.gz",
-        "size": 22308254,
-        "digest": "sha256:1265e41c8f7f4c449aa606a2fb81c53299b96b7fa3a3ff64633ce228461d4487",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-linux-gnu-x86_64.tar.gz"
-      },
-      {
-        "id": 886772060,
-        "name": "capsid-0.6.1-linux-gnu-x86_64.tar.gz.sha256",
-        "size": 103,
-        "digest": "sha256:da0ecaf7db940e69a5b7a88993c8e9b99f7315dbb24f54925ec22d31b85dc4c5",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-linux-gnu-x86_64.tar.gz.sha256"
-      },
-      {
-        "id": 886806712,
-        "name": "capsid-0.6.1-linux-musl-arm64.tar.gz",
-        "size": 25088440,
-        "digest": "sha256:f747297810be41d21daedd71cd76be55c49b2942f93825645a7d7d0bf36626a6",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-linux-musl-arm64.tar.gz"
-      },
-      {
-        "id": 886806711,
-        "name": "capsid-0.6.1-linux-musl-arm64.tar.gz.sha256",
-        "size": 103,
-        "digest": "sha256:a761a4e695d08f8d3f4cabefdff4c8c311e6415bdf79dd90dfb216b88f8b43d8",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-linux-musl-arm64.tar.gz.sha256"
-      },
-      {
-        "id": 886784205,
-        "name": "capsid-0.6.1-linux-musl-x86_64.tar.gz",
-        "size": 24708516,
-        "digest": "sha256:9db01b5fb1adbf40af936525fb4cb2ca3d49f0a615e2344e3a51d718135cafbd",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-linux-musl-x86_64.tar.gz"
-      },
-      {
-        "id": 886784206,
-        "name": "capsid-0.6.1-linux-musl-x86_64.tar.gz.sha256",
-        "size": 104,
-        "digest": "sha256:bcad769df3f87da3e192de808af28f78846f7ff7a0ca2db14310eee501123507",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-linux-musl-x86_64.tar.gz.sha256"
-      },
-      {
-        "id": 886793126,
-        "name": "capsid-0.6.1-windows-x86_64.zip",
-        "size": 10599595,
-        "digest": "sha256:2da1331398ef42eab50f3966ebba968f39e6566ecc33e778a9b885b66232ad51",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-windows-x86_64.zip"
-      },
-      {
-        "id": 886793131,
-        "name": "capsid-0.6.1-windows-x86_64.zip.sha256",
-        "size": 99,
-        "digest": "sha256:6664b094af00f317b813d69a3f3afaf4398ad4852b46d8327a511b849aee8468",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-0.6.1-windows-x86_64.zip.sha256"
-      },
-      {
-        "id": 886786907,
-        "name": "capsid-bench-tools-0.6.1-linux-gnu-arm64.tar.gz",
-        "size": 2876979,
-        "digest": "sha256:ab82200313f4a27a99397d10d7bb98a116708e3839e311d722d52d196210448e",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-bench-tools-0.6.1-linux-gnu-arm64.tar.gz"
-      },
-      {
-        "id": 886786908,
-        "name": "capsid-bench-tools-0.6.1-linux-gnu-arm64.tar.gz.sha256",
-        "size": 114,
-        "digest": "sha256:b2b3fc7713b5d7c7a36d1254134e370e9da959307d865bc9d45620b6704bc786",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-bench-tools-0.6.1-linux-gnu-arm64.tar.gz.sha256"
-      },
-      {
-        "id": 886772180,
-        "name": "capsid-bench-tools-0.6.1-linux-gnu-x86_64.tar.gz",
-        "size": 3112874,
-        "digest": "sha256:753b37dbd864ba35f48de9dde360bd106720a1a4f1777e80509708ab9ff8e949",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-bench-tools-0.6.1-linux-gnu-x86_64.tar.gz"
-      },
-      {
-        "id": 886772182,
-        "name": "capsid-bench-tools-0.6.1-linux-gnu-x86_64.tar.gz.sha256",
-        "size": 115,
-        "digest": "sha256:4018c6d057b4405b57cfc64fed71ba031d28184e3ee00f8c0cfafceb6a4d4e78",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-bench-tools-0.6.1-linux-gnu-x86_64.tar.gz.sha256"
-      },
-      {
-        "id": 886806922,
-        "name": "capsid-bench-tools-0.6.1-linux-musl-arm64.tar.gz",
-        "size": 3260371,
-        "digest": "sha256:0c4308b3309fcb9ebe3c64ffdb88cfe10d8f5a0fa96c6c8686aa4b5530ba789b",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-bench-tools-0.6.1-linux-musl-arm64.tar.gz"
-      },
-      {
-        "id": 886806923,
-        "name": "capsid-bench-tools-0.6.1-linux-musl-arm64.tar.gz.sha256",
-        "size": 115,
-        "digest": "sha256:93a32d69ec886ce1cc522a3177cfc166227ac6e8d838fd499647bf1dcb70035e",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-bench-tools-0.6.1-linux-musl-arm64.tar.gz.sha256"
-      },
-      {
-        "id": 886784360,
-        "name": "capsid-bench-tools-0.6.1-linux-musl-x86_64.tar.gz",
-        "size": 3493458,
-        "digest": "sha256:04d83061258c215952e1adfa5177ea45cdc05f30fe06b6b6f301995fa43fbac0",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-bench-tools-0.6.1-linux-musl-x86_64.tar.gz"
-      },
-      {
-        "id": 886784358,
-        "name": "capsid-bench-tools-0.6.1-linux-musl-x86_64.tar.gz.sha256",
-        "size": 116,
-        "digest": "sha256:15a2ad60d61d7819be145e5fbf27c507776dd675eb9f5538af55235e6dd693ac",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/capsid-bench-tools-0.6.1-linux-musl-x86_64.tar.gz.sha256"
-      },
-      {
-        "id": 886815920,
+        "id": 949083311,
         "name": "install.sh",
-        "size": 9270,
-        "digest": "sha256:f42040c1ec2098654c6c45e86aa3def976effadab9418f55deff35ff445b46c7",
-        "browser_download_url": "https://github.com/rowanellis-113/capsid/releases/download/v0.6.1/install.sh"
+        "size": 9344,
+        "digest": "sha256:6ff99de5a78b8505bc7a6c275d891d74fca2475c02e0b39eac06d654f0f8cf22",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/install.sh"
+      },
+      {
+        "id": 949051702,
+        "name": "workerlet-0.7.2-darwin-arm64.tar.gz",
+        "size": 12288004,
+        "digest": "sha256:e24bf479bcc84491b784e8c67ed377c6380f88d9a29f4d011f62e174358bbb49",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-darwin-arm64.tar.gz"
+      },
+      {
+        "id": 949051705,
+        "name": "workerlet-0.7.2-darwin-arm64.tar.gz.sha256",
+        "size": 102,
+        "digest": "sha256:411d506b298c3625c63140ed9ea9ddc75ca9e5a357ec08041961b5325eb13494",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-darwin-arm64.tar.gz.sha256"
+      },
+      {
+        "id": 949083153,
+        "name": "workerlet-0.7.2-darwin-x86_64.tar.gz",
+        "size": 12105954,
+        "digest": "sha256:7594b466a6e628a43052117ff7ea38355f83efe64ba5c86b2443457db3137a18",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-darwin-x86_64.tar.gz"
+      },
+      {
+        "id": 949083151,
+        "name": "workerlet-0.7.2-darwin-x86_64.tar.gz.sha256",
+        "size": 103,
+        "digest": "sha256:6d0de07734e94b9bdddbdb557ae745998bbf2994723b9e1c2112cb9e2e83161e",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-darwin-x86_64.tar.gz.sha256"
+      },
+      {
+        "id": 949039590,
+        "name": "workerlet-0.7.2-linux-gnu-arm64.tar.gz",
+        "size": 21497319,
+        "digest": "sha256:4ccc8f8070c12fa109e4ff1a468734e5e1a97b55327b8607a2512d61e01a9626",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-gnu-arm64.tar.gz"
+      },
+      {
+        "id": 949039592,
+        "name": "workerlet-0.7.2-linux-gnu-arm64.tar.gz.sha256",
+        "size": 105,
+        "digest": "sha256:9dcd219abae34cebef8d15f0bd141bb4cbda44d1326cfe601a64e8ee9145bdff",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-gnu-arm64.tar.gz.sha256"
+      },
+      {
+        "id": 949024582,
+        "name": "workerlet-0.7.2-linux-gnu-x86_64.tar.gz",
+        "size": 21443772,
+        "digest": "sha256:764a1042af25e13bcae826dbe41ec45d24407681996666340d7b985db2e0d552",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-gnu-x86_64.tar.gz"
+      },
+      {
+        "id": 949024585,
+        "name": "workerlet-0.7.2-linux-gnu-x86_64.tar.gz.sha256",
+        "size": 106,
+        "digest": "sha256:210f86c7ff05401683b49ee21b635dcad1387475f9af85d1834ef2c67f77db22",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-gnu-x86_64.tar.gz.sha256"
+      },
+      {
+        "id": 949055762,
+        "name": "workerlet-0.7.2-linux-musl-arm64.tar.gz",
+        "size": 24349148,
+        "digest": "sha256:13915c769f59f9d34f51bdd7aa8153e9b7704d92078fbf2e76b34c79b7aa5e09",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-musl-arm64.tar.gz"
+      },
+      {
+        "id": 949055765,
+        "name": "workerlet-0.7.2-linux-musl-arm64.tar.gz.sha256",
+        "size": 106,
+        "digest": "sha256:a4fc049fe57da8acf14d995695b00a98eefa961eb76484028dba65767c5ce94c",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-musl-arm64.tar.gz.sha256"
+      },
+      {
+        "id": 949043829,
+        "name": "workerlet-0.7.2-linux-musl-x86_64.tar.gz",
+        "size": 24007987,
+        "digest": "sha256:3adfcc66fa33d2b64e639d039548edef8693543cc2a0b7db8751144a5e17a8f2",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-musl-x86_64.tar.gz"
+      },
+      {
+        "id": 949043832,
+        "name": "workerlet-0.7.2-linux-musl-x86_64.tar.gz.sha256",
+        "size": 107,
+        "digest": "sha256:7fc50298d632b374874c7fa3a1c6ec877587c0358f2385c7c75a4a027a1f1988",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-musl-x86_64.tar.gz.sha256"
+      },
+      {
+        "id": 949046108,
+        "name": "workerlet-0.7.2-windows-x86_64.zip",
+        "size": 11309484,
+        "digest": "sha256:20605585d0180cc5fb0e75d771075cfee834bd3bd884e87671a5d50c471cecac",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-windows-x86_64.zip"
+      },
+      {
+        "id": 949046109,
+        "name": "workerlet-0.7.2-windows-x86_64.zip.sha256",
+        "size": 102,
+        "digest": "sha256:bd2ab802b305d42be152c04a01f4fc9dc13a7cfc34f873b763f3334295b2581d",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-windows-x86_64.zip.sha256"
+      },
+      {
+        "id": 949039745,
+        "name": "workerlet-bench-tools-0.7.2-linux-gnu-arm64.tar.gz",
+        "size": 2948674,
+        "digest": "sha256:bd04c23fa692a46b775167ee73a46619b3fac678c15e9a2045fc583e2d71b8a5",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-gnu-arm64.tar.gz"
+      },
+      {
+        "id": 949039746,
+        "name": "workerlet-bench-tools-0.7.2-linux-gnu-arm64.tar.gz.sha256",
+        "size": 117,
+        "digest": "sha256:3887cac4ff5d21d61ee798cb8ed67ed7a5873bd4ce71e596149a0bb9bc0f5dc0",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-gnu-arm64.tar.gz.sha256"
+      },
+      {
+        "id": 949024736,
+        "name": "workerlet-bench-tools-0.7.2-linux-gnu-x86_64.tar.gz",
+        "size": 3192654,
+        "digest": "sha256:18457f410246fe2b743278f2d1a2fd7f0a2f52e4252bbdf1849393bcee56435a",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-gnu-x86_64.tar.gz"
+      },
+      {
+        "id": 949024737,
+        "name": "workerlet-bench-tools-0.7.2-linux-gnu-x86_64.tar.gz.sha256",
+        "size": 118,
+        "digest": "sha256:9d4a70d62dc97394706cbf47dae5dc921eb18b6a96317933744d975087a29e39",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-gnu-x86_64.tar.gz.sha256"
+      },
+      {
+        "id": 949056002,
+        "name": "workerlet-bench-tools-0.7.2-linux-musl-arm64.tar.gz",
+        "size": 3341870,
+        "digest": "sha256:3546e94dbc16d0eabd4d090b009be7646cd8b64d2383579084aa1330497e6420",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-musl-arm64.tar.gz"
+      },
+      {
+        "id": 949056007,
+        "name": "workerlet-bench-tools-0.7.2-linux-musl-arm64.tar.gz.sha256",
+        "size": 118,
+        "digest": "sha256:864bb808c6091973578a585d9244d1013dd10969bb637ffd432fb6f2cfbed009",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-musl-arm64.tar.gz.sha256"
+      },
+      {
+        "id": 949043933,
+        "name": "workerlet-bench-tools-0.7.2-linux-musl-x86_64.tar.gz",
+        "size": 3578011,
+        "digest": "sha256:9f3b59bf71d1f9ba7c8e0a20a1f702519e241cda7ded97de8a6be36abfa85711",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-musl-x86_64.tar.gz"
+      },
+      {
+        "id": 949043931,
+        "name": "workerlet-bench-tools-0.7.2-linux-musl-x86_64.tar.gz.sha256",
+        "size": 119,
+        "digest": "sha256:2398b171387a1ce69cb8175a8b5ca76ab3c4cd90131815345cf8d63f88558154",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-musl-x86_64.tar.gz.sha256"
       }
     ]
   },
   "githubLatest": {
-    "tag": "v0.6.1",
-    "releaseId": 483769304,
+    "tag": "v0.7.2",
+    "releaseId": 498938562,
     "prerelease": false,
-    "url": "https://github.com/rowanellis-113/capsid/releases/tag/v0.6.1"
+    "url": "https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2"
   },
   "prerelease": null,
   "noReleaseOrTagMutation": true

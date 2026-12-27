@@ -1,12 +1,11 @@
 # Host architecture
 
-The local Host runs one application on Linux, macOS or Windows. A managed
-Linux Host routes requests to multiple applications and replaces running
-versions through the Admin API. Both modes enforce the compiled capability
-policy.
+Linux, macOS and Windows support both Host modes. The local Host runs
+one app from disk. The managed Host routes requests to multiple apps and
+switches versions through the Admin API. Both enforce the compiled policy.
 
 [Local options](../../reference/host-configuration.md#local-options) ·
-[Deploy on Linux](../../reference/host-configuration.md#startup-and-operations)
+[Deploy a version](../../guides/deploy-managed.md)
 
 ## Responsibility Split
 
@@ -74,18 +73,24 @@ explicit compatibility/resource differences.
 
 ## Managed Generations and Readiness
 
-The coordinator validates the complete Host/App intersection, bundle identity,
-Binding/secret snapshot and capacity before staging a generation. A failed
-warm-up/health/commit operation must not silently replace a serving version.
-Committed generation artifacts are immutable inputs for replacement/recovery.
+At startup the Host discovers app IDs under `paths.applications`. It needs
+at least one app directory. Adding an ID requires a restart. Deploying a
+version of a known app can happen while the Host is running.
 
-Admin API and disk state have distinct roles. A successful deploy POST returns
-an operation identity; 202 is submission, not serving readiness. Query that
-exact operation and expected version within the existing deadline. Require its
-terminal active state before the expected first data-plane request. A durable
-active document may precede routing publication, so disk status or Host READY
-alone is insufficient. Do not conceal rollout failure through deploy/business
-retries. The Admin API is local same-euid Unix-socket authority, not public HTTP.
+The coordinator checks the app against Host policy, verifies the bundle,
+captures Bindings and secrets, then checks capacity. It stages an immutable
+generation. If warm-up, health checks or commit fail, the serving version
+stays active.
+
+| Signal | What it establishes |
+| --- | --- |
+| `--ready-fd` writes `1` | Recovery finished and the listener is open. Configured apps can still have no active version. |
+| `POST /v1/deploy` returns 202 | The Host accepted an operation. Save its ID. |
+| The operation is `active` for the expected version | Verify the public route. The durable record can precede the routing change. |
+
+Poll the original operation within the deployment deadline. Resubmitting
+can hide a failed rollout. The [Admin socket](../../reference/host-configuration.md#startup-and-operations)
+checks the peer's UID on Linux and macOS or its user SID on Windows.
 
 For measurements, the Host owns bind(0) continuously and the controller proves
 that child's actual listener identity. Selecting and releasing a free port and
@@ -95,8 +100,8 @@ then asking the Host to bind is not an ownership guarantee.
 
 The local Host supports strict workers on Linux, macOS and Windows.
 Set `--strict-sandbox on` to require the [native controls](../../reference/platform-support.md#strict-sandbox).
-The runtime verifies them at READY. Linux also supports managed deployment
-with namespaces and cgroup v2 accounting.
+The runtime verifies them at READY. Managed workers always use strict mode.
+Linux can also enforce namespaces and delegated cgroup v2 limits.
 
 User authority,
 Binding authority and process-wide seccomp/Landlock unions are distinct.

@@ -1,13 +1,5 @@
 {
   "apiVersion": "workerlet/host-v3",
-  "paths": {
-    "applications": "/srv/workerlet/applications",
-    "state": "/srv/workerlet/state",
-    "secrets": "/srv/workerlet/secrets/{application}"
-  },
-  "admin": {
-    "unix": "/run/workerlet/admin.sock"
-  },
   "listeners": [
     {
       "name": "local",

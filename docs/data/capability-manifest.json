@@ -238,7 +238,7 @@
     },
     "env": {
       "build_state": "available",
-      "operation": "workerlet:env.get and workerlet/app-v3 env injection",
+      "operation": "workerlet:env.get and workerlet/app-v4 env injection",
       "resource": "variable-name"
     },
     "sys": {
@@ -290,7 +290,7 @@
   "compatibility_profiles": {
     "nodejs_compat": {
       "protocol_capability": "WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT",
-      "requires_app_version": "workerlet/app-v3",
+      "requires_app_version": "workerlet/app-v4",
       "user_runtime_only": true,
       "globals": [
         "Buffer",
@@ -336,7 +336,7 @@
     "service_worker_syntax": {
       "protocol_capability": "WORKERLET_PROTOCOL_CAP_SERVICE_WORKER",
       "requires_protocol_capability": "WORKERLET_PROTOCOL_CAP_MODULE_WORKER",
-      "requires_app_version": "workerlet/app-v3",
+      "requires_app_version": "workerlet/app-v4",
       "user_runtime_only": true,
       "globals": [
         "FetchEvent"

@@ -6,7 +6,7 @@ For working configuration files, start with the
 | Question | Design |
 | --- | --- |
 | How does the Host route a request and replace a generation? | [Host architecture](host-architecture.md) |
-| Which settings can an app override? | [Host v2 and app v3 schemas](config-v2-schema.md) |
+| Which settings can an app override? | [Host v3 and app v4 schemas](config-v2-schema.md) |
 | When does an idle worker stop? | [Elastic pools and tenant budgets](elastic-pools.md) |
 | How does each OS enforce memory and descriptor limits? | [Platform resource limits](platform-resource-limits.md) |
 

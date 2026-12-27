@@ -1,10 +1,10 @@
 # workerlet roadmap
 
-workerlet runs Fetch applications in isolated worker processes. The v0.7 source
-tree adds native strict sandboxing on Linux, macOS and Windows, optional
-Node.js APIs and support for legacy fetch listeners.
+workerlet 0.7.2 runs Fetch apps in separate processes on Linux, macOS and
+Windows. The managed Host deploys and recovers app versions. Operators can
+use one policy across systems and supply local paths at startup.
 
-[Try v0.7](docs/guides/build-from-source.md) · [Release notes](release-notes/v0.7.1.md) · [Published builds](docs/reference/release-status.md)
+[Install v0.7.2](docs/guides/install-packages.md) · [Release notes](release-notes/v0.7.2.md) · [Published builds](docs/reference/release-status.md)
 
 ## What works in v0.7
 
@@ -13,7 +13,8 @@ Node.js APIs and support for legacy fetch listeners.
 | Serve requests and schedule work after a response | [Module Workers and `ctx.waitUntil()`](examples/module-worker/README.md) |
 | Port npm dependencies or a fetch listener | [`nodejs_compat` and `service_worker_syntax`](docs/guides/use-nodejs-compat.md) |
 | Grant access to a trusted service | [Binding RPC v2](docs/guides/use-binding-rpc-v2.md) |
-| Run locally or operate a managed Linux Host | [App and Host configuration](docs/guides/configure-application.md) |
+| Run one app locally | [App and Host configuration](docs/guides/configure-application.md) |
+| Serve multiple apps on one listener | [Managed deployment](docs/guides/deploy-managed.md) |
 | Embed a worker and verify its sandbox | [C/C++ API](docs/reference/embedding-api.md) and [platform guarantees](docs/reference/platform-support.md) |
 | Plan Linux capacity | [Memory for independent apps under traffic](docs/reference/benchmarks.md#independent-application-density) and [copies of a single app after warmup](docs/reference/benchmarks.md#copies-of-one-application-in-2-gib) |
 
@@ -53,7 +54,7 @@ commands.
   tsconfig, custom builds, rules, minification, unbundled code and assets.
 - `workerlet-wrangler dev` applies local environment overrides, watches files,
   rebuilds the app and starts a local Host with an optional debugger.
-- `workerlet-wrangler deploy` writes an immutable `workerlet/app-v3` generation and
+- `workerlet-wrangler deploy` writes an immutable `workerlet/app-v4` generation and
   activates it through the workerlet Admin API.
 
 Representative projects must run without source changes. Unsupported fields
@@ -73,7 +74,7 @@ pass. List omitted capabilities in the compatibility report.
 
 ### v1.0.0 · Stable contracts
 
-Stabilize `workerlet/app-v3`, `workerlet/host-v2`, the C ABI and Binding RPC v2.
+Stabilize `workerlet/app-v4`, `workerlet/host-v3`, the C ABI and Binding RPC v2.
 Route later breaking changes through versioned schemas or explicit capabilities.
 Keep vendor adapters opt-in and document the applications that need them.
 

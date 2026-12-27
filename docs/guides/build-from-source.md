@@ -1,7 +1,7 @@
 # Build workerlet from source
 
-Build the v0.7 checkout to use Node.js compatibility, native strict mode and
-QBC v2. On Windows, follow the [MSVC instructions](build-on-windows.md).
+Build workerlet 0.7.2 to run the [managed Host](deploy-managed.md) on Linux,
+macOS or Windows. Windows developers should use the [MSVC instructions](build-on-windows.md).
 For a packaged build, see [Install workerlet](install-packages.md).
 
 ## Requirements
@@ -53,11 +53,11 @@ See [testing](run-tests.md) and the
 
 ## 1. Prepare a Checkout
 
-Clone with both engine submodules. If you need an exact release, add
-`--branch <tag>` using a tag in the [release record](../reference/release-status.md).
+Clone both engine submodules. This example pins the release described
+here. For a different version use `--branch <tag>` with a published tag.
 
 ```sh
-git clone --recurse-submodules \
+git clone --recurse-submodules --branch v0.7.2 \
   https://github.com/rowanellis-113/workerlet.git
 cd workerlet
 ```
@@ -140,9 +140,10 @@ archive with undeclared dynamic OpenSSL/Boost dependencies is produced).
 brew install cmake ninja boost openssl@3.5 c-ares
 ```
 
-Use the locked Node/Python runtimes when running the reference suites. Native
-builds support trusted development; they do not enable Linux strict sandboxing
-or managed mode.
+Use the locked Node and Python runtimes for reference tests. The native
+macOS Host supports [managed deployments](deploy-managed.md#linux-and-macos)
+and [strict workers](../reference/platform-support.md#strict-sandbox).
+Place any Linux-specific requirements in `isolation.linux`.
 
 ### Windows
 

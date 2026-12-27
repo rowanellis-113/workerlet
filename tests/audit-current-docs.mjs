@@ -229,6 +229,14 @@ for (const [guide, file] of [
   [hostGuide, 'host-managed.json'],
 ]) {
   const source = await readFile(path.join(root, 'examples/configuration', file), 'utf8');
+  if (file.endsWith('.json')) {
+    const config = JSON.parse(source);
+    assert.equal(
+      config.apiVersion,
+      file.startsWith('app/') ? 'workerlet/app-v4' : 'workerlet/host-v3',
+    );
+    assert.ok(!config.paths && !config.admin, file + ' must be portable across operating systems');
+  }
   assert.ok(
     guide.replaceAll('\r\n', '\n').includes(source.trim().replaceAll('\r\n', '\n')),
     `Configuration guide does not match examples/configuration/${file}`,
@@ -239,6 +247,34 @@ for (const id of ['step-code-esbuild', 'step-code-esbuild-win']) {
   const snippet = perfIndex.split(`id="${id}">`)[1]?.split('</pre>')[0];
   assert.ok(snippet?.includes('--conditions=workerd,worker'), `${id} omits Worker exports`);
 }
+const deployment = documents.get('docs/guides/deploy-managed.md');
+for (const [name, page] of [
+  ['README.md', readme],
+  ['docs/guides/deploy-managed.md', deployment],
+  ['perf-site/index.html', perfIndex],
+]) {
+  for (const option of [
+    '--mode managed',
+    '--data-dir',
+    '--host-config',
+    '--worker',
+    '--ready-fd 1',
+  ]) {
+    assert.ok(page.includes(option), name + ' omits ' + option);
+  }
+}
+for (const [name, page] of documents) {
+  if (!name.startsWith('docs/guides/') && !name.startsWith('docs/design/') && name !== 'README.md')
+    continue;
+  for (const [, version] of page.matchAll(
+    /"apiVersion"\s*:\s*"workerlet\/((?:app|host|binding)-v\d+)"/g,
+  )) {
+    assert.ok(['app-v4', 'host-v3', 'binding-v2'].includes(version), name + ' uses ' + version);
+  }
+}
+const perfExamples = perfIndex.match(/<pre\b[^>]*>[\s\S]*?<\/pre>/g).join('\n');
+assert.ok(perfExamples.includes('workerlet/app-v4'));
+assert.doesNotMatch(perfExamples, /workerlet\/(?:app-v[23]|host-v2|binding-v1)\b/);
 const sandboxPages = [
   ['README.md', readme],
   ['docs/reference/platform-support.md', documents.get('docs/reference/platform-support.md')],
@@ -267,6 +303,16 @@ assert.deepEqual(
 const contributing = documents.get('CONTRIBUTING.md');
 const securityPolicy = documents.get('SECURITY.md');
 const architecture = documents.get('docs/design/runtime/runtime-architecture.md');
+const platformContract = architecture.split('## Platform Contract')[1]?.split('\n## ')[0];
+assert.ok(platformContract, 'runtime architecture must describe the platform contract');
+for (const platform of ['Linux', 'macOS', 'Windows']) {
+  const row = platformContract.split('\n').find((line) => line.startsWith(`| ${platform}`));
+  assert.match(
+    row?.split('|')[3]?.trim() ?? '',
+    /^Supported\b/,
+    `${platform} managed Host support`,
+  );
+}
 const hostDesign = documents.get('docs/design/host/host-architecture.md');
 const performanceGuide = documents.get('docs/reference/benchmarks.md');
 const testingGuide = documents.get('docs/guides/run-tests.md');
@@ -459,18 +505,19 @@ const profileV2 = JSON.parse(
 );
 assert.equal(currentStatus.developmentBranch, 'main');
 assert.equal(currentStatus.stable.channel, 'stable');
-assert.equal(currentStatus.stable.tag, 'v0.6.1');
+assert.equal(currentStatus.stable.tag, 'v0.7.2');
 assert.equal(currentStatus.stable.draft, false);
 assert.equal(currentStatus.stable.prerelease, false);
 assert.equal(currentStatus.stable.githubLatest, true);
 assert.equal(currentStatus.prerelease, null);
-assert.equal(currentStatus.githubLatest.tag, 'v0.6.1');
+assert.equal(currentStatus.githubLatest.tag, currentStatus.stable.tag);
 const { repository } = JSON.parse(
   await readFile(path.join(root, 'docs/data/release-status.json'), 'utf8'),
 );
 const targetVersion = currentStatus.stable.runtimeVersion;
 const targetTag = currentStatus.stable.tag;
 assert.equal(targetTag, `v${targetVersion}`);
+assert.ok(platformContract.includes(`workerlet ${currentStatus.runtime.version}`));
 const targetReleaseUrl = `https://github.com/${repository}/releases/tag/${targetTag}`;
 const releaseDownloadBase = `https://github.com/${repository}/releases/download/${targetTag}`;
 const installerUrl = `${releaseDownloadBase}/install.sh`;
@@ -506,13 +553,8 @@ assert.ok(
   installGuide.includes(`Current official release (\`${targetTag}\`):`),
   `docs/guides/install-packages.md install section must advertise ${targetTag}`,
 );
-// Transition gate (v0.7.1 rename): pre-v0.7.1 releases published under the
-// legacy archive prefix and repository env var; v0.7.1+ releases use workerlet.
-const targetParts = targetVersion.split('.').map(Number);
-const isPreRenameRelease =
-  targetParts[0] === 0 && (targetParts[1] < 7 || (targetParts[1] === 7 && targetParts[2] < 1));
-const archivePrefix = isPreRenameRelease ? 'cap' + 'sid' : 'workerlet';
-const repoEnvVar = isPreRenameRelease ? 'CAP' + 'SID_REPO' : 'WORKERLET_REPO';
+const archivePrefix = 'workerlet';
+const repoEnvVar = 'WORKERLET_REPO';
 assert.ok(
   installGuide.includes(`curl -fsSL ${installerUrl}`) &&
     installGuide.includes(`| ${repoEnvVar}=${repository} bash -s -- ${targetTag}`) &&
@@ -525,21 +567,24 @@ const linuxGnuX64 = `${archivePrefix}-${targetVersion}-linux-gnu-x86_64.tar.gz`;
 const linuxMuslX64 = `${archivePrefix}-${targetVersion}-linux-musl-x86_64.tar.gz`;
 const winX64 = `${archivePrefix}-${targetVersion}-windows-x86_64.zip`;
 assert.ok(
-  installGuide.includes(`wget -q ${releaseDownloadBase}/${linuxGnuX64}{,.sha256}`) &&
-    installGuide.includes(`sha256sum -c ${linuxGnuX64}.sha256`) &&
-    installGuide.includes(`tar -xzf ${linuxGnuX64}`) &&
-    installGuide.includes(`wget -q ${releaseDownloadBase}/${linuxMuslX64}{,.sha256}`) &&
-    installGuide.includes(`sha256sum -c ${linuxMuslX64}.sha256`) &&
-    installGuide.includes(`tar -xzf ${linuxMuslX64}`),
-  `docs/guides/install-packages.md manual Linux download examples must match ${targetTag}`,
+  installGuide.includes(`base=${releaseDownloadBase}`) &&
+    installGuide.includes(`archive=${linuxGnuX64}`) &&
+    installGuide.includes(`archive=${linuxMuslX64}`) &&
+    installGuide.includes('curl -fSLO "$base/$archive"') &&
+    installGuide.includes('curl -fSLO "$base/$archive.sha256"') &&
+    installGuide.includes('sha256sum -c "$archive.sha256" && tar -xzf "$archive"'),
+  `Linux commands must verify ${targetTag} before extraction`,
 );
 assert.ok(
   installGuide.includes(`$base = '${releaseDownloadBase}'`) &&
-    installGuide.includes(`$archive = '.\\${winX64}'`) &&
-    installGuide.includes(`Invoke-WebRequest "$base/${winX64}" -OutFile $archive`) &&
-    installGuide.includes(`Invoke-WebRequest "$base/${winX64}.sha256" -OutFile $sidecar`) &&
-    installGuide.includes(`DestinationPath "$HOME\\${archivePrefix}-${targetVersion}"`),
-  `docs/guides/install-packages.md Windows PowerShell commands must match ${targetTag}`,
+    installGuide.includes(`$archive = '${winX64}'`) &&
+    installGuide.includes('$sidecar = "$archive.sha256"') &&
+    installGuide.includes('Invoke-WebRequest "$base/$archive" -OutFile $archive') &&
+    installGuide.includes('Invoke-WebRequest "$base/$sidecar" -OutFile $sidecar') &&
+    installGuide.includes('Get-FileHash $archive -Algorithm SHA256') &&
+    installGuide.includes(`$dest = "$HOME\\${archivePrefix}-${targetVersion}"`) &&
+    installGuide.includes(`Join-Path $dest '${winX64.slice(0, -4)}\\bin'`),
+  `Windows commands must use the extracted ${targetTag} SDK directory`,
 );
 for (const archiveName of [
   `${archivePrefix}-${targetVersion}-linux-gnu-x86_64.tar.gz`,
@@ -555,21 +600,9 @@ for (const archiveName of [
     `docs/guides/install-packages.md must list release archive ${archiveName}`,
   );
 }
-assert.ok(
-  !installGuide.includes('releases/download/v0.4.2') &&
-    !installGuide.includes('releases/download/v0.4.3') &&
-    !installGuide.includes('releases/download/v0.5.0') &&
-    !installGuide.includes('releases/download/v0.5.1') &&
-    !installGuide.includes('releases/download/v0.5.2') &&
-    !installGuide.includes('releases/download/v0.6.0') &&
-    !installGuide.includes('Official release (`Latest`) | [v0.4.2]') &&
-    !installGuide.includes('Official release (`Latest`) | [v0.4.3]') &&
-    !installGuide.includes('Official release (`Latest`) | [v0.5.0]') &&
-    !installGuide.includes('Official release (`Latest`) | [v0.5.1]') &&
-    !installGuide.includes('Official release (`Latest`) | [v0.5.2]') &&
-    !installGuide.includes('Official release (`Latest`) | [v0.6.0]'),
-  'docs/guides/install-packages.md must not direct current installs to superseded v0.4.2, v0.4.3, v0.5.0, v0.5.1, v0.5.2, or v0.6.0',
-);
+for (const [, version] of installGuide.matchAll(/releases\/(?:download|tag)\/(v[\d.]+)/g)) {
+  assert.equal(version, targetTag, 'Every installation link must select the verified release');
+}
 const buildFromSourceGuide = documents.get('docs/guides/build-from-source.md');
 assert.ok(
   buildFromSourceGuide.includes('git clone --recurse-submodules') &&
@@ -588,89 +621,17 @@ for (const [, target] of notes.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)) {
 assert.equal(notes.split(/\r?\n/, 1)[0], `# workerlet v${currentStatus.runtime.version}`);
 assert.equal(currentStatus.runtime.publicAbi, 8);
 assert.equal(currentStatus.runtime.defaultWireVersion, 4);
-assert.equal(currentStatus.checkout.kind, 'runtime-feature-successor');
+assert.equal(currentStatus.checkout.kind, 'docs-successor');
 assert.equal(currentStatus.checkout.branch, 'main');
 assert.equal(currentStatus.checkout.baseCommit, currentStatus.stable.sourceCommit);
-const buildChangeKeys = Object.keys(currentStatus.checkout.buildInputChanges).sort();
-for (const requiredBuildKey of [
-  'CMakeLists.txt',
-  'cmake/workerlet-config.cmake.in',
-  'cmake/workerlet-package.cmake',
-  'cmake/workerlet-package-platform.cmake',
-  'cmake/test-workerlet-product-names.cmake',
-  'cmake/GeneratePackageArtifacts.cmake',
-  'cmake/PrepareTxiki.cmake',
-  'cmake/TestTxikiOverlayAudit.cmake',
-  'cmake/ValidatePackageMetadata.cmake',
-  'cmake/build_host.cmake',
-  'cmake/build_tests.cmake',
-  'cmake/build_worker.cmake',
-]) {
-  assert.ok(
-    buildChangeKeys.includes(requiredBuildKey),
-    `v0.7.1 buildInputChanges missing ${requiredBuildKey}`,
-  );
-}
-const runtimeChangeKeys = Object.keys(currentStatus.checkout.runtimeInputChanges).sort();
-assert.ok(runtimeChangeKeys.length > 0, 'v0.7.1 checkout declares runtime input changes');
-for (const requiredRuntimeKey of [
-  'include/workerlet/runtime.h',
-  'include/workerlet/runtime.hpp',
-  'include/workerlet/worker_embed.h',
-  'src/common/ipc_validation.cc',
-  'src/common/sandbox_win32_token.cc',
-  'src/runtime/client.cc',
-  'src/runtime/sandboxed_compile.cc',
-  'src/worker/sandbox.cc',
-  'src/worker/sandbox_darwin.cc',
-  'src/worker/sandbox_win32.cc',
-  'src/worker/worker_entry.cc',
-  'src/worker/worker_main.cc',
-  'src/worker/worker_binding_rpc.cc',
-  'src/worker/worker_channels.cc',
-  'src/worker/worker_lifecycle_reclaim.cc',
-  'src/worker/worker_runtime.cc',
-  'src/worker/worker_runtime_internal.h',
-  'src/worker/worker_stream_pump.cc',
-  'src/worker/sqlite_policy.c',
-  'src/worker/sqlite_bigram.c',
-  'js/binding-rpc-bridge.js',
-]) {
-  assert.ok(
-    runtimeChangeKeys.includes(requiredRuntimeKey),
-    `v0.7.1 runtimeInputChanges missing ${requiredRuntimeKey}`,
-  );
-}
-const vendorPatchKeys = Object.keys(currentStatus.checkout.vendorPatchChanges).sort();
-for (const requiredPatchKey of [
-  'patches/txiki/0001-quickjs-workerlet-embedder-and-hard-unwind.patch',
-  'patches/txiki/0002-quickjs-turbo-integration.patch',
-  'patches/txiki/0003-build-restricted-core-and-lws-flags.patch',
-  'patches/txiki/0004-restricted-runtime-core-and-microtasks.patch',
-  'patches/txiki/0005-restricted-modules-and-capability-gates.patch',
-  'patches/txiki/0006-standards-event-target-and-fetch.patch',
-  'patches/txiki/0007-webassembly-resource-imports-and-wasi-gates.patch',
-  'patches/txiki/0008-lws-dual-key-pool-and-h2-sid1-accounting.patch',
-  'patches/txiki/0009-httpclient-pre-resolve-and-policy-pool.patch',
-  'patches/txiki/0010-async-local-storage-slots.patch',
-  'patches/web-streams/0001-workerd-byte-profile.patch',
-  'vendor/quickjs-turbo',
-  'vendor/jansson/CMakeLists.txt',
-  'vendor/sqlite-vec/VENDOR.txt',
-]) {
-  assert.ok(
-    vendorPatchKeys.includes(requiredPatchKey),
-    `v0.7.1 vendorPatchChanges missing ${requiredPatchKey}`,
-  );
-}
+assert.deepEqual(currentStatus.checkout.buildInputChanges, {});
+assert.deepEqual(currentStatus.checkout.runtimeInputChanges, {});
+assert.deepEqual(currentStatus.checkout.vendorPatchChanges, {});
+assert.equal(currentStatus.checkout.releaseQualificationInherited, false);
+assert.equal(currentStatus.runtime.version, targetVersion);
 assert.equal(
-  currentStatus.checkout.releaseQualificationInherited,
-  false,
-  'post-publication runtime-feature-successor commits do not inherit binary qualification beyond the tagged release',
-);
-assert.match(
   currentStatus.runtime.sourceScope,
-  /qualified stable interface baseline \(v0\.6\.1\); current checkout has declared engine, build, and runtime changes/,
+  `qualified stable interface baseline (${targetTag}); current checkout runtime inputs match`,
 );
 assert.equal(currentStatus.conformance.referenceProfile, profileV2.id);
 assert.deepEqual(
@@ -703,10 +664,10 @@ assert.ok(
 assert.ok(
   documents.get('docs/reference/embedding-api.md').includes('workerlet_worker_channel_confirm'),
 );
-const configV2SchemaDoc = documents.get('docs/design/host/config-v2-schema.md');
+const configSchemaDoc = documents.get('docs/design/host/config-v2-schema.md');
 for (const fragment of ['"engine": {', '"deny": [', 'engine.deny', 'WORKERLET_PERMISSION_ENGINE']) {
   assert.ok(
-    configV2SchemaDoc.includes(fragment),
+    configSchemaDoc.includes(fragment),
     `docs/design/host/config-v2-schema.md is missing permissions.engine schema coverage: ${fragment}`,
   );
 }

@@ -10,9 +10,10 @@ the Binding reads the secret. It returns a Base64-encoded HMAC-SHA-256 tag.
 
 ## 1. Create the files
 
-Start in an empty directory with `workerlet` and `workerlet-core` on your
-path. In a POSIX shell with OpenSSL, create the directories and a disposable
-test key. Leave `secrets/` out of version control.
+Add the directory containing the matching `workerlet` and `workerlet-core`
+binaries to `PATH`. In an empty directory, use a POSIX shell and OpenSSL to
+create the directories and a disposable test key. Leave `secrets/` out of
+version control.
 
 ```sh
 umask 077
@@ -124,18 +125,31 @@ curl -fsS --data 'hello' http://127.0.0.1:8080/
 
 ### Deploy on a managed Host
 
-Install the package in the Host registry and the key in the app's secret
-directory. For an app named `orders`, use the following paths in the
-[managed Host configuration](../reference/host-configuration.md#hostjson).
+Keep the Binding and its secrets outside the app package. With
+`--data-dir /srv/workerlet`, add this fragment to the
+[Host policy](../reference/host-configuration.md#storage-and-the-admin-socket).
 
-| Setting | Example | Files |
-| --- | --- | --- |
-| `paths.bindings` | `/srv/workerlet/bindings` | `vault/manifest.json` and `vault/index.js` |
-| `paths.secrets` | `/srv/workerlet/secrets/{application}` | `orders/signing-key` |
+```json
+{
+  "paths": {
+    "bindings": "/srv/workerlet/bindings"
+  }
+}
+```
 
-Submit only `app/` through the Admin API. The app can narrow the package's
-network, filesystem, environment and standard stream permissions.
-A `workerlet/app-v4` app omits `envName` and imports `workerlet:binding/vault`.
+The Host derives the other paths independently. It only loads a Binding
+registry when `paths.bindings` is explicit.
+
+| Directory | Contents |
+| --- | --- |
+| `bindings/vault/` | `manifest.json` and `index.js` |
+| `secrets/orders/` | `signing-key` |
+| `applications/orders/v1/` | `workerlet.json` and `bundle.mjs` |
+
+[Deploy `orders` version `v1`](deploy-managed.md#deploy-and-verify).
+The example uses `env.VAULT`. Without `envName`, use `env.vault`.
+In either case the import is `workerlet:binding/vault`. The app can narrow
+the installed package's network, filesystem, environment and stream grants.
 
 ### Factory and shutdown
 

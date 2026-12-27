@@ -1,7 +1,7 @@
 # Reference
 
 Use the [app and Host example](../guides/configure-application.md) for a
-working setup. Look up individual contracts here.
+local setup. For multiple apps, use the [managed deployment guide](../guides/deploy-managed.md).
 
 ## Applications and embedding
 

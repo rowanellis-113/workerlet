@@ -15,12 +15,14 @@ closure. The workerd comparison uses a fixed build.
 - source-bound required gate in
   [`tools/run-workerd-ws-gate.mjs`](../../../tools/run-workerd-ws-gate.mjs).
 
-The Linux comparison uses the reference plus workerlet's unified local dev Host
-(single-worker and multi-worker harness legs, historically labeled
-`single-worker` / `static-pool`) and Linux managed mode. Native Windows/macOS qualification uses its actual supported
-profile, not an assumption that managed mode exists there. Node ws and Python
-websockets are independent clients/servers, not aliases for the same Node
-implementation. TLS fixtures use the declared CA; verification is not disabled.
+The Linux comparison runs the reference, two local Host configurations
+(`single-worker` and `static-pool`) and the managed Host. Windows and
+macOS reports cover the backends they run. The separate
+[managed Host tests](../../guides/run-tests.md#managed-host) cover deployment
+on all three platforms.
+
+Node ws and Python websockets provide independent clients and servers.
+TLS fixtures verify the peer against the declared CA.
 
 Required reports pin binaries, fixture/runner/client sources, exact case
 inventories and natural exits. Empty/duplicate/filtered selection, missing
@@ -145,12 +147,17 @@ body's end. Held success/rejection/stall controls retain the JS objects, prove
 actual peer closure and require no later callbacks; GC is not a cancellation
 substitute. Returning a Response object alone does not end a streamed body's
 owner. Once its open event begins, an established socket can continue after the
-HTTP body. Under `workerlet/app-v3` (`CAP_MODULE_WORKER`), outbound WebSocket dials
+HTTP body. Under `workerlet/app-v4` (`CAP_MODULE_WORKER`), outbound WebSocket dials
 opened inside a published `ctx.waitUntil()` tail (`kOwnerTailTask = 5`) follow
-the root invocation's `request.tailTimeout` deadline, and inbound `101` upgrades
-split the WebSocket connection token from the root HTTP/`waitUntil` tail token so
-closing one does not prematurely abort the other. A different request cannot reuse
-that native I/O origin, even when the object remains reachable or closed.
+the root invocation's `request.tailTimeout` deadline. A different request
+cannot reuse that native I/O origin, even when the object remains reachable
+or closed.
+
+The design gives an inbound 101 connection and the HTTP tail separate
+lifetimes. The 0.7.2 Linux and Windows x86_64 packages failed the
+[upgrade with an immediately settled tail](../../guides/use-websockets.md#important-inbound-behaviors).
+The plain echo handler worked on both. Do not rely on that combined
+lifecycle in this release.
 
 Retained local incoming owners after transport EOF use the optional v4 lifetime
 extension. Physical network reservations and local async liveness are separate,
@@ -194,7 +201,7 @@ omits TLS SNI for IP literals per RFC 6066 section 3.
 - workerlet rejects invalid received Close codes with 1002 instead of reproducing
   the reference's selected invalid-code echo. Malformed Close-reason UTF-8 is
   checked separately.
-- Default message and pending-send budgets are finite: Config v2 defaults to a
+- `host.json` (`workerlet/host-v3`) defaults to a
   1 MiB max message size with a 4 MiB worker-wide `send_budget_bytes` and
   2 MiB `per_channel_queue_bytes` (raw C ABI `ChannelLimits` defaults are
   1 MiB max message, 16 MiB worker-wide, and 4 MiB per-channel). A synchronous 8 MiB

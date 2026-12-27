@@ -57,7 +57,7 @@ grant. Package code cannot name or grant the private `tjs:*` side directly.
 
 ## Complete grantable module set
 
-Exactly these twelve module specifiers are grantable in Binding v1:
+`workerlet/binding-v2` accepts these twelve module specifiers.
 
 | Module | Intended use | Manifest dependencies | Profiles and resource gates | Security notes |
 | --- | --- | --- | --- | --- |
@@ -172,14 +172,14 @@ also needs an effective read path.
 
 ### Standard streams
 
-`permissions.stdio` uses exact stream names. In v1 it is consumed by
-`workerlet:wasi` when attaching conventional streams. `workerlet:readline` has no
+`workerlet:wasi` checks the exact stream names in `permissions.stdio`
+when attaching conventional streams. `workerlet:readline` has no
 ambient stdio and the factory's `log` object does not use this grant.
 
-### Environment variables: reserved in v1
+### Reserved environment grants
 
 The manifest and App schemas currently parse, intersect, serialize, and store
-`permissions.env`, but Binding Runtime v1 exposes no gated environment
+`permissions.env`, but the Binding runtime exposes no environment
 accessor and the Host does not inject environment values. A non-empty list
 therefore grants no usable capability.
 
@@ -460,7 +460,7 @@ Before installing a Binding package, the Host operator should verify:
 2. no unused module or sandbox profile remains;
 3. every network target has the narrowest practical host/CIDR and exact port;
 4. every filesystem path is canonical and no broader than required;
-5. `env` is empty in v1;
+5. `env` is empty.
 6. the package contains only `manifest.json` and a self-contained
    `index.js`;
 7. positive integration tests exercise each requested capability;

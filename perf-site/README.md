@@ -4,6 +4,14 @@ The [performance site](https://rowanellis-113.github.io/workerlet/) opens on the
 latest verified measurement. Choose a record to inspect its inputs or replay
 the archived data.
 
+## Run the managed example
+
+Choose Linux, macOS or Windows in the
+[managed Host example](https://rowanellis-113.github.io/workerlet/#managed).
+The selector changes the setup instructions, memory control and startup command.
+[Prepare the directories](../docs/guides/deploy-managed.md) first. The Host
+reports readiness before the first deployment.
+
 ## Read a chart
 
 - **Check the record.** The benchmark version and commit identify the measured
@@ -17,8 +25,9 @@ the archived data.
   and steady traffic change memory use. Solid lines connect measured PSS.
   Dashed lines project to 2 GiB. This chart uses a fixed build. The bars
   below it count copies of one app from the selected record.
-- **Check the platform.** The charts measure Linux. The [strict sandbox](../docs/reference/platform-support.md#strict-sandbox)
-  also runs on macOS and Windows.
+- **Check the platform.** The charts measure Linux. The 0.7.2
+  [platform table](../docs/reference/platform-support.md) describes supported
+  features independently of the selected benchmark.
 - **Distinguish the runtimes.** Node.js runs separately in the charts.
   The [Node.js compatibility example](../docs/guides/use-nodejs-compat.md)
   runs inside workerlet.
@@ -144,6 +153,6 @@ replays archived records and tests the layout. Only pushes to `main` and
 manual runs can upload and deploy a Pages artifact.
 
 Check the deployed page against the measured commit and download links.
-`tests/test_perf_site_layout.mjs` checks both themes at 390 and 1280 pixels.
+`tests/test_perf_site_layout.mjs` checks both themes, five widths from 320 to 1280 pixels and all three managed platform selectors.
 `tests/test_benchmark_tool_boundaries.mjs` checks record selection, source
 labels and archive links.

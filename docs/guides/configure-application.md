@@ -1,8 +1,15 @@
 # Configure an application
 
-Start with **`workerlet.json`** next to your bundle. Add **`host.json`** when
-you want to set the listener, restrict what apps may request or run several
-apps on Linux. The local Host only reads that file when you pass `--host-config`.
+Put **`workerlet.json`** beside the bundle. It declares what your app needs.
+Keep **`host.json`** outside that directory. It sets what the operator allows.
+The local Host reads the policy when you pass `--host-config`. The managed
+Host requires one.
+
+| File | `apiVersion` | Example |
+| --- | --- | --- |
+| `workerlet.json` | `workerlet/app-v4` | [App](../../examples/configuration/app/workerlet.json) |
+| `host.json` | `workerlet/host-v3` | [Local](../../examples/configuration/host.json) · [Managed](../../examples/configuration/host-managed.json) |
+| `manifest.json` | `workerlet/binding-v2` | [Binding](use-binding-rpc-v2.md#binding-manifest) |
 
 | What you want to change | Where to set it |
 | --- | --- |
@@ -10,13 +17,14 @@ apps on Linux. The local Host only reads that file when you pass `--host-config`
 | Entry file and Node.js APIs | App `entry` and [`compatibility.flags`](#nodejs-compatibility) |
 | Environment, modules or outbound requests | App `permissions` and the corresponding Host [allowlists](#match-permissions) |
 | Heap, timeout, concurrency or worker count | App `worker`, `request` and `pool`, subject to Host `maximums` |
-| Strict sandbox | Local `--strict-sandbox on` or the [Linux managed Host](../reference/host-configuration.md#startup-and-operations) |
+| Strict sandbox | Local `--strict-sandbox on` or automatic in [managed mode](deploy-managed.md) |
 
 ## Run the example
 
-From a checkout with `workerlet` and `workerlet-core` on your PATH, run the
-[configuration example](../../examples/configuration). To use your own directory,
-create the three UTF-8 files shown below with the same layout.
+Add the directory containing the matching `workerlet` and `workerlet-core`
+binaries to `PATH`. From a checkout, run the
+[configuration example](../../examples/configuration). To try it in your
+own directory, create these three UTF-8 files.
 
 ```text
 examples/configuration/
@@ -24,7 +32,6 @@ examples/configuration/
     bundle.mjs
     workerlet.json
   host.json
-  host-managed.json
 ```
 
 ```sh
@@ -96,20 +103,13 @@ The default entry is `bundle.mjs`. Use
 ### Set Host policy
 
 Save [`host.json`](../../examples/configuration/host.json) outside the app.
-The Host listens on port 8081 and sends every path to one app. Use exactly
+The local Host needs no storage paths or Admin socket. It listens on port
+8081 and sends every path to one app. Use exactly
 one listener in local mode. An explicit `--listen` overrides its address.
 
 ```json
 {
   "apiVersion": "workerlet/host-v3",
-  "paths": {
-    "applications": "/srv/workerlet/applications",
-    "state": "/srv/workerlet/state",
-    "secrets": "/srv/workerlet/secrets/{application}"
-  },
-  "admin": {
-    "unix": "/run/workerlet/admin.sock"
-  },
   "listeners": [
     {
       "name": "local",
@@ -147,10 +147,10 @@ one listener in local mode. An explicit `--listen` overrides its address.
 }
 ```
 
-The schema requires `paths` and `admin.unix` even in local mode. The local
-Host loads the package from `--app-dir`, reads secrets from `--secrets-dir`
-and leaves the Admin socket closed. You can run this local example without
-creating anything under `/srv` or `/run`.
+In `workerlet/host-v3`, `paths` and `admin.unix` are optional. The local
+Host loads the app from `--app-dir` and secrets from `--secrets-dir`. It
+leaves the Admin socket closed. For storage and Admin settings, see
+[managed deployments](deploy-managed.md).
 
 **Check both worker limits.** This Host allows up to four workers per app
 (`maximums.pool.workers`) and eight across the Host (`capacity.workersTotal`).
@@ -167,10 +167,9 @@ of `3s`. Remove `request.timeout` to inherit `3s`. Set it to `11s` and the
 Host rejects startup with `request timeout exceeds the Host maximum`.
 Restore `5s` before continuing.
 
-For multiple applications, use [`host-managed.json`](../../examples/configuration/host-managed.json)
-and follow the [Linux deployment steps](../reference/host-configuration.md#startup-and-operations).
-That listener uses path routing, so the same request becomes
-`http://127.0.0.1:8080/@workerlet/orders/ping` for the app named `orders`.
+To deploy this app alongside others, use the [managed walkthrough](deploy-managed.md).
+It keeps the app unchanged and switches to a path router on port 8080.
+The public URL becomes `http://127.0.0.1:8080/@workerlet/orders/ping`.
 
 ## Match permissions
 
@@ -214,8 +213,10 @@ arguments and restart the process.
 
 ## Node.js compatibility
 
-Add `compatibility` to the v3 manifest. The legacy `workerlet/app-v4` schema
-supports `fetch(request)` only and rejects compatibility flags.
+Every `workerlet/app-v4` app runs as a Module Worker. The Host passes
+`request`, `env` and `ctx` to `fetch`. You can omit unused parameters.
+Enable `nodejs_compat` to use Node built-ins. Use `service_worker_syntax`
+for a global fetch listener. The flags can be combined.
 
 ```json
 {
@@ -411,7 +412,7 @@ and integers for counts. These settings apply per app unless noted.
 | `worker.fileDescriptors` | Descriptor or Windows handle quota | 64, capped by the Host maximum. Range 4–4294967295. |
 | `request.timeout` | Request deadline | 30s before Host overrides |
 | `request.maxInflight` | Concurrent requests per worker | 64 before Host overrides |
-| `request.tailTimeout` | Time for `ctx.waitUntil()` after the response | v3 only, up to 30s. Use `"0s"` to disable tail work. |
+| `request.tailTimeout` | Time for `ctx.waitUntil()` after the response | Up to 30s. Use `"0s"` to disable tail work. |
 | `pool.queueRequests` and `pool.queueTimeout` | Number of waiting requests and how long they may wait | Separate from the worker request deadline |
 
 For a **fixed pool**, set `pool.workers` to the number of workers you need.
@@ -482,11 +483,9 @@ entries into a single comma-separated list.
 
 ## Trusted Bindings (`bindings.<id>`)
 
-Declare Host-installed `workerlet/binding-v2` packages under `bindings`, keyed
-directly by their Binding ID (matching the directory name under `--bindings-dir`
-or `paths.bindings` and the User import `workerlet:binding/<id>`; in `workerlet/app-v4`,
-each declared Binding is also mounted on `env` under its optional `envName` or
-`<id>`):
+The operator installs a `workerlet/binding-v2` package. The app uses
+the directory name as the Binding ID. Here the package is `vault` and
+the handler calls `env.VAULT.sign()`.
 
 ```json
 {
@@ -508,23 +507,18 @@ each declared Binding is also mounted on `env` under its optional `envName` or
 }
 ```
 
-- `envName` (`workerlet/app-v4` only, optional): mounts the frozen Binding facade at
-  `env.<envName>` (`[A-Za-z_][A-Za-z0-9_]*`, `<= 256` bytes, forbidding `"__proto__"`,
-  and disjoint from `permissions.env` keys and other effective Binding names;
-  defaults to `<id>` when omitted; rejected in `workerlet/app-v4`);
-- `config` is an opaque JSON object (up to 256 KiB) deeply frozen inside the
-  Binding Runtime;
-- `secrets` accepts only `{"valueFrom":"<secret-key>"}` references resolved from
-  `--secrets-dir` or `paths.secrets`; inline secret literals are rejected;
-- `permissions` (`net`, `fs`, `env`, `stdio`) may only narrow the Binding
-  manifest maximum; omitting a class denies it;
-- Bindings execute over **Binding RPC v2** with fair
-  scheduling, 3-tier quotas, bidirectional credit-based streams, controlled
-  `Request`/`Response` proxies, and `RpcTarget` remote object handles;
-- in managed production (`workerlet/host-v3`), Binding packages and secrets are
-  installed exclusively by the Host under `paths.bindings` and `paths.secrets`;
-  applications may only reference already-installed Binding IDs and narrow
-  permissions.
+| Field | What the app can set |
+| --- | --- |
+| `envName` | Optional property on the frozen `env` object. Defaults to the ID, so omitting it here gives `env.vault`. The import stays `workerlet:binding/vault`. |
+| `config` | A JSON object of up to 256 KiB. The Binding receives a deeply frozen copy. |
+| `secrets` | References such as `{"valueFrom":"signing-key"}`. The operator supplies the file. Inline secrets are rejected. |
+| `permissions` | Narrow the package's `net`, `fs`, `env` and `stdio` grants. An omitted class grants nothing. |
+
+Choose a unique `envName` of at most 256 bytes matching
+`[A-Za-z_][A-Za-z0-9_]*`. `__proto__` and collisions with environment keys
+or other Binding names are rejected. In local mode, use `--bindings-dir`
+and `--secrets-dir`. In managed mode, set `paths.bindings` explicitly.
+`--data-dir` supplies the default secret directory.
 
 See [Use Binding RPC v2](use-binding-rpc-v2.md),
 [examples/module-worker](../../examples/module-worker/README.md),
@@ -538,7 +532,7 @@ See [Use Binding RPC v2](use-binding-rpc-v2.md),
 2. Start the Host and submit the app ID and version over its Admin socket.
 3. Wait for that operation to reach `active` and request the routed URL.
 
-Follow the [Linux managed example](../reference/host-configuration.md#startup-and-operations)
+Follow the [managed deployment guide](deploy-managed.md)
 for the directory layout, commands and expected response. The example uses
 the small app at the top of this page. To deploy the larger manifest above,
 also grant the corresponding outbound targets in the Host configuration.
@@ -595,8 +589,8 @@ records the chosen artifact and any fallback reason in its `artifact.json`
 
 ### Source compilation and caching
 
-When the Host selects source, a Linux managed deployment can still compile
-a local cache for bundles from 4 KiB to 16 MiB. Workers share a sealed,
+When a managed deployment selects source, the Host can compile a local
+cache for bundles from 4 KiB to 16 MiB. Workers can share the resulting
 read-only mapping while the generation is active.
 
 The Host checks the cache against the build, source, file identities and a

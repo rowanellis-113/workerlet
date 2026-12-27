@@ -17,8 +17,7 @@ JavaScript state, but it cannot contain a native memory fault.
 
 - The package directory name is the Binding ID. The same ID is used as the App
   configuration key and import specifier. A package has no aliases.
-- An App can configure one instance of each Binding ID in v1. Multiple
-  instances of one provider require a future protocol version.
+- An app can configure one instance per Binding ID.
 - Every User-to-Binding call is asynchronous. The runtimes communicate only
   through bounded C++ neutral values and queues. QuickJS `JSValue` objects,
   object references, and native handles never cross the boundary.
@@ -34,9 +33,9 @@ JavaScript state, but it cannot contain a native memory fault.
 
 ### 2.1 Host registry
 
-In a `workerlet/host-v2` Host configuration, set the optional `paths.bindings` directory alongside
-`paths.applications`, `paths.state` and `paths.secrets`. For example, add
-`"bindings": "/etc/workerlet/bindings"` to `paths`. [Host configuration](../../reference/host-configuration.md)
+In `workerlet/host-v3`, set `paths.bindings` to the registry's absolute
+path. Passing `--data-dir` alone leaves the registry disabled. For local
+development, use `--bindings-dir`. See [Host configuration](../../reference/host-configuration.md).
 
 The directory layout is fixed:
 
@@ -79,8 +78,7 @@ The scanner enforces these rules:
 - malformed manifests or directory layouts fail Host startup; JavaScript
   syntax, factory, or method-table failures reject the referencing
   Generation during warm-up;
-- startup produces an immutable registry snapshot. v1 has no watcher or live
-  package reload; changing a package requires a Host restart;
+- the Host captures the registry at startup. Restart it to load package changes.
 - the committed `bindings.json` Generation artifact is canonical, sorted by
   ID, strictly bounded, and rejects duplicate/extra fields. Recovery reads
   that snapshot and revalidates manifest, App subset, derived modules and
@@ -108,7 +106,7 @@ Provide the registry with `--bindings-dir` or `paths.bindings` in a local `--hos
 Use `--secrets-dir` when a Binding references a local secret through `valueFrom`.
 
 An application with no Binding declarations starts without loading a Binding Runtime.
-Local registry scanning is available on Linux, macOS and Windows.
+Both Host modes scan the Binding registry on Linux, macOS and Windows.
 Windows uses reparse-point (symlink/junction) and hard-link rejection plus
 an ownership allow-list of the process identity and Administrators/SYSTEM
 (broad groups such as Everyone, Users and Authenticated Users are never
@@ -122,7 +120,7 @@ protection.
 
 ```json
 {
-  "apiVersion": "workerlet/binding-v1",
+  "apiVersion": "workerlet/binding-v2",
   "sandbox": {
     "requires": [
       "network-client",
@@ -161,17 +159,18 @@ Unknown fields, duplicate keys, duplicate permissions, unknown modules, and
 modules unavailable in the current build are rejected.
 
 The exact module, dependency, profile, and resource rules are normative in
-[Binding permissions](../../reference/security/binding-permissions.md). The v1 grantable set contains twelve
-explicit `workerlet:*` modules; there is no wildcard grant and no public `tjs:*`
-contract.
+[Binding permissions](../../reference/security/binding-permissions.md).
+`workerlet/binding-v2` accepts twelve explicit `workerlet:*` module names.
+It rejects wildcard grants and private `tjs:*` names.
 
 ### 2.3 App declaration
 
-`workerlet/app-v3` and `workerlet/app-v2` key `bindings` directly by Binding ID (with optional `envName` mounting onto `env` in `workerlet/app-v3`; omit `envName` in `workerlet/app-v2`):
+In `workerlet/app-v4`, each key in `bindings` is the installed package ID.
+`envName` changes the name on `env`. Imports still use the package ID.
 
 ```json
 {
-  "apiVersion": "workerlet/app-v3",
+  "apiVersion": "workerlet/app-v4",
   "entry": "bundle.mjs",
   "bindings": {
     "mongo": {
@@ -214,7 +213,7 @@ Rules:
 - every key must match a Binding ID in the immutable Host registry;
 - `provider`, `alias`, and `instance` do not exist and are rejected as
   unknown fields;
-- one App can configure one entry per Binding ID in v1;
+- an app can configure one entry per Binding ID.
 - `config` is an opaque JSON object. The Host validates JSON depth and size
   but does not interpret members. Omission supplies an empty object. The limit is 256 KiB per Binding;
 - a secret reference is exactly `{"valueFrom":"<secret-key>"}`; inline secret
@@ -222,8 +221,9 @@ Rules:
 - App `net`, `fs`, `env`, and `stdio` entries must be statically
   provable subsets of the manifest. Omission means deny all in that class;
 - the manifest, not the App, selects required workerlet modules and sandbox profiles;
-- in `workerlet/app-v3`, each Binding entry optionally accepts `"envName"` (`[A-Za-z_][A-Za-z0-9_]*`, `<= 256` bytes, forbidding `"__proto__"`, defaulting to `<id>`) to mount the frozen Binding facade onto `env`; `"envName"` is rejected in `workerlet/app-v2`;
-- the Host and App configuration validators require Config v2 (`workerlet/host-v2` with `workerlet/app-v2` or `workerlet/app-v3`).
+- `envName` defaults to the ID. Use a unique `[A-Za-z_][A-Za-z0-9_]*`
+  name of at most 256 bytes. `__proto__` and collisions with environment
+  keys or other Binding names are invalid.
 
 Each Binding manifest rule grants a host, IP or CIDR and one exact port. The App may request a list such as `db.example.com:443,8443`. Every port must be covered by a manifest rule. Database
 schemes such as `mongo://` and `mysql://` are not policy syntax:
@@ -243,9 +243,9 @@ not used to prove containment. `*` includes loopback, private, link-local,
 metadata, and IPv6 destinations; it still cannot bypass the deployment's
 network namespace, routing, or firewall.
 
-The `env` field is reserved in v1: it is parsed and intersected, but the
-Binding Runtime has no gated accessor and the Host injects no values. It should
-remain empty until a copied immutable environment API exists.
+Leave `permissions.env` empty. The Host validates and intersects the
+lists, but the Binding runtime has no environment accessor and the Host
+injects no environment values.
 
 ### 2.4 JavaScript package interface
 

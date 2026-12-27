@@ -2,44 +2,55 @@
 
 ## Release and Development Channels
 
-| What you need | Version | Where to find it |
+[workerlet v0.7.2](https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2)
+shipped on December 26, 2026 UTC. [Install an SDK](../guides/install-packages.md)
+or [build the tag](../guides/build-from-source.md).
+
+| Record | Version and source | What it covers |
 | --- | --- | --- |
-| Current source | **v0.7.2** | [Build instructions](../guides/build-from-source.md) · [Release notes](../../release-notes/v0.7.2.md) |
-| Published SDK and container images | [v0.6.1](https://github.com/rowanellis-113/capsid/releases/tag/v0.6.1) | [Installation guide](../guides/install-packages.md) · [Asset checksums](../data/release-status.json) |
-| Latest accepted Linux benchmarks | Local v0.7.0 build at `2a1a5f8f` | [Results and methodology](benchmarks.md) |
+| [Published SDK](../data/release-status.json) | v0.7.2 · `a8e1a341` | Seven native packages, four Linux benchmark tool packages, checksums and installer |
+| [Current configuration](host-configuration.md) | v0.7.2 | Local and managed operation on Linux, macOS and Windows |
+| [Linux benchmarks](benchmarks.md) | v0.7.0 candidate · `2a1a5f8f` | Startup, density, throughput and stability on the measured build |
 
-Build from the v0.7 tree to use the new features while release qualification
-is pending. The package and benchmark rows identify the builds actually tested.
+## What changed in 0.7.2
 
-## What the v0.7 source supports
+- [Deploy, roll back and recover an app](../guides/deploy-managed.md) with a
+  shared `host.json`. Supply the machine's storage root with `--data-dir`.
+- Set portable requirements in [`isolation.required`](host-configuration.md#isolation).
+  Put OS mechanisms in the corresponding platform block.
+- Use `workerlet/host-v3`, `workerlet/app-v4` and `workerlet/binding-v2`.
+  Earlier versions are rejected at `/apiVersion`. All Host apps use the
+  [Module Worker lifecycle](../design/runtime/module-worker-runtime.md).
+- The [C ABI](embedding-api.md) remains at v8. Embedders select Module Worker
+  support explicitly. [FetchRPC v4](protocol/fetchrpc-v4.md) and
+  [Binding RPC v2](../design/bindings/rpc-v2.md) keep their wire versions.
 
-- [Native strict sandboxing](platform-support.md#strict-sandbox) and `--mode managed`
-  Host deployments on Linux, macOS and Windows.
-- [Node.js APIs and legacy fetch listeners](../guides/use-nodejs-compat.md)
-  through separate compatibility flags in `workerlet/app-v4`.
-- [QuickJS-Turbo v0.18.0-turbo.4](../design/runtime/runtime-architecture.md),
-  QBC v2 lazy loading and startup garbage collection.
-- [C ABI v8](embedding-api.md), Protocol Descriptor v3,
-  [FetchRPC v4](protocol/fetchrpc-v4.md) and [Binding RPC v2](../design/bindings/rpc-v2.md).
+## SDK metadata correction
 
-Use the [capability manifest](../data/capability-manifest.json) to check
-module permissions. The [source manifest](../data/runtime-source-manifest.json)
-tracks changes since the last qualified package.
+The v0.7.2 archives list the old app schema in `capability-manifest.json`
+for environment injection and both compatibility flags. Use `workerlet/app-v4`.
+The [corrected manifest](../data/capability-manifest.json) has a different
+SHA-256 digest. Keep the Host, worker and compiler from the same build.
+
+## Known issue
+
+On Linux and Windows x86_64, registering an immediately resolved promise
+with `ctx.waitUntil()` during a WebSocket upgrade can interrupt the connection.
+Use the [inbound echo example](../guides/use-websockets.md#important-inbound-behaviors)
+without a background task. This case has not been checked on macOS.
 
 ## Verify the published build
 
-GitHub published the SDK on 2026-12-15 from
-`372b29874dfadecafc5f6639ab58add64cd3cd00`. The
-[publication record](../evidence/v0.6.1/2026-12-15-v061-publication/v061-publication-final-r1.json)
-covers 23 assets and two multi-architecture images.
+The [publication record](../evidence/v0.7.2/2026-12-27-v072-publication/v072-publication-final-r1.json)
+lists 23 assets, their SHA-256 digests and the two multi-architecture
+container image digests. The release was built from
+`a8e1a341ac04fa0d041d0148126c7d144096d9e2`.
 
 | Check | Evidence |
 | --- | --- |
-| Hosted tests | [Testing validity](https://github.com/rowanellis-113/capsid/actions/runs/49556296413) |
-| Formatting and protected inputs | [Formatting](https://github.com/rowanellis-113/capsid/actions/runs/49581807219) |
-| Native packages and container images | [Release workflow](https://github.com/rowanellis-113/capsid/actions/runs/49581889981) |
-| Web API and ECMAScript coverage | [Selected tests and known differences](web-conformance.md) |
+| Hosted tests | [Testing validity](https://github.com/rowanellis-113/workerlet/actions/runs/52004602201) |
+| Formatting and protected inputs | [Formatting](https://github.com/rowanellis-113/workerlet/actions/runs/52004602268) |
+| Packages | [Release workflow](https://github.com/rowanellis-113/workerlet/actions/runs/52004691846) |
+| Web API coverage | [Selected tests and known differences](web-conformance.md) |
 
-The [machine-readable status](../data/current-status.json) keeps the source,
-release and performance records separate. Find older reviews in the
-[history index](../history/README.md).
+[Release notes](../../release-notes/v0.7.2.md) · [Source manifest](../data/runtime-source-manifest.json) · [Machine-readable status](../data/current-status.json) · [History](../history/README.md)

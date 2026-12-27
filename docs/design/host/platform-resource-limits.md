@@ -73,4 +73,4 @@ resources. The public C API continues to honor explicit embedder choices.
   Record missing platform evidence before signing off the patch.
 
 For current Host configuration and platform guarantees, see
-[Config v2](config-v2-schema.md) and [platform support](../../reference/platform-support.md).
+[Configuration fields](config-v2-schema.md) and [platform support](../../reference/platform-support.md).

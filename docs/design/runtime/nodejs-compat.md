@@ -6,7 +6,7 @@ requests and which APIs need porting.
 
 ## How the Host enables compatibility <a id="zero-overhead-opt-in"></a>
 
-The Host compiles the effective flags for each `workerlet/app-v3` application.
+The Host compiles the effective flags for each `workerlet/app-v4` application.
 Protocol descriptor v2 or later carries the capability bits.
 
 | Flag | Capability | Effect in the User Runtime |
@@ -14,9 +14,10 @@ Protocol descriptor v2 or later carries the capability bits.
 | `nodejs_compat` | `WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT` (bit 11) | Enables built-in imports and the globals `Buffer`, `process`, `global`, `setImmediate` and `clearImmediate`. |
 | `service_worker_syntax` | `WORKERLET_PROTOCOL_CAP_SERVICE_WORKER` (bit 12) | Enables `FetchEvent` and global fetch listeners. Requires `WORKERLET_PROTOCOL_CAP_MODULE_WORKER` for tail tasks. |
 
-The Host treats these flags independently. A frozen `workerlet/app-v2` manifest
-never inherits Host compatibility defaults. It rejects explicit compatibility
-settings and CLI overrides. Trusted Bindings receive neither capability.
+The flags are independent. Omit `compatibility.flags` to inherit Host
+defaults or set it to `[]` to opt out. The Host checks the requested flags
+against `maximums.compatibility.allowedFlags`. Trusted Bindings receive
+neither capability.
 
 ### Startup and memory
 

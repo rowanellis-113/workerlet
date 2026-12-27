@@ -149,9 +149,15 @@ if (
   !same(environment?.exports ?? [], ['env']) ||
   !same(environment?.ambient_authority ?? [], ['host-provided-environment-snapshot']) ||
   manifest.permissions?.env?.build_state !== 'available' ||
-  manifest.permissions?.env?.operation !== 'workerlet:env.get and workerlet/app-v3 env injection'
+  manifest.permissions?.env?.operation !== 'workerlet:env.get and workerlet/app-v4 env injection'
 ) {
   fail('workerlet:env snapshot contract drifted');
+}
+
+for (const profile of ['nodejs_compat', 'service_worker_syntax']) {
+  if (manifest.compatibility_profiles?.[profile]?.requires_app_version !== 'workerlet/app-v4') {
+    fail(`${profile} must require workerlet/app-v4`);
+  }
 }
 
 const system = manifest.module_contracts?.['workerlet:system'];

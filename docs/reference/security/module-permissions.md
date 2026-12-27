@@ -8,7 +8,7 @@ shows how to set both app and Host permissions.
 | --- | --- |
 | A public `workerlet:*` import | App `permissions.modules` and the Host module allowlist |
 | Files, storage, environment or logs | The resource grant for that operation |
-| Node.js built-ins | [`nodejs_compat`](../../guides/use-nodejs-compat.md#check-your-dependencies) in an app v3 manifest |
+| Node.js built-ins | [`nodejs_compat`](../../guides/use-nodejs-compat.md#check-your-dependencies) in a `workerlet/app-v4` manifest |
 | Outbound Fetch, EventSource or WebSockets | Egress policy for the target |
 | An installed package | [Binding permissions](binding-permissions.md) and the app's Binding declaration |
 
@@ -28,7 +28,7 @@ revoke access. Inbound WebSocket upgrades remain under Host control.
 | Permanently forbidden `workerlet:*` (`workerlet:internal`, `workerlet:internal/*`, `workerlet:process`, `workerlet:worker`, `workerlet:http-server`, `workerlet:ipc`, `workerlet:wasi`) | No | Permanently `module is forbidden` |
 | Any `tjs:*` | No | Permanently `module is forbidden` |
 | `tjs:internal/*` | No | Permanently `module is forbidden` |
-| `node:*` or a supported bare built-in | App v3 with `nodejs_compat` | [30 names](../../guides/use-nodejs-compat.md#check-your-dependencies) load on demand. Unsupported built-ins report `ERR_UNSUPPORTED_NODE_MODULE`. Trusted Bindings lack this flag. |
+| `node:*` or a supported bare built-in | `workerlet/app-v4` with `nodejs_compat` | [30 names](../../guides/use-nodejs-compat.md#check-your-dependencies) load on demand. Unsupported built-ins report `ERR_UNSUPPORTED_NODE_MODULE`. Trusted Bindings lack this flag. |
 | `file:`, `http:`, `https:`, `data:` | No | Permanently `module is forbidden` |
 | `/absolute/path`, `./relative/path`, `../relative/path` | No | Permanently `module is forbidden` |
 | Unknown specifier | No | `module is unavailable` |

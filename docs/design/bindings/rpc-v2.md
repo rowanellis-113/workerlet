@@ -71,7 +71,8 @@ all three tiers atomically.
 ## 5. Call Options, Cancellation, Errors & Late-Result Disposal (M4A)
 
 - **User call signature**: `binding.method(input?, options?)`
-  - 0 or 1 argument behaves identically to Binding v1.
+  - With zero or one argument, the call uses the request deadline and has
+    no caller-supplied abort signal.
   - Optional `options` must be `undefined`, `null`, or a plain object
     supporting `{ signal?: AbortSignal, timeoutMs?: number }` (unknown fields
     or hostile accessors/proxies fail closed).

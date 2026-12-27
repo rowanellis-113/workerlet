@@ -3,6 +3,14 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 
+// Measure authored lines even when the page allows wrapping.
+function measureCodeOverflow(el) {
+  el.style.whiteSpace = 'pre';
+  const excess = el.scrollWidth - el.clientWidth;
+  el.style.removeProperty('white-space');
+  return excess;
+}
+
 const [index, executablePath] = process.argv.slice(2);
 assert.ok(index && executablePath, 'usage: node test_perf_site_layout.mjs INDEX CHROME');
 const browser = await chromium.launch({ executablePath, headless: true });
@@ -11,6 +19,15 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 850 } });
     // Keep external web fonts and analytics out of the offline page fixture.
     await page.route(/^https?:/, (route) => route.abort());
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: {
+          writeText: async (text) => {
+            window.copiedCommand = text;
+          },
+        },
+      });
+    });
     await page.goto(pathToFileURL(resolve(index)).href);
     const cold = page.locator('#btab-cold');
     assert.equal(await cold.getAttribute('aria-selected'), 'true');
@@ -29,14 +46,31 @@ try {
       await page.locator(`#code-tab-${tab}`).click();
       const panel = page.locator(`#code-panel-${tab}`);
       await panel.waitFor({ state: 'visible' });
-      const overflow = await panel.evaluate((el) => {
-        // Measure the authored lines without allowing CSS to hide an accidental wrap.
-        el.style.whiteSpace = 'pre';
-        const excess = el.scrollWidth - el.clientWidth;
-        el.style.removeProperty('white-space');
-        return excess;
-      });
+      const overflow = await panel.evaluate(measureCodeOverflow);
       assert.equal(overflow, 0, `${tab} example wraps at ${width}px`);
+    }
+    for (const platform of ['windows', 'macos', 'linux']) {
+      const button = page.locator('#managed-' + platform);
+      await button.click();
+      assert.equal(await button.getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.locator('#managed [aria-pressed="true"]').count(), 1);
+      const windows = platform === 'windows';
+      const command = page.locator('#managed .qs-code:visible');
+      assert.equal(await command.count(), 1);
+      const contents = await command.textContent();
+      assert.match(contents, windows ? /Get-Command/ : /command -v/);
+      assert.ok(contents.includes('--data-dir'));
+      await page.locator('#copy-managed').click();
+      assert.equal(await page.evaluate(() => window.copiedCommand), contents);
+      const overflow = await command.evaluate(measureCodeOverflow);
+      assert.equal(overflow, 0, platform + ' startup command wraps at ' + width + 'px');
+      assert.ok(
+        (await page.locator('#managed-template').getAttribute('href')).endsWith(
+          'host-managed.json',
+        ),
+      );
+      const anchor = windows ? '#windows' : '#linux-and-macos';
+      assert.ok((await page.locator('#managed-setup').getAttribute('href')).endsWith(anchor));
     }
     const label = page.getByText('GlobalEvictionCoordinator', { exact: true });
     for (const theme of ['dark', 'light']) {

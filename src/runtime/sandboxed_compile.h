@@ -4,8 +4,15 @@
 #include "workerlet/runtime.h"
 
 #include <atomic>
+#include <string>
 
 namespace workerlet {
+
+// Configures an optional Host-owned 0700 temp directory for transient unlinked
+// read-only source files on POSIX platforms where memfd is unavailable (such as
+// macOS under launchd without TMPDIR). Pass an empty string to restore the
+// default TMPDIR / /tmp fallback.
+void set_immutable_source_temp_dir(std::string dir);
 
 // Host shutdown must interrupt both pipe I/O and the wait for process exit.
 workerlet_result compile_module_bytecode(const workerlet_compile_options* options,

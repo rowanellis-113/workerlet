@@ -3,16 +3,56 @@
     "baseCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
     "branch": "main",
     "buildInputChanges": {},
-    "changeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades so immediately settled ctx.waitUntil() promises cannot cancel WebSocket activation or trigger terminal continuation leak.",
+    "changeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, and deduplicate immutable source handles, Windows argument quoting, local anchored directory reads, and binding initialization/log redaction helpers.",
     "kind": "runtime-feature-successor",
     "releaseQualificationInherited": false,
     "runtimeInputChanges": {
+      "src/common/win32_compat.h": {
+        "currentGitObject": "a4443aae86eb3af31ff7f6dd31808334d68a95a1",
+        "qualifiedGitObject": "96730e627dd067e9302f3964804f6762a5c2219d"
+      },
+      "src/host/local_bytecode_cache.cc": {
+        "currentGitObject": "a0bd6f10e2d42cf009e1a7db588d033050189029",
+        "qualifiedGitObject": "812b6dd4cf6a729c4b604f2a73831ce70e835fcb"
+      },
+      "src/host/local_dev_host.cc": {
+        "currentGitObject": "946b6c2cf6744ad45f7642e316047ae0eba814dc",
+        "qualifiedGitObject": "f93c91d8e50231aeb7a111447ab28287a2dde66c"
+      },
+      "src/host/managed_fs.cc": {
+        "currentGitObject": "a118c4bff74ed7027c47bda4d947a7b9b7f2f85c",
+        "qualifiedGitObject": "ddd061d86b15ea05cc9842f3d1912271a97572e3"
+      },
+      "src/host/managed_fs.h": {
+        "currentGitObject": "cdbb400e09a4053f94db945112e893ea085ce0d6",
+        "qualifiedGitObject": "e089956ac4df892bef9ade471bdb40cc468cf108"
+      },
+      "src/runtime/client.cc": {
+        "currentGitObject": "b8e3ba8f8dcfb244cf72ec15466a085614de4236",
+        "qualifiedGitObject": "f5d543c37cfb11d545720e19decd835b2b8b3c30"
+      },
+      "src/runtime/sandboxed_compile.cc": {
+        "currentGitObject": "32ed49ca52b7d219105402228345262e8391d4ce",
+        "qualifiedGitObject": "77156f76babb52d1dc213c9501fc91b13d9fa03f"
+      },
+      "src/runtime/sandboxed_compile.h": {
+        "currentGitObject": "5b6f00a456c3d70ab6280652b2dac34b398d3405",
+        "qualifiedGitObject": "4cbb14bd9c5dd17ce19a88be53a2a249767d311c"
+      },
+      "src/worker/worker_binding_rpc.cc": {
+        "currentGitObject": "fccd4c1123d748d50f658438c8a605f49061f1d1",
+        "qualifiedGitObject": "f81cbd7ffe79722e1bcb4e5d7d25ac6bf16a5c9c"
+      },
       "src/worker/worker_lifecycle_reclaim.cc": {
-        "currentGitObject": "50910525b8e05f3b7868d4d402d156be6bc81c63",
+        "currentGitObject": "cdf380685d4f1216f29237b77acdce160bb5f4d9",
         "qualifiedGitObject": "e1d344e589d28903eb81db75b961881cf5214be1"
       },
+      "src/worker/worker_main.cc": {
+        "currentGitObject": "15392a4f12eb081717d753edbf8875c42e9688a1",
+        "qualifiedGitObject": "f1c4a7277da5f6012dc8b45fd0650628e64eacc4"
+      },
       "src/worker/worker_runtime_internal.h": {
-        "currentGitObject": "a616dd4b6c56ef3983f762f3fa6bef2179236ebb",
+        "currentGitObject": "651462d23cac58d5dba9d66e9099cc39c91a0c86",
         "qualifiedGitObject": "e7336a0377804789c2933fa54a8e36f940bb0e67"
       }
     },
@@ -504,7 +544,7 @@
       "mode": "100644"
     },
     "src/common/win32_compat.h": {
-      "gitObject": "96730e627dd067e9302f3964804f6762a5c2219d",
+      "gitObject": "a4443aae86eb3af31ff7f6dd31808334d68a95a1",
       "mode": "100644"
     },
     "src/common/worker_exit_status.h": {
@@ -680,7 +720,7 @@
       "mode": "100644"
     },
     "src/host/local_bytecode_cache.cc": {
-      "gitObject": "812b6dd4cf6a729c4b604f2a73831ce70e835fcb",
+      "gitObject": "a0bd6f10e2d42cf009e1a7db588d033050189029",
       "mode": "100644"
     },
     "src/host/local_bytecode_cache.h": {
@@ -688,7 +728,7 @@
       "mode": "100644"
     },
     "src/host/local_dev_host.cc": {
-      "gitObject": "f93c91d8e50231aeb7a111447ab28287a2dde66c",
+      "gitObject": "946b6c2cf6744ad45f7642e316047ae0eba814dc",
       "mode": "100644"
     },
     "src/host/local_dev_host.h": {
@@ -708,11 +748,11 @@
       "mode": "100644"
     },
     "src/host/managed_fs.cc": {
-      "gitObject": "ddd061d86b15ea05cc9842f3d1912271a97572e3",
+      "gitObject": "a118c4bff74ed7027c47bda4d947a7b9b7f2f85c",
       "mode": "100644"
     },
     "src/host/managed_fs.h": {
-      "gitObject": "e089956ac4df892bef9ade471bdb40cc468cf108",
+      "gitObject": "cdbb400e09a4053f94db945112e893ea085ce0d6",
       "mode": "100644"
     },
     "src/host/managed_host.cc": {
@@ -980,7 +1020,7 @@
       "mode": "100644"
     },
     "src/runtime/client.cc": {
-      "gitObject": "f5d543c37cfb11d545720e19decd835b2b8b3c30",
+      "gitObject": "b8e3ba8f8dcfb244cf72ec15466a085614de4236",
       "mode": "100644"
     },
     "src/runtime/client_channel_state.h": {
@@ -1012,11 +1052,11 @@
       "mode": "100644"
     },
     "src/runtime/sandboxed_compile.cc": {
-      "gitObject": "77156f76babb52d1dc213c9501fc91b13d9fa03f",
+      "gitObject": "32ed49ca52b7d219105402228345262e8391d4ce",
       "mode": "100644"
     },
     "src/runtime/sandboxed_compile.h": {
-      "gitObject": "4cbb14bd9c5dd17ce19a88be53a2a249767d311c",
+      "gitObject": "5b6f00a456c3d70ab6280652b2dac34b398d3405",
       "mode": "100644"
     },
     "src/worker/binding_call_id_allocator.h": {
@@ -1172,7 +1212,7 @@
       "mode": "100644"
     },
     "src/worker/worker_binding_rpc.cc": {
-      "gitObject": "f81cbd7ffe79722e1bcb4e5d7d25ac6bf16a5c9c",
+      "gitObject": "fccd4c1123d748d50f658438c8a605f49061f1d1",
       "mode": "100644"
     },
     "src/worker/worker_channels.cc": {
@@ -1184,11 +1224,11 @@
       "mode": "100644"
     },
     "src/worker/worker_lifecycle_reclaim.cc": {
-      "gitObject": "50910525b8e05f3b7868d4d402d156be6bc81c63",
+      "gitObject": "cdf380685d4f1216f29237b77acdce160bb5f4d9",
       "mode": "100644"
     },
     "src/worker/worker_main.cc": {
-      "gitObject": "f1c4a7277da5f6012dc8b45fd0650628e64eacc4",
+      "gitObject": "15392a4f12eb081717d753edbf8875c42e9688a1",
       "mode": "100644"
     },
     "src/worker/worker_request_token.h": {
@@ -1204,7 +1244,7 @@
       "mode": "100644"
     },
     "src/worker/worker_runtime_internal.h": {
-      "gitObject": "a616dd4b6c56ef3983f762f3fa6bef2179236ebb",
+      "gitObject": "651462d23cac58d5dba9d66e9099cc39c91a0c86",
       "mode": "100644"
     },
     "src/worker/worker_runtime_io.h": {

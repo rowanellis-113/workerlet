@@ -717,13 +717,31 @@ void ManagedDir::reset() noexcept {
 
 bool ManagedDir::open_verified_root(const std::string& path, ManagedDir* out, std::string* error,
                                     ManagedFsError* err_code) {
-    if (out == nullptr || path.empty()) {
+    return open_root_impl(path, /*strict_managed=*/true, out, error, err_code);
+}
+
+bool ManagedDir::open_local_root(const std::string& path, ManagedDir* out, std::string* error,
+                                 ManagedFsError* err_code) {
+    return open_root_impl(path, /*strict_managed=*/false, out, error, err_code);
+}
+
+bool ManagedDir::open_root_impl(const std::string& path, bool strict_managed, ManagedDir* out,
+                                std::string* error, ManagedFsError* err_code) {
+    if (out == nullptr || path.empty() || path.find('\0') != std::string::npos) {
         set_code(err_code, ManagedFsError::kInvalidName);
         set_error(error, "invalid directory path");
         return false;
     }
 
-    const int fd = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    // Strip trailing slashes before O_NOFOLLOW so a path like "/tmp/link/"
+    // cannot traverse the symlink before open() checks O_NOFOLLOW.
+    std::string open_path = path;
+    while (open_path.size() > 1 && open_path.back() == '/') {
+        open_path.pop_back();
+    }
+    const int flags = strict_managed ? (O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+                                     : (O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    const int fd = open(open_path.c_str(), flags);
     if (fd < 0) {
         const int err = errno;
         if (err == ENOENT) {
@@ -743,12 +761,28 @@ bool ManagedDir::open_verified_root(const std::string& path, ManagedDir* out, st
         }
         return false;
     }
-    if (!posix_verify_dir_fd(fd)) {
-        close(fd);
-        set_code(err_code, ManagedFsError::kPermissionOrOwner);
-        set_error(error,
-                  "directory must be Host-owned with mode 0700 (no group/other permissions)");
-        return false;
+    if (strict_managed) {
+        if (!posix_verify_dir_fd(fd)) {
+            close(fd);
+            set_code(err_code, ManagedFsError::kPermissionOrOwner);
+            set_error(error,
+                      "directory must be Host-owned with mode 0700 (no group/other permissions)");
+            return false;
+        }
+    } else {
+        struct stat st = {};
+        if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            close(fd);
+            set_code(err_code, ManagedFsError::kNotRegularOrDir);
+            set_error(error, "path is not a directory");
+            return false;
+        }
+        if (st.st_uid != geteuid() && st.st_uid != 0) {
+            close(fd);
+            set_code(err_code, ManagedFsError::kPermissionOrOwner);
+            set_error(error, "directory must be owned by the current user or root");
+            return false;
+        }
     }
     out->reset();
     out->fd_ = fd;
@@ -902,6 +936,19 @@ bool ManagedDir::list_entries(std::vector<ManagedDirEntry>* out, std::string* er
 ManagedFsError ManagedDir::read_regular_file(std::string_view name, std::size_t max_bytes,
                                              std::vector<std::uint8_t>* out,
                                              FileStatIdentity* out_stat) const {
+    return read_regular_file_impl(name, /*strict_managed=*/true, max_bytes, out, out_stat);
+}
+
+ManagedFsError ManagedDir::read_local_regular_file(std::string_view name, std::size_t max_bytes,
+                                                   std::vector<std::uint8_t>* out,
+                                                   FileStatIdentity* out_stat) const {
+    return read_regular_file_impl(name, /*strict_managed=*/false, max_bytes, out, out_stat);
+}
+
+ManagedFsError ManagedDir::read_regular_file_impl(std::string_view name, bool strict_managed,
+                                                  std::size_t max_bytes,
+                                                  std::vector<std::uint8_t>* out,
+                                                  FileStatIdentity* out_stat) const {
     if (!is_open() || out == nullptr || !is_valid_managed_component(name)) {
         return ManagedFsError::kInvalidName;
     }
@@ -930,10 +977,17 @@ ManagedFsError ManagedDir::read_regular_file(std::string_view name, std::size_t 
         close(fd);
         return ManagedFsError::kNotRegularOrDir;
     }
-    if (before.uid != static_cast<std::uint32_t>(geteuid()) ||
-        !posix_case_exact_leaf_matches(fd, name)) {
-        close(fd);
-        return ManagedFsError::kPermissionOrOwner;
+    const std::uint32_t euid = static_cast<std::uint32_t>(geteuid());
+    if (strict_managed) {
+        if (before.uid != euid || !posix_case_exact_leaf_matches(fd, name)) {
+            close(fd);
+            return ManagedFsError::kPermissionOrOwner;
+        }
+    } else {
+        if (before.uid != euid && before.uid != 0U) {
+            close(fd);
+            return ManagedFsError::kPermissionOrOwner;
+        }
     }
     FileStatIdentity after;
     const ReadFdStatus st = read_regular_fd_bounded_from_stat(fd, before, max_bytes, out, &after);
@@ -1277,7 +1331,17 @@ bool query_current_process_user_sid(std::string* out_sid, std::string* error) {
 
 bool ManagedDir::open_verified_root(const std::string& path, ManagedDir* out, std::string* error,
                                     ManagedFsError* err_code) {
-    if (out == nullptr || path.empty()) {
+    return open_root_impl(path, /*strict_managed=*/true, out, error, err_code);
+}
+
+bool ManagedDir::open_local_root(const std::string& path, ManagedDir* out, std::string* error,
+                                 ManagedFsError* err_code) {
+    return open_root_impl(path, /*strict_managed=*/false, out, error, err_code);
+}
+
+bool ManagedDir::open_root_impl(const std::string& path, bool strict_managed, ManagedDir* out,
+                                std::string* error, ManagedFsError* err_code) {
+    if (out == nullptr || path.empty() || path.find('\0') != std::string::npos) {
         set_code(err_code, ManagedFsError::kInvalidName);
         set_error(error, "invalid directory path");
         return false;
@@ -1289,13 +1353,20 @@ bool ManagedDir::open_verified_root(const std::string& path, ManagedDir* out, st
         return false;
     }
 
-    ScopedWinHandle handle(
-        CreateFileW(wide_path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    const DWORD access = strict_managed
+                             ? (FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL)
+                             : (FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES);
+    // Local roots omit FILE_SHARE_DELETE to pin the directory against
+    // concurrent rename/swap while reading workerlet.json and bundle.mjs.
+    const DWORD share = strict_managed ? (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                                       : (FILE_SHARE_READ | FILE_SHARE_WRITE);
+    ScopedWinHandle handle(CreateFileW(wide_path.c_str(), access, share, nullptr, OPEN_EXISTING,
+                                       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                                       nullptr));
     if (!handle.valid()) {
         const DWORD last = GetLastError();
-        if (last == ERROR_FILE_NOT_FOUND || last == ERROR_PATH_NOT_FOUND) {
+        if (last == ERROR_FILE_NOT_FOUND || last == ERROR_PATH_NOT_FOUND ||
+            last == ERROR_DIRECTORY) {
             set_code(err_code, ManagedFsError::kNotFound);
             set_error(error, "directory does not exist");
         } else {
@@ -1321,7 +1392,8 @@ bool ManagedDir::open_verified_root(const std::string& path, ManagedDir* out, st
         set_error(error, "path is not a directory");
         return false;
     }
-    if (!win32_validate_dacl_impl(handle.handle, path, /*strict_owner_only=*/true, error)) {
+    if (strict_managed &&
+        !win32_validate_dacl_impl(handle.handle, path, /*strict_owner_only=*/true, error)) {
         set_code(err_code, ManagedFsError::kPermissionOrOwner);
         return false;
     }
@@ -1514,6 +1586,19 @@ bool ManagedDir::list_entries(std::vector<ManagedDirEntry>* out, std::string* er
 ManagedFsError ManagedDir::read_regular_file(std::string_view name, std::size_t max_bytes,
                                              std::vector<std::uint8_t>* out,
                                              FileStatIdentity* out_stat) const {
+    return read_regular_file_impl(name, /*strict_managed=*/true, max_bytes, out, out_stat);
+}
+
+ManagedFsError ManagedDir::read_local_regular_file(std::string_view name, std::size_t max_bytes,
+                                                   std::vector<std::uint8_t>* out,
+                                                   FileStatIdentity* out_stat) const {
+    return read_regular_file_impl(name, /*strict_managed=*/false, max_bytes, out, out_stat);
+}
+
+ManagedFsError ManagedDir::read_regular_file_impl(std::string_view name, bool strict_managed,
+                                                  std::size_t max_bytes,
+                                                  std::vector<std::uint8_t>* out,
+                                                  FileStatIdentity* out_stat) const {
     if (!is_open() || out == nullptr || !is_valid_managed_component(name)) {
         return ManagedFsError::kInvalidName;
     }
@@ -1523,10 +1608,11 @@ ManagedFsError ManagedDir::read_regular_file(std::string_view name, std::size_t 
     }
     const std::wstring child_path = win32_join_child(dos_path_, child_wide);
 
-    ScopedWinHandle handle(
-        CreateFileW(child_path.c_str(), FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                    FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    const DWORD access = strict_managed ? (FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL)
+                                        : (FILE_READ_DATA | FILE_READ_ATTRIBUTES);
+    ScopedWinHandle handle(CreateFileW(
+        child_path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     if (!handle.valid()) {
         const DWORD last = GetLastError();
         if (last == ERROR_FILE_NOT_FOUND || last == ERROR_PATH_NOT_FOUND) {
@@ -1546,12 +1632,14 @@ ManagedFsError ManagedDir::read_regular_file(std::string_view name, std::size_t 
     if (!is_reg) {
         return ManagedFsError::kNotRegularOrDir;
     }
-    if (!win32_case_exact_leaf_matches(handle.handle, name)) {
-        return ManagedFsError::kPermissionOrOwner;
-    }
-    if (!win32_validate_dacl_impl(handle.handle, std::string(name), /*strict_owner_only=*/true,
-                                  nullptr)) {
-        return ManagedFsError::kPermissionOrOwner;
+    if (strict_managed) {
+        if (!win32_case_exact_leaf_matches(handle.handle, name)) {
+            return ManagedFsError::kPermissionOrOwner;
+        }
+        if (!win32_validate_dacl_impl(handle.handle, std::string(name), /*strict_owner_only=*/true,
+                                      nullptr)) {
+            return ManagedFsError::kPermissionOrOwner;
+        }
     }
     if (before.size > max_bytes) {
         return ManagedFsError::kTooLarge;

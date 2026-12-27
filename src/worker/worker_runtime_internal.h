@@ -1116,11 +1116,11 @@ class WorkerRuntime {
     static std::string json_escape_fragment(const std::string& value);
     static bool decode_hex4(const char* p, uint16_t* out);
     static void sanitize_json_lone_surrogates(std::string* json);
-    static void replace_all(std::string* text, const std::string& needle, const char* replacement);
+    static bool replace_all(std::string* text, const std::string& needle, const char* replacement);
 
     void redact_binding_log(const std::string& binding_id, std::string* text) const;
 
-    void redact_binding_log_fields(const std::string& binding_id, std::string* text) const;
+    bool redact_binding_log_fields(const std::string& binding_id, std::string* text) const;
     static JSValue binding_log_fn(JSContext* ctx, JSValue this_val, int argc, JSValue* argv,
                                   int magic, JSValue* func_data);
     JSValue build_binding_log_object(JSContext* ctx, const std::string& binding_id);
@@ -1177,7 +1177,8 @@ class WorkerRuntime {
     void enqueue_or_buffer_tail_terminal(uint64_t request_id,
                                          const workerlet::protocol::TailLifecyclePayload& payload);
     void abandon_tail_channels(uint64_t request_id, uint64_t owner_generation);
-    void finalize_invocation(RequestToken* token, uint64_t request_id);
+    void finalize_invocation(RequestToken* token, uint64_t request_id,
+                             bool caller_retained = false);
     void drop_candidate_tail_silent(uint64_t request_id);
     void terminate_published_tail(uint64_t request_id, uint8_t terminal_kind);
     void expire_tails();

@@ -1843,7 +1843,8 @@ void WorkerRuntime::abandon_tail_channels(uint64_t request_id, uint64_t owner_ge
 
 // Single root invocation finalizer for negotiated Module Worker (module-worker-runtime.md §4.4).
 // Strictly isolated from conn_origin_token by token / token->generation.
-void WorkerRuntime::finalize_invocation(RequestToken* token, uint64_t request_id) {
+void WorkerRuntime::finalize_invocation(RequestToken* token, uint64_t request_id,
+                                        bool caller_retained) {
     if (!token || token->phase == workerlet::InvocationPhase::kFinalized) {
         return;
     }
@@ -1867,14 +1868,17 @@ void WorkerRuntime::finalize_invocation(RequestToken* token, uint64_t request_id
                                     match_request_token_subscriber, token);
     }
     apply_gc_threshold_floor();
-    if (token->refs == 1 && token->registered && !token->connection_id &&
+    const int fast_reclaim_refs = caller_retained ? 2 : 1;
+    if (token->refs == fast_reclaim_refs && token->registered && !token->connection_id &&
         !token->connection_dial_id && current_token_ != token &&
         responses_.find(request_id) == responses_.end()) {
         gc_skipped_since_settle_ = true;
-        release_token(token);
+        if (!caller_retained) {
+            release_token(token);
+        }
         return;
     }
-    token->last_reclaim_refs_ = token->refs;
+    token->last_reclaim_refs_ = caller_retained && token->refs > 0 ? token->refs - 1 : token->refs;
     token->reclaim_grace = true;
     request_reclaim(token);
 }
@@ -1909,7 +1913,7 @@ void WorkerRuntime::terminate_published_tail(uint64_t request_id, uint8_t termin
     enqueue_or_buffer_tail_terminal(request_id, payload);
 
     if (tok != NULL) {
-        finalize_invocation(tok, request_id);
+        finalize_invocation(tok, request_id, /*caller_retained=*/true);
         release_token(tok); // Drop the TailGroup's owner ref after finalize.
     }
     flush_output();
@@ -2457,12 +2461,10 @@ bool WorkerRuntime::cancel_request(uint64_t id, bool from_channel_cancel) {
         // BEFORE finalize_invocation() sweeps remaining leaked jobs/timers.
         drain_jobs();
         if (cancelled_token != NULL) {
-            const bool already_finalized =
-                cancelled_token->phase == workerlet::InvocationPhase::kFinalized;
-            release_token(cancelled_token);
-            if (!already_finalized) {
-                finalize_invocation(cancelled_token, id);
+            if (cancelled_token->phase != workerlet::InvocationPhase::kFinalized) {
+                finalize_invocation(cancelled_token, id, /*caller_retained=*/true);
             }
+            release_token(cancelled_token);
         }
         drain_jobs();
         return called;
@@ -2481,18 +2483,17 @@ bool WorkerRuntime::cancel_request(uint64_t id, bool from_channel_cancel) {
          */
     drain_jobs();
     if (config_.module_worker_present && cancelled_token != NULL) {
-        const bool already_finalized =
-            cancelled_token->phase == workerlet::InvocationPhase::kFinalized;
-        release_token(cancelled_token);
-        if (!already_finalized) {
-            finalize_invocation(cancelled_token, id);
+        if (cancelled_token->phase != workerlet::InvocationPhase::kFinalized) {
+            finalize_invocation(cancelled_token, id, /*caller_retained=*/true);
         }
+        release_token(cancelled_token);
         drain_jobs();
     } else if (!config_.module_worker_present && cancelled_token != NULL) {
-        release_token(cancelled_token);
-        cancelled_token->last_reclaim_refs_ = cancelled_token->refs;
+        cancelled_token->last_reclaim_refs_ =
+            cancelled_token->refs > 0 ? cancelled_token->refs - 1 : 0;
         cancelled_token->reclaim_grace = true;
         request_reclaim(cancelled_token);
+        release_token(cancelled_token);
     }
     return called;
 }
@@ -2569,18 +2570,16 @@ void WorkerRuntime::expire_requests() {
         interrupted_request_id_ = 0;
         drain_jobs();
         if (config_.module_worker_present && expired_token != NULL) {
-            const bool already_finalized =
-                expired_token->phase == workerlet::InvocationPhase::kFinalized;
-            release_token(expired_token);
-            if (!already_finalized) {
-                finalize_invocation(expired_token, id);
+            if (expired_token->phase != workerlet::InvocationPhase::kFinalized) {
+                finalize_invocation(expired_token, id, /*caller_retained=*/true);
             }
+            release_token(expired_token);
             drain_jobs();
         } else {
+            request_reclaim(expired_token);
             if (expired_token != NULL) {
                 release_token(expired_token);
             }
-            request_reclaim(expired_token);
         }
     }
 }

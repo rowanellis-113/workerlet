@@ -8,48 +8,9 @@
 #include <openssl/rand.h>
 
 #include <array>
-#include <cerrno>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <limits>
 #include <mutex>
 #include <utility>
-
-#include "common/win32_compat.h"
-#if defined(_WIN32)
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
-
-#if defined(__linux__)
-#include <sys/mman.h>
-#include <sys/syscall.h>
-#ifndef MFD_CLOEXEC
-#define MFD_CLOEXEC 0x0001U
-#endif
-#ifndef MFD_ALLOW_SEALING
-#define MFD_ALLOW_SEALING 0x0002U
-#endif
-#ifndef F_ADD_SEALS
-#define F_ADD_SEALS 1033
-#endif
-#ifndef F_SEAL_SEAL
-#define F_SEAL_SEAL 0x0001
-#endif
-#ifndef F_SEAL_SHRINK
-#define F_SEAL_SHRINK 0x0002
-#endif
-#ifndef F_SEAL_GROW
-#define F_SEAL_GROW 0x0004
-#endif
-#ifndef F_SEAL_WRITE
-#define F_SEAL_WRITE 0x0008
-#endif
-#endif
 
 namespace workerlet::host {
 
@@ -130,106 +91,10 @@ std::uint32_t read_u32_le(const std::uint8_t* src) {
            (static_cast<std::uint32_t>(src[2]) << 16) | (static_cast<std::uint32_t>(src[3]) << 24);
 }
 
-std::mutex& temp_dir_mutex() {
-    static std::mutex m;
-    return m;
-}
-
-std::string& configured_temp_dir() {
-    static std::string dir;
-    return dir;
-}
-
-#if !defined(_WIN32)
-bool write_all_fd(int fd, const std::uint8_t* data, std::size_t size) {
-    std::size_t off = 0;
-    while (off < size) {
-        const ssize_t n = write(fd, data + off, size - off);
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return false;
-        }
-        if (n == 0) {
-            return false;
-        }
-        off += static_cast<std::size_t>(n);
-    }
-    return true;
-}
-
-bool create_unlinked_ro_temp_file(std::span<const std::uint8_t> source,
-                                  ImmutableRoSourceHandle* out, std::string* error) {
-    std::string tmpl;
-    {
-        std::lock_guard<std::mutex> lock(temp_dir_mutex());
-        tmpl = configured_temp_dir();
-    }
-    if (tmpl.empty()) {
-        const char* tmpdir = std::getenv("TMPDIR");
-        tmpl = (tmpdir != nullptr && tmpdir[0] != '\0') ? std::string(tmpdir) : "/tmp";
-    }
-    if (!tmpl.empty() && tmpl.back() != '/') {
-        tmpl.push_back('/');
-    }
-    tmpl += "workerlet-src-XXXXXX";
-    std::vector<char> path_buf(tmpl.begin(), tmpl.end());
-    path_buf.push_back('\0');
-    const int rw_fd = mkstemp(path_buf.data());
-    if (rw_fd < 0) {
-        if (error != nullptr) {
-            *error = std::string("mkstemp failed: ") + std::strerror(errno);
-        }
-        return false;
-    }
-    (void)fcntl(rw_fd, F_SETFD, FD_CLOEXEC);
-    if (!write_all_fd(rw_fd, source.data(), source.size())) {
-        const int saved = errno;
-        unlink(path_buf.data());
-        close(rw_fd);
-        if (error != nullptr) {
-            *error = std::string("write temp source failed: ") + std::strerror(saved);
-        }
-        return false;
-    }
-    // P1-1: open O_RDONLY BEFORE unlink() and verify (st_dev, st_ino, st_size)
-    // match the written descriptor so macOS/POSIX pass O_ACCMODE == O_RDONLY.
-    const int ro_fd = open(path_buf.data(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    const int open_errno = errno;
-    unlink(path_buf.data());
-    if (ro_fd < 0) {
-        close(rw_fd);
-        if (error != nullptr) {
-            *error = std::string("open O_RDONLY temp source failed: ") + std::strerror(open_errno);
-        }
-        return false;
-    }
-    struct stat st_rw = {};
-    struct stat st_ro = {};
-    const bool ok = fstat(rw_fd, &st_rw) == 0 && fstat(ro_fd, &st_ro) == 0 &&
-                    S_ISREG(st_ro.st_mode) && st_rw.st_dev == st_ro.st_dev &&
-                    st_rw.st_ino == st_ro.st_ino &&
-                    static_cast<std::uint64_t>(st_ro.st_size) == source.size();
-    close(rw_fd);
-    if (!ok) {
-        close(ro_fd);
-        if (error != nullptr) {
-            *error = "temp source inode verification failed";
-        }
-        return false;
-    }
-    *out = ImmutableRoSourceHandle::adopt(static_cast<std::int64_t>(ro_fd),
-                                          static_cast<std::uint64_t>(source.size()));
-    return true;
-}
-#endif
-
 } // namespace
 
 void set_local_bytecode_cache_temp_dir(std::string dir) {
-    std::lock_guard<std::mutex> lock(temp_dir_mutex());
-    configured_temp_dir() = std::move(dir);
+    workerlet::set_immutable_source_temp_dir(std::move(dir));
 }
 
 ImmutableRoSourceHandle::~ImmutableRoSourceHandle() { reset(); }
@@ -254,11 +119,7 @@ ImmutableRoSourceHandle::operator=(ImmutableRoSourceHandle&& other) noexcept {
 
 void ImmutableRoSourceHandle::reset() {
     if (handle_ >= 0) {
-#if defined(_WIN32)
-        CloseHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle_)));
-#else
-        close(static_cast<int>(handle_));
-#endif
+        workerlet_immutable_source_close(handle_);
         handle_ = -1;
     }
     size_ = 0;
@@ -295,73 +156,18 @@ bool create_immutable_ro_source_handle(std::span<const std::uint8_t> source,
         return false;
     }
     out->reset();
-#if defined(_WIN32)
-    const DWORD size_hi =
-        static_cast<DWORD>((static_cast<std::uint64_t>(source.size()) >> 32) & 0xffffffffULL);
-    const DWORD size_lo = static_cast<DWORD>(source.size() & 0xffffffffULL);
-    HANDLE rw_map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, size_hi,
-                                       size_lo, nullptr);
-    if (rw_map == NULL) {
+    std::int64_t raw_handle = -1;
+    const workerlet_result rc =
+        workerlet_immutable_source_create(source.data(), source.size(), &raw_handle);
+    if (rc != WORKERLET_OK || raw_handle < 0) {
         if (error != nullptr) {
-            *error = "CreateFileMappingA failed";
+            *error = std::string("workerlet_immutable_source_create failed: ") +
+                     workerlet_result_string(rc);
         }
         return false;
     }
-    void* view = MapViewOfFile(rw_map, FILE_MAP_WRITE, 0, 0, source.size());
-    if (view == nullptr) {
-        CloseHandle(rw_map);
-        if (error != nullptr) {
-            *error = "MapViewOfFile(FILE_MAP_WRITE) failed";
-        }
-        return false;
-    }
-    std::memcpy(view, source.data(), source.size());
-    UnmapViewOfFile(view);
-    HANDLE ro_map = NULL;
-    const BOOL dup_ok = DuplicateHandle(GetCurrentProcess(), rw_map, GetCurrentProcess(), &ro_map,
-                                        FILE_MAP_READ, FALSE, 0);
-    CloseHandle(rw_map);
-    if (!dup_ok || ro_map == NULL) {
-        if (error != nullptr) {
-            *error = "DuplicateHandle(FILE_MAP_READ) failed";
-        }
-        return false;
-    }
-    *out = ImmutableRoSourceHandle::adopt(
-        static_cast<std::int64_t>(reinterpret_cast<uintptr_t>(ro_map)),
-        static_cast<std::uint64_t>(source.size()));
+    *out = ImmutableRoSourceHandle::adopt(raw_handle, static_cast<std::uint64_t>(source.size()));
     return true;
-#elif defined(__linux__)
-#if defined(SYS_memfd_create)
-    const int rw_fd = static_cast<int>(
-        syscall(SYS_memfd_create, "workerlet-source", MFD_CLOEXEC | MFD_ALLOW_SEALING));
-    if (rw_fd >= 0) {
-        if (write_all_fd(rw_fd, source.data(), source.size()) && lseek(rw_fd, 0, SEEK_SET) == 0 &&
-            fcntl(rw_fd, F_ADD_SEALS, F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE) ==
-                0) {
-            char proc_path[64];
-            std::snprintf(proc_path, sizeof(proc_path), "/proc/self/fd/%d", rw_fd);
-            const int ro_fd = open(proc_path, O_RDONLY | O_CLOEXEC);
-            if (ro_fd >= 0) {
-                struct stat st = {};
-                if (fstat(ro_fd, &st) == 0 && S_ISREG(st.st_mode) &&
-                    static_cast<std::uint64_t>(st.st_size) == source.size()) {
-                    close(rw_fd);
-                    *out =
-                        ImmutableRoSourceHandle::adopt(static_cast<std::int64_t>(ro_fd),
-                                                       static_cast<std::uint64_t>(source.size()));
-                    return true;
-                }
-                close(ro_fd);
-            }
-        }
-        close(rw_fd);
-    }
-#endif
-    return create_unlinked_ro_temp_file(source, out, error);
-#else
-    return create_unlinked_ro_temp_file(source, out, error);
-#endif
 }
 
 bool generate_local_bytecode_cache_hmac_key(std::array<std::uint8_t, 32>* out_key,

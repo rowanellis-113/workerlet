@@ -1177,7 +1177,8 @@ class WorkerRuntime {
     void enqueue_or_buffer_tail_terminal(uint64_t request_id,
                                          const workerlet::protocol::TailLifecyclePayload& payload);
     void abandon_tail_channels(uint64_t request_id, uint64_t owner_generation);
-    void finalize_invocation(RequestToken* token, uint64_t request_id);
+    void finalize_invocation(RequestToken* token, uint64_t request_id,
+                             bool caller_retained = false);
     void drop_candidate_tail_silent(uint64_t request_id);
     void terminate_published_tail(uint64_t request_id, uint8_t terminal_kind);
     void expire_tails();

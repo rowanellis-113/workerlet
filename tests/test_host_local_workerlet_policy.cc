@@ -393,8 +393,10 @@ void run_reparse_app_dir_rejected(const char* worker_path) {
     };
 #if defined(_WIN32)
     expect_rejected(link_dir, "reparse point");
+    expect_rejected(std::filesystem::path(link_dir.string() + "\\"), "reparse point");
 #else
     expect_rejected(link_dir, "symbolic link");
+    expect_rejected(std::filesystem::path(link_dir.string() + "/"), "symbolic link");
     for (const char* name : {"workerlet.json", "bundle.mjs"}) {
         const auto path = real_dir / name;
         const auto target = real_dir / "original";

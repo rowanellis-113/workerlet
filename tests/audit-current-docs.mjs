@@ -626,7 +626,17 @@ assert.equal(currentStatus.checkout.branch, 'main');
 assert.equal(currentStatus.checkout.baseCommit, currentStatus.stable.sourceCommit);
 assert.deepEqual(currentStatus.checkout.buildInputChanges, {});
 assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(), [
+  'src/common/win32_compat.h',
+  'src/host/local_bytecode_cache.cc',
+  'src/host/local_dev_host.cc',
+  'src/host/managed_fs.cc',
+  'src/host/managed_fs.h',
+  'src/runtime/client.cc',
+  'src/runtime/sandboxed_compile.cc',
+  'src/runtime/sandboxed_compile.h',
+  'src/worker/worker_binding_rpc.cc',
   'src/worker/worker_lifecycle_reclaim.cc',
+  'src/worker/worker_main.cc',
   'src/worker/worker_runtime_internal.h',
 ]);
 assert.deepEqual(currentStatus.checkout.vendorPatchChanges, {});

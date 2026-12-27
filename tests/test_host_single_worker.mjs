@@ -1690,7 +1690,8 @@ async function nodelayProbe(envValue) {
   } finally {
     child.kill('SIGTERM');
     await waitForExit(child, 3000);
-    await stderrClosed;
+    await Promise.race([stderrClosed, delay(2000)]);
+    child.stderr.destroy();
     await removeTreeRetry(fixture.dir);
   }
   // Default (no env var): NODELAY enabled.
@@ -1752,7 +1753,8 @@ async function bodylessProbe(envValue) {
   } finally {
     child.kill('SIGTERM');
     await waitForExit(child, 3000);
-    await stderrClosed;
+    await Promise.race([stderrClosed, delay(2000)]);
+    child.stderr.destroy();
     await removeTreeRetry(fixture.dir);
   }
   return !stderr.includes('bodyless request fusion disabled');

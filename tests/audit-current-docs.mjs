@@ -621,17 +621,20 @@ for (const [, target] of notes.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)) {
 assert.equal(notes.split(/\r?\n/, 1)[0], `# workerlet v${currentStatus.runtime.version}`);
 assert.equal(currentStatus.runtime.publicAbi, 8);
 assert.equal(currentStatus.runtime.defaultWireVersion, 4);
-assert.equal(currentStatus.checkout.kind, 'docs-successor');
+assert.equal(currentStatus.checkout.kind, 'runtime-feature-successor');
 assert.equal(currentStatus.checkout.branch, 'main');
 assert.equal(currentStatus.checkout.baseCommit, currentStatus.stable.sourceCommit);
 assert.deepEqual(currentStatus.checkout.buildInputChanges, {});
-assert.deepEqual(currentStatus.checkout.runtimeInputChanges, {});
+assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(), [
+  'src/worker/worker_lifecycle_reclaim.cc',
+  'src/worker/worker_runtime_internal.h',
+]);
 assert.deepEqual(currentStatus.checkout.vendorPatchChanges, {});
 assert.equal(currentStatus.checkout.releaseQualificationInherited, false);
 assert.equal(currentStatus.runtime.version, targetVersion);
 assert.equal(
   currentStatus.runtime.sourceScope,
-  `qualified stable interface baseline (${targetTag}); current checkout runtime inputs match`,
+  `qualified stable interface baseline (${targetTag}); current checkout has declared runtime changes`,
 );
 assert.equal(currentStatus.conformance.referenceProfile, profileV2.id);
 assert.deepEqual(

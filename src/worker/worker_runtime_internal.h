@@ -1155,6 +1155,7 @@ class WorkerRuntime {
         uint32_t pending_count = 0;
         uint64_t tail_deadline_ns = 0;
         bool awaiting_http_terminal = false;
+        bool awaiting_http_settle = false;
         uint8_t pending_terminal_kind = 0;
     };
 

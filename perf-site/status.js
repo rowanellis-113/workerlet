@@ -5,13 +5,22 @@ window.WORKERLET_SITE_STATUS = {
     "baseCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
     "branch": "main",
     "buildInputChanges": {},
-    "changeScope": "The v0.7.2 runtime sources, build scripts and vendor patches are unchanged. The corrected SDK capability manifest has a new SHA-256 digest.",
+    "changeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades so immediately settled ctx.waitUntil() promises cannot cancel WebSocket activation or trigger terminal continuation leak.",
     "headerSHA256": "b01cecec8841e1c792af4c9643ee7629276dcd12c9c789fa433f2576d3792171",
     "inputManifest": "docs/data/runtime-source-manifest.json",
-    "kind": "docs-successor",
+    "kind": "runtime-feature-successor",
     "protocolSHA256": "5731283d7c1569d8193199200888ecedc3d10eae5944a2c61620f8070224ae81",
     "releaseQualificationInherited": false,
-    "runtimeInputChanges": {},
+    "runtimeInputChanges": {
+      "src/worker/worker_lifecycle_reclaim.cc": {
+        "currentGitObject": "50910525b8e05f3b7868d4d402d156be6bc81c63",
+        "qualifiedGitObject": "e1d344e589d28903eb81db75b961881cf5214be1"
+      },
+      "src/worker/worker_runtime_internal.h": {
+        "currentGitObject": "a616dd4b6c56ef3983f762f3fa6bef2179236ebb",
+        "qualifiedGitObject": "e7336a0377804789c2933fa54a8e36f940bb0e67"
+      }
+    },
     "vendorPatchChanges": {}
   },
   "conformance": {
@@ -420,7 +429,7 @@ window.WORKERLET_SITE_STATUS = {
     "sdkPatchCount": 10,
     "sourceCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
     "sourceManifest": "docs/data/runtime-source-manifest.json",
-    "sourceScope": "qualified stable interface baseline (v0.7.2); current checkout runtime inputs match",
+    "sourceScope": "qualified stable interface baseline (v0.7.2); current checkout has declared runtime changes",
     "sourceTree": "90743b1ac9615054accc74754b776586cf235592",
     "txiki": {
       "commit": "5133e8a48d57d0634705915537247c8abcc4d6de",
@@ -443,7 +452,7 @@ window.WORKERLET_SITE_STATUS = {
     "version": "0.7.2"
   },
   "schema": 1,
-  "sourceChangeScope": "The v0.7.2 runtime sources, build scripts and vendor patches are unchanged. The corrected SDK capability manifest has a new SHA-256 digest.",
+  "sourceChangeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades so immediately settled ctx.waitUntil() promises cannot cancel WebSocket activation or trigger terminal continuation leak.",
   "stable": {
     "assets": [
       {

@@ -89,6 +89,14 @@ class ManagedDir {
                                    std::string* error = nullptr,
                                    ManagedFsError* err_code = nullptr);
 
+    // Opens an existing local application root directory without enforcing
+    // Managed-mode 0700 / owner-only DACL restrictions. Still pins the
+    // directory handle against concurrent swaps (omitting FILE_SHARE_DELETE on
+    // Windows), rejects symlinks/reparse points, and requires current-user or
+    // root ownership on POSIX.
+    static bool open_local_root(const std::string& path, ManagedDir* out,
+                                std::string* error = nullptr, ManagedFsError* err_code = nullptr);
+
 #if !defined(_WIN32)
     int posix_fd() const noexcept { return fd_; }
 #else
@@ -119,6 +127,14 @@ class ManagedDir {
     ManagedFsError read_regular_file(std::string_view name, std::size_t max_bytes,
                                      std::vector<std::uint8_t>* out,
                                      FileStatIdentity* out_stat = nullptr) const;
+
+    // Bounded TOCTOU-protected regular file read for local application roots
+    // (rejects symlinks/reparse points and requires current-user or root
+    // ownership on POSIX, without enforcing Managed-mode owner-only DACL or
+    // case-exact leaf checks).
+    ManagedFsError read_local_regular_file(std::string_view name, std::size_t max_bytes,
+                                           std::vector<std::uint8_t>* out,
+                                           FileStatIdentity* out_stat = nullptr) const;
 
     // Verified regular-file stat (rejecting symlinks/reparse points and foreign owners).
     ManagedFsError stat_regular_file(std::string_view name,
@@ -168,6 +184,11 @@ class ManagedDir {
     bool sync_dir_barrier(std::string* error = nullptr) const;
 
   private:
+    static bool open_root_impl(const std::string& path, bool strict_managed, ManagedDir* out,
+                               std::string* error, ManagedFsError* err_code);
+    ManagedFsError read_regular_file_impl(std::string_view name, bool strict_managed,
+                                          std::size_t max_bytes, std::vector<std::uint8_t>* out,
+                                          FileStatIdentity* out_stat) const;
 #if !defined(_WIN32)
     int fd_ = -1;
 #else

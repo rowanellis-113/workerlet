@@ -1055,6 +1055,88 @@ export default {
     }
 }
 
+// BUG-1 regression: cancel_request() and expire_requests() must finalize the
+// invocation before calling release_token() so immediate token recycling
+// (and delete when the 64-slot token_pool_ is full) cannot cause UAF /
+// use-after-recycle if drain_jobs() settles the request to terminal.
+void test_cancel_and_timeout_token_lifetime_regression(const char* worker_path) {
+    const std::string bundle = R"JS(
+let cancels = 0;
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === '/ok') {
+      return new Response(JSON.stringify({ cancels }), { status: 200 });
+    }
+    if (url.pathname === '/stream') {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('chunk'));
+        },
+        cancel() {
+          cancels += 1;
+        },
+      });
+      return new Response(stream, { status: 200 });
+    }
+    return await new Promise((resolve) => {
+      request.signal.addEventListener('abort', () => {
+        cancels += 1;
+        resolve(new Response('aborted', { status: 499 }));
+      });
+    });
+  },
+};
+)JS";
+
+    WorkerHarness h;
+    spawn_mw_worker(worker_path, 5000, 8, 65536, 80, bundle, {}, &h);
+
+    uint64_t next_id = 1;
+    // Exceed the 64-entry token_pool_ so recycle_token() exercises both reuse
+    // and direct delete under sanitizers.
+    for (int i = 0; i < 70; ++i) {
+        const uint64_t req_id = next_id++;
+        const char* path =
+            (i % 2 == 0) ? "http://example.local/stream" : "http://example.local/hang";
+        require(workerlet_worker_begin_bodyless_request(h.worker, req_id, "GET", path, nullptr,
+                                                        0) == WORKERLET_OK,
+                "begin cancel regression request");
+        if (i % 2 == 0) {
+            bool saw_head = false;
+            while (!saw_head) {
+                workerlet_event ev = h.next_event_timeout(5000, "stream head before cancel");
+                require(ev.type != WORKERLET_EVENT_EXIT, "worker exited before stream cancel");
+                if (ev.request_id == req_id && ev.type == WORKERLET_EVENT_RESPONSE_HEAD) {
+                    saw_head = true;
+                }
+            }
+        }
+        require(workerlet_worker_cancel(h.worker, req_id) == WORKERLET_OK,
+                "cancel_request regression");
+        bool saw_terminal = false;
+        while (!saw_terminal) {
+            workerlet_event ev = h.next_event_timeout(5000, "cancel terminal");
+            require(ev.type != WORKERLET_EVENT_EXIT, "worker exited during cancel");
+            if (ev.request_id == req_id &&
+                (ev.type == WORKERLET_EVENT_ERROR || ev.type == WORKERLET_EVENT_RESPONSE_END)) {
+                saw_terminal = true;
+            }
+        }
+    }
+
+    // Exercise expire_requests() timeout path as well.
+    for (int i = 0; i < 6; ++i) {
+        const uint64_t req_id = next_id++;
+        const auto res = h.do_get(req_id, "/hang", false);
+        require(res.is_error, "expected timeout error on /hang");
+    }
+
+    const auto ok = h.do_get(next_id++, "/ok", false);
+    require(!ok.is_error && ok.status == 200,
+            "worker must remain healthy after cancel/timeout token churn: " + ok.error_text);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1062,6 +1144,7 @@ int main(int argc, char** argv) {
     test_wait_until_lifetime_and_backpressure(argv[1]);
     test_segmented_101_and_error_truncation(argv[1]);
     test_upgrade_owner_split_first_request_gen_zero(argv[1]);
+    test_cancel_and_timeout_token_lifetime_regression(argv[1]);
     std::printf("PASS: module_worker_tail_lifecycle\n");
     return 0;
 }

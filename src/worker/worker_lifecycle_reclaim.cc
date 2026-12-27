@@ -2457,12 +2457,10 @@ bool WorkerRuntime::cancel_request(uint64_t id, bool from_channel_cancel) {
         // BEFORE finalize_invocation() sweeps remaining leaked jobs/timers.
         drain_jobs();
         if (cancelled_token != NULL) {
-            const bool already_finalized =
-                cancelled_token->phase == workerlet::InvocationPhase::kFinalized;
-            release_token(cancelled_token);
-            if (!already_finalized) {
+            if (cancelled_token->phase != workerlet::InvocationPhase::kFinalized) {
                 finalize_invocation(cancelled_token, id);
             }
+            release_token(cancelled_token);
         }
         drain_jobs();
         return called;
@@ -2481,18 +2479,17 @@ bool WorkerRuntime::cancel_request(uint64_t id, bool from_channel_cancel) {
          */
     drain_jobs();
     if (config_.module_worker_present && cancelled_token != NULL) {
-        const bool already_finalized =
-            cancelled_token->phase == workerlet::InvocationPhase::kFinalized;
-        release_token(cancelled_token);
-        if (!already_finalized) {
+        if (cancelled_token->phase != workerlet::InvocationPhase::kFinalized) {
             finalize_invocation(cancelled_token, id);
         }
+        release_token(cancelled_token);
         drain_jobs();
     } else if (!config_.module_worker_present && cancelled_token != NULL) {
-        release_token(cancelled_token);
-        cancelled_token->last_reclaim_refs_ = cancelled_token->refs;
+        cancelled_token->last_reclaim_refs_ =
+            cancelled_token->refs > 0 ? cancelled_token->refs - 1 : 0;
         cancelled_token->reclaim_grace = true;
         request_reclaim(cancelled_token);
+        release_token(cancelled_token);
     }
     return called;
 }
@@ -2569,18 +2566,16 @@ void WorkerRuntime::expire_requests() {
         interrupted_request_id_ = 0;
         drain_jobs();
         if (config_.module_worker_present && expired_token != NULL) {
-            const bool already_finalized =
-                expired_token->phase == workerlet::InvocationPhase::kFinalized;
-            release_token(expired_token);
-            if (!already_finalized) {
+            if (expired_token->phase != workerlet::InvocationPhase::kFinalized) {
                 finalize_invocation(expired_token, id);
             }
+            release_token(expired_token);
             drain_jobs();
         } else {
+            request_reclaim(expired_token);
             if (expired_token != NULL) {
                 release_token(expired_token);
             }
-            request_reclaim(expired_token);
         }
     }
 }

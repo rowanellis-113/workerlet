@@ -1116,11 +1116,11 @@ class WorkerRuntime {
     static std::string json_escape_fragment(const std::string& value);
     static bool decode_hex4(const char* p, uint16_t* out);
     static void sanitize_json_lone_surrogates(std::string* json);
-    static void replace_all(std::string* text, const std::string& needle, const char* replacement);
+    static bool replace_all(std::string* text, const std::string& needle, const char* replacement);
 
     void redact_binding_log(const std::string& binding_id, std::string* text) const;
 
-    void redact_binding_log_fields(const std::string& binding_id, std::string* text) const;
+    bool redact_binding_log_fields(const std::string& binding_id, std::string* text) const;
     static JSValue binding_log_fn(JSContext* ctx, JSValue this_val, int argc, JSValue* argv,
                                   int magic, JSValue* func_data);
     JSValue build_binding_log_object(JSContext* ctx, const std::string& binding_id);

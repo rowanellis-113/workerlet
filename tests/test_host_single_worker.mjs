@@ -1635,6 +1635,32 @@ try {
   }
 }
 
+// StructuredLog flushes startup warnings on a background thread; wait for an
+// expected diagnostic (or graceful shutdown + stderr EOF on POSIX / a bounded
+// settle window on Windows) so assertions never race the writer thread.
+function waitForStderrSubstring(stream, getStderr, needle, timeoutMs) {
+  if (getStderr().includes(needle)) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    const finish = (found) => {
+      clearTimeout(timer);
+      stream.off('data', onData);
+      stream.off('close', onClose);
+      resolve(found);
+    };
+    const onData = () => {
+      if (getStderr().includes(needle)) {
+        finish(true);
+      }
+    };
+    const onClose = () => finish(getStderr().includes(needle));
+    const timer = setTimeout(() => finish(getStderr().includes(needle)), timeoutMs);
+    stream.on('data', onData);
+    stream.once('close', onClose);
+  });
+}
+
 async function nodelayProbe(envValue) {
   const fixture = createLocalAppFixture(args, { requestTimeoutMs: 10000 });
   const child = spawn(args.get('host'), fixture.argv, {
@@ -1646,6 +1672,9 @@ async function nodelayProbe(envValue) {
   });
   let stderr = '';
   child.stderr.setEncoding('utf8');
+  const stderrClosed = new Promise((resolve) => {
+    child.stderr.once('close', resolve);
+  });
   child.stderr.on('data', (chunk) => {
     stderr += chunk;
   });
@@ -1653,15 +1682,20 @@ async function nodelayProbe(envValue) {
     const readyLine = await readLine(child.stdio[3], child, 10000, () => stderr);
     const ready = JSON.parse(readyLine);
     await request(ready.port, { target: '/@workerlet/orders/fixed', timeoutMs: 3000 });
-    await delay(200);
-    // Default (no env var): NODELAY enabled.
-    // WORKERLET_TCP_NODELAY=0: explicitly disabled.
-    return !stderr.includes('TCP_NODELAY disabled');
+    if (envValue === '0') {
+      await waitForStderrSubstring(child.stderr, () => stderr, 'TCP_NODELAY disabled', 3000);
+    } else if (process.platform === 'win32') {
+      await delay(200);
+    }
   } finally {
     child.kill('SIGTERM');
     await waitForExit(child, 3000);
+    await stderrClosed;
     await removeTreeRetry(fixture.dir);
   }
+  // Default (no env var): NODELAY enabled.
+  // WORKERLET_TCP_NODELAY=0: explicitly disabled.
+  return !stderr.includes('TCP_NODELAY disabled');
 }
 
 {
@@ -1690,6 +1724,9 @@ async function bodylessProbe(envValue) {
   });
   let stderr = '';
   child.stderr.setEncoding('utf8');
+  const stderrClosed = new Promise((resolve) => {
+    child.stderr.once('close', resolve);
+  });
   child.stderr.on('data', (chunk) => {
     stderr += chunk;
   });
@@ -1702,12 +1739,23 @@ async function bodylessProbe(envValue) {
     });
     assert.equal(response.status, 200);
     assert.equal(response.body.length, 1024);
-    return !stderr.includes('bodyless request fusion disabled');
+    if (envValue === '0') {
+      await waitForStderrSubstring(
+        child.stderr,
+        () => stderr,
+        'bodyless request fusion disabled',
+        3000,
+      );
+    } else if (process.platform === 'win32') {
+      await delay(200);
+    }
   } finally {
     child.kill('SIGTERM');
     await waitForExit(child, 3000);
+    await stderrClosed;
     await removeTreeRetry(fixture.dir);
   }
+  return !stderr.includes('bodyless request fusion disabled');
 }
 
 {

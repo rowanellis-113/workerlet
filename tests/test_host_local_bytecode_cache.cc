@@ -609,6 +609,31 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    // ---- 8. DEBLOAT-2: Windows UCRT / CommandLineToArgvW argument quoting ----
+    {
+        auto quote_one = [](const std::string& arg) {
+            std::string out;
+            workerlet::win32::append_windows_quoted_arg(&out, arg);
+            return out;
+        };
+        require(quote_one("") == "\"\"", "empty arg quoting mismatch");
+        require(quote_one("plain") == "\"plain\"", "plain arg quoting mismatch");
+        require(quote_one("C:\\Program Files\\workerlet\\workerlet-core.exe") ==
+                    "\"C:\\Program Files\\workerlet\\workerlet-core.exe\"",
+                "path with spaces quoting mismatch");
+        require(quote_one("a\"b") == "\"a\\\"b\"", "embedded quote mismatch");
+        require(quote_one("a\\\"b") == "\"a\\\\\\\"b\"", "backslash before quote mismatch");
+        require(quote_one("a\\\\\"b") == "\"a\\\\\\\\\\\"b\"",
+                "two backslashes before quote mismatch");
+        require(quote_one("C:\\dir\\") == "\"C:\\dir\\\\\"", "trailing backslash mismatch");
+        require(quote_one("C:\\dir\\\\") == "\"C:\\dir\\\\\\\\\"",
+                "two trailing backslashes mismatch");
+        require(quote_one("\\\\\"\\") == "\"\\\\\\\\\\\"\\\\\"", "combined escapes mismatch");
+        std::string cstr_out;
+        workerlet::win32::append_windows_quoted_arg(&cstr_out, "x\"y\\");
+        require(cstr_out == "\"x\\\"y\\\\\"", "c-string overload mismatch");
+    }
+
     std::cout << "host_local_bytecode_cache: ALL CHECKS PASSED" << std::endl;
     return 0;
 }

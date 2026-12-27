@@ -739,4 +739,52 @@ inline int workerlet_poll(workerlet_pollfd* fds, size_t count, int timeout_ms) {
 } // namespace workerlet
 #endif
 
+#include <cstddef>
+#include <cstring>
+#include <string>
+
+namespace workerlet {
+namespace win32 {
+
+// Standard Windows UCRT / CommandLineToArgvW argument escaping: consecutive
+// backslashes before '"' become 2*N + 1 backslashes + '"', and trailing
+// backslashes before the closing '"' become 2*N backslashes.
+inline void append_windows_quoted_arg(std::string* dst, const char* arg, size_t len) {
+    dst->push_back('"');
+    size_t backslashes = 0;
+    for (size_t i = 0; i < len; ++i) {
+        const char c = arg[i];
+        if (c == '\\') {
+            ++backslashes;
+            continue;
+        }
+        if (c == '"') {
+            dst->append(backslashes * 2U + 1U, '\\');
+            dst->push_back('"');
+            backslashes = 0;
+        } else {
+            if (backslashes > 0) {
+                dst->append(backslashes, '\\');
+                backslashes = 0;
+            }
+            dst->push_back(c);
+        }
+    }
+    if (backslashes > 0) {
+        dst->append(backslashes * 2U, '\\');
+    }
+    dst->push_back('"');
+}
+
+inline void append_windows_quoted_arg(std::string* dst, const std::string& arg) {
+    append_windows_quoted_arg(dst, arg.data(), arg.size());
+}
+
+inline void append_windows_quoted_arg(std::string* dst, const char* arg) {
+    append_windows_quoted_arg(dst, arg, std::strlen(arg));
+}
+
+} // namespace win32
+} // namespace workerlet
+
 #endif // WORKERLET_SRC_WIN32_COMPAT_H

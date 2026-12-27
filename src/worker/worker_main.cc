@@ -118,35 +118,10 @@ int run_win32_compile_trampoline(const std::string& source_name) {
                   << std::endl;
         return 1;
     }
-    const auto append_quoted = [](std::string* dst, const std::string& arg) {
-        dst->push_back('"');
-        std::size_t bs = 0;
-        for (char c : arg) {
-            if (c == '\\') {
-                ++bs;
-                continue;
-            }
-            if (c == '"') {
-                dst->append(bs * 2U + 1U, '\\');
-                dst->push_back('"');
-                bs = 0;
-            } else {
-                if (bs > 0) {
-                    dst->append(bs, '\\');
-                    bs = 0;
-                }
-                dst->push_back(c);
-            }
-        }
-        if (bs > 0) {
-            dst->append(bs * 2U, '\\');
-        }
-        dst->push_back('"');
-    };
     std::string cmd;
-    append_quoted(&cmd, self_exe);
+    workerlet::win32::append_windows_quoted_arg(&cmd, self_exe);
     cmd += " --compile-module --source-name ";
-    append_quoted(&cmd, source_name);
+    workerlet::win32::append_windows_quoted_arg(&cmd, source_name);
     cmd += " --strict-sandbox --compile-trampolined";
 
     static const std::size_t sr_prefix = sizeof("SystemRoot=") - 1;

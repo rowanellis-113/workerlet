@@ -245,17 +245,20 @@ void WorkerRuntime::sanitize_json_lone_surrogates(std::string* json) {
     }
 }
 
-void WorkerRuntime::replace_all(std::string* text, const std::string& needle,
+bool WorkerRuntime::replace_all(std::string* text, const std::string& needle,
                                 const char* replacement) {
     if (needle.empty()) {
-        return;
+        return false;
     }
+    bool modified = false;
     size_t offset = 0;
     const size_t replacement_size = std::strlen(replacement);
     while ((offset = text->find(needle, offset)) != std::string::npos) {
         text->replace(offset, needle.size(), replacement);
         offset += replacement_size;
+        modified = true;
     }
+    return modified;
 }
 
 void WorkerRuntime::redact_binding_log(const std::string& binding_id, std::string* text) const {
@@ -273,22 +276,26 @@ void WorkerRuntime::redact_binding_log(const std::string& binding_id, std::strin
     }
 }
 
-void WorkerRuntime::redact_binding_log_fields(const std::string& binding_id,
+bool WorkerRuntime::redact_binding_log_fields(const std::string& binding_id,
                                               std::string* text) const {
     const std::map<std::string, std::vector<std::string>>::const_iterator found =
         binding_log_secret_values_.find(binding_id);
     if (found == binding_log_secret_values_.end()) {
-        return;
+        return false;
     }
     // `text` is JSON. Replacing a raw secret such as `"` or `{` could
     // rewrite JSON syntax rather than a string value. Match the JSON
-    // representation instead, then parse the redacted result below.
+    // representation instead, then re-parse only when a replacement occurred.
     // If an unescaped punctuation-only secret is ambiguous with JSON
     // syntax, the parse fails and the log call emits nothing: fail
     // closed rather than forwarding either a secret or malformed JSON.
+    bool modified = false;
     for (const std::string& secret : found->second) {
-        replace_all(text, json_escape_fragment(secret), "[REDACTED]");
+        if (replace_all(text, json_escape_fragment(secret), "[REDACTED]")) {
+            modified = true;
+        }
     }
+    return modified;
 }
 
 JSValue WorkerRuntime::binding_log_fn(JSContext* ctx, JSValue this_val, int argc, JSValue* argv,
@@ -354,20 +361,27 @@ JSValue WorkerRuntime::binding_log_fn(JSContext* ctx, JSValue this_val, int argc
         return JS_ThrowTypeError(ctx, "binding log object cannot be called from another binding");
     }
     self->redact_binding_log(binding_id, &message);
-    self->redact_binding_log_fields(binding_id, &fields);
+    const bool fields_modified = self->redact_binding_log_fields(binding_id, &fields);
     if (message.size() > kStdioMessageLimit || fields.size() > kStdioMessageLimit) {
         return JS_ThrowRangeError(ctx, "redacted binding log exceeds 16384 bytes");
     }
-    JSValue validated_fields =
-        JS_ParseJSON(ctx, fields.data(), fields.size(), "<binding-log-fields>");
-    if (JS_IsException(validated_fields)) {
-        return validated_fields;
-    }
-    const bool fields_is_array = JS_IsArray(validated_fields);
-    const bool fields_is_object =
-        JS_IsObject(validated_fields) && !JS_IsNull(validated_fields) && !fields_is_array;
-    JS_FreeValue(ctx, validated_fields);
-    if (!fields_is_object) {
+    if (fields_modified) {
+        JSValue validated_fields =
+            JS_ParseJSON(ctx, fields.data(), fields.size(), "<binding-log-fields>");
+        if (JS_IsException(validated_fields)) {
+            return validated_fields;
+        }
+        const bool fields_is_array = JS_IsArray(validated_fields);
+        const bool fields_is_object =
+            JS_IsObject(validated_fields) && !JS_IsNull(validated_fields) && !fields_is_array;
+        JS_FreeValue(ctx, validated_fields);
+        if (!fields_is_object) {
+            return JS_ThrowTypeError(ctx, "binding log fields must serialize to an object");
+        }
+    } else if (fields.empty() || fields.front() != '{') {
+        // Unmodified JS_JSONStringify output is already valid JSON; only a
+        // root JSON object begins with '{' (rejecting Date/toJSON() primitives
+        // and arrays in O(1) without a redundant JS_ParseJSON round-trip).
         return JS_ThrowTypeError(ctx, "binding log fields must serialize to an object");
     }
     workerlet::protocol::Frame frame;
@@ -464,12 +478,9 @@ JSValue WorkerRuntime::build_binding_on_shutdown_fn(JSContext* ctx, const std::s
     return function;
 }
 
-// Prepares JSON-derived factory inputs without executing user-visible
-// property access. Plain objects receive null prototypes recursively;
-// arrays keep Array.prototype but are recursively frozen. JSON and the
-// Host-created secrets object cannot contain cycles, proxies, symbols or
-// accessors, nevertheless every one is rejected explicitly so this
-// helper remains safe if its callers evolve.
+// Prepares JS_ParseJSON-derived config values: plain objects receive null
+// prototypes recursively and all objects/arrays are frozen. Callers only pass
+// freshly parsed JSON trees (no cycles, proxies, symbols, or accessors).
 bool WorkerRuntime::prepare_binding_init_value(JSContext* ctx, JSValueConst value, size_t depth,
                                                std::string* reason) {
     if (!JS_IsObject(value)) {
@@ -479,47 +490,22 @@ bool WorkerRuntime::prepare_binding_init_value(JSContext* ctx, JSValueConst valu
         *reason = "factory input exceeds the nesting limit";
         return false;
     }
-    if (JS_IsProxy(value)) {
-        *reason = "factory input contains a Proxy";
-        return false;
-    }
     JSPropertyEnum* tab = NULL;
     uint32_t count = 0;
-    if (JS_GetOwnPropertyNames(ctx, &tab, &count, value,
-                               JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | JS_GPN_SET_ENUM) < 0) {
+    if (JS_GetOwnPropertyNames(ctx, &tab, &count, value, JS_GPN_STRING_MASK | JS_GPN_SET_ENUM) <
+        0) {
         *reason = "factory input property enumeration failed";
         return false;
     }
     for (uint32_t index = 0; index < count; ++index) {
-        JSValue atom_value = JS_AtomToValue(ctx, tab[index].atom);
-        const bool is_symbol = JS_IsSymbol(atom_value);
-        JS_FreeValue(ctx, atom_value);
-        if (is_symbol) {
-            JS_FreePropertyEnum(ctx, tab, count);
-            *reason = "factory input contains a symbol property";
-            return false;
-        }
-        JSPropertyDescriptor descriptor;
-        const int present = JS_GetOwnProperty(ctx, &descriptor, value, tab[index].atom);
-        if (present <= 0) {
+        JSValue child = JS_GetProperty(ctx, value, tab[index].atom);
+        if (JS_IsException(child)) {
             JS_FreePropertyEnum(ctx, tab, count);
             *reason = "factory input property is unreadable";
             return false;
         }
-        const bool is_accessor =
-            !JS_IsUndefined(descriptor.getter) || !JS_IsUndefined(descriptor.setter);
-        if (is_accessor) {
-            JS_FreeValue(ctx, descriptor.getter);
-            JS_FreeValue(ctx, descriptor.setter);
-            JS_FreeValue(ctx, descriptor.value);
-            JS_FreePropertyEnum(ctx, tab, count);
-            *reason = "factory input contains an accessor";
-            return false;
-        }
-        const bool child_ok = prepare_binding_init_value(ctx, descriptor.value, depth + 1, reason);
-        JS_FreeValue(ctx, descriptor.getter);
-        JS_FreeValue(ctx, descriptor.setter);
-        JS_FreeValue(ctx, descriptor.value);
+        const bool child_ok = prepare_binding_init_value(ctx, child, depth + 1, reason);
+        JS_FreeValue(ctx, child);
         if (!child_ok) {
             JS_FreePropertyEnum(ctx, tab, count);
             return false;
@@ -681,13 +667,14 @@ bool WorkerRuntime::load_binding_package(const workerlet::WorkerBindingDescripto
                   return left < right;
               });
     log_secrets.erase(std::unique(log_secrets.begin(), log_secrets.end()), log_secrets.end());
-    // §2.4: every plain object in config and secrets is
-    // null-prototype and every reachable object/array is frozen. The
-    // descriptor walk above never performs JS_GetProperty, so getters
-    // cannot execute while the trust boundary is being prepared.
+    // §2.4: every plain object in config is null-prototype and frozen; secrets
+    // was constructed directly above with JS_NULL prototype and string values.
     std::string preparation_error;
     if (!prepare_binding_init_value(ctx, config, 1, &preparation_error) ||
-        !prepare_binding_init_value(ctx, secrets, 1, &preparation_error)) {
+        JS_FreezeObject(ctx, secrets) < 0) {
+        if (preparation_error.empty()) {
+            preparation_error = "factory input could not be frozen";
+        }
         if (JS_HasException(ctx)) {
             preparation_error += ": " + js_error_text(ctx);
         }

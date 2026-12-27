@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <string>
 #include <thread>
@@ -61,6 +62,16 @@ static const size_t kMaxSandboxedSourceBytes = 16U * 1024U * 1024U;
 static const size_t kMaxSourceNameBytes = 4096U;
 static const size_t kMaxCompileStderrBytes = 4096U;
 static const uint32_t kDefaultCompileTimeoutMs = 10000U;
+
+std::mutex& immutable_source_temp_dir_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+std::string& configured_immutable_source_temp_dir() {
+    static std::string dir;
+    return dir;
+}
 
 #if !defined(_WIN32)
 bool create_compile_pipe(int fds[2]) {
@@ -144,8 +155,15 @@ bool write_all_fd(int fd, const uint8_t* data, size_t size) {
 }
 
 bool create_unlinked_ro_temp_file(const uint8_t* source, size_t source_size, int64_t* out_handle) {
-    const char* tmpdir = std::getenv("TMPDIR");
-    std::string dir = (tmpdir != NULL && tmpdir[0] != '\0') ? std::string(tmpdir) : "/tmp";
+    std::string dir;
+    {
+        std::lock_guard<std::mutex> lock(immutable_source_temp_dir_mutex());
+        dir = configured_immutable_source_temp_dir();
+    }
+    if (dir.empty()) {
+        const char* tmpdir = std::getenv("TMPDIR");
+        dir = (tmpdir != NULL && tmpdir[0] != '\0') ? std::string(tmpdir) : "/tmp";
+    }
     while (dir.size() > 1 && dir[dir.size() - 1] == '/') {
         dir.pop_back();
     }
@@ -162,23 +180,24 @@ bool create_unlinked_ro_temp_file(const uint8_t* source, size_t source_size, int
         close(rw_fd);
         return false;
     }
-    struct stat rw_st;
-    std::memset(&rw_st, 0, sizeof(rw_st));
-    if (fstat(rw_fd, &rw_st) != 0) {
-        (void)unlink(&path_buf[0]);
+    // Open O_RDONLY BEFORE unlink() and keep rw_fd open across both fstat calls
+    // so the inode cannot be reused between verification checks.
+    const int ro_fd = open(&path_buf[0], O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    (void)unlink(&path_buf[0]);
+    if (ro_fd < 0) {
         close(rw_fd);
         return false;
     }
-    const int ro_fd = open(&path_buf[0], O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    (void)unlink(&path_buf[0]);
-    close(rw_fd);
-    if (ro_fd < 0) {
-        return false;
-    }
+    struct stat rw_st;
     struct stat ro_st;
+    std::memset(&rw_st, 0, sizeof(rw_st));
     std::memset(&ro_st, 0, sizeof(ro_st));
-    if (fstat(ro_fd, &ro_st) != 0 || ro_st.st_dev != rw_st.st_dev || ro_st.st_ino != rw_st.st_ino ||
-        !S_ISREG(ro_st.st_mode) || static_cast<uint64_t>(ro_st.st_size) != source_size) {
+    const bool ok = fstat(rw_fd, &rw_st) == 0 && fstat(ro_fd, &ro_st) == 0 &&
+                    S_ISREG(ro_st.st_mode) && rw_st.st_dev == ro_st.st_dev &&
+                    rw_st.st_ino == ro_st.st_ino &&
+                    static_cast<uint64_t>(ro_st.st_size) == source_size;
+    close(rw_fd);
+    if (!ok) {
         close(ro_fd);
         return false;
     }
@@ -345,6 +364,11 @@ workerlet_result workerlet_compile_module_bytecode(const workerlet_compile_optio
 
 } // extern "C"
 
+void workerlet::set_immutable_source_temp_dir(std::string dir) {
+    std::lock_guard<std::mutex> lock(immutable_source_temp_dir_mutex());
+    configured_immutable_source_temp_dir() = std::move(dir);
+}
+
 workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_options* options,
                                                     const uint8_t* source, size_t source_size,
                                                     workerlet_compile_result* out_result,
@@ -406,36 +430,10 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
             cleanup_pipes();
             return WORKERLET_SYSTEM_ERROR;
         }
-        const auto append_quoted = [](std::string* dst, const std::string& arg) {
-            dst->push_back('"');
-            size_t backslashes = 0;
-            for (size_t i = 0; i < arg.size(); ++i) {
-                const char c = arg[i];
-                if (c == '\\') {
-                    ++backslashes;
-                    continue;
-                }
-                if (c == '"') {
-                    dst->append(backslashes * 2U + 1U, '\\');
-                    dst->push_back('"');
-                    backslashes = 0;
-                } else {
-                    if (backslashes > 0) {
-                        dst->append(backslashes, '\\');
-                        backslashes = 0;
-                    }
-                    dst->push_back(c);
-                }
-            }
-            if (backslashes > 0) {
-                dst->append(backslashes * 2U, '\\');
-            }
-            dst->push_back('"');
-        };
         std::string cmd;
-        append_quoted(&cmd, worker_path);
+        workerlet::win32::append_windows_quoted_arg(&cmd, worker_path);
         cmd += " --compile-module --source-name ";
-        append_quoted(&cmd, source_name);
+        workerlet::win32::append_windows_quoted_arg(&cmd, source_name);
         if (strict_sandbox) {
             cmd += " --strict-sandbox";
 #if !defined(WORKERLET_ASAN_BUILD) && !defined(WORKERLET_SANITIZER_SANDBOX)

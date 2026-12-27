@@ -24,7 +24,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "ccdd67b7785da23592e649fad66b0d03d97221f78d3234875e104465099e41f1",
+      "sha256": "15d06533e908c4decc8677bd26a8debdbdaca647641b8afb6853ea78883ab7e9",
       "review": "Start an app, configure the v0.7.2 Host, deploy versions, compare Linux measurements and embed the runtime.",
       "lineCount": 480
     },

@@ -344,7 +344,7 @@ quick throughput check.
 
 ```sh
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:v0.7.2 --lanes all --full
+  ghcr.io/rowanellis-113/workerlet-bench:latest --lanes all --full
 ```
 
 [Check the current inputs](docs/reference/benchmarks.md#current-benchmark-inputs)

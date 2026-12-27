@@ -7,10 +7,12 @@
 #include "workerlet/runtime.h"
 #include "common/win32_compat.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -937,6 +939,119 @@ export default {
                 st.body ==
                     "{\"tailDoneCount\":0,\"connDoneCount\":1,\"tailTimerFired\":0,\"connTimerFired\":1}",
             "split C counters mismatch: " + st.body);
+    }
+
+    // Subcase D, E & F (v0.7.2 regression): synchronous fetch() returning 101 WebSocket upgrade
+    // with immediately settled ctx.waitUntil(Promise.resolve()), ctx.waitUntil(Promise.reject()),
+    // and mixed settled + delayed ctx.waitUntil().
+    // Because sync fetch() invokes transferWebSocket synchronously before microtasks drain,
+    // the settled waitUntil callback fires BEFORE transferWebSocket activates the channel and
+    // calls settleRequest(); the Worker must defer tail finalization until HTTP settle, emit
+    // TAIL_COMPLETED cleanly without poisoning the Worker ("terminal continuation leak"), keep
+    // the WebSocket alive, and serve subsequent HTTP requests on the same Worker.
+    const std::string sync_ws_bundle = R"JS(
+let echoCount = 0;
+let slowTailDone = 0;
+export default {
+  fetch(req, env, ctx) {
+    const url = new URL(req.url);
+    if (url.pathname === '/ws-sync') {
+      const mode = url.searchParams.get('mode') || 'resolve';
+      const pair = new WebSocketPair();
+      const client = pair[0];
+      const server = pair[1];
+      server.accept();
+      server.addEventListener('message', (ev) => {
+        echoCount += 1;
+        server.send('echo:' + ev.data);
+      });
+      if (mode === 'resolve') {
+        ctx.waitUntil(Promise.resolve());
+      } else if (mode === 'reject') {
+        ctx.waitUntil(Promise.reject(new Error('settled-waituntil-reject')));
+      } else if (mode === 'mixed') {
+        ctx.waitUntil(Promise.resolve());
+        ctx.waitUntil(new Promise((r) => setTimeout(() => { slowTailDone += 1; r(); }, 60)));
+      }
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    return new Response(JSON.stringify({ echoCount, slowTailDone }));
+  }
+};
+)JS";
+    for (const std::string mode : {"resolve", "reject", "mixed"}) {
+        WorkerHarness h;
+        spawn_mw_worker(worker_path, /*tail_timeout_ms=*/5000, /*max_active_tails=*/16, 65536, 5000,
+                        sync_ws_bundle, {}, &h);
+        require(workerlet_worker_upgrade_begin(h.worker, 1, 1, 65536) == WORKERLET_OK,
+                "upgrade req 1 " + mode);
+        require(workerlet_worker_begin_bodyless_request(
+                    h.worker, 1, "GET", ("http://example.local/ws-sync?mode=" + mode).c_str(),
+                    nullptr, 0) == WORKERLET_OK,
+                "begin ws-sync " + mode);
+        bool saw_entered = false;
+        bool saw_101 = false;
+        bool saw_completed = false;
+        const uint32_t expected_settled = mode == "mixed" ? 2u : 1u;
+        const uint32_t expected_rejected = mode == "reject" ? 1u : 0u;
+        while (!saw_101 || !saw_completed) {
+            workerlet_event ev = h.next_event_timeout(5000, "sync ws 101+tail");
+            if (ev.request_id == 1 && ev.type == WORKERLET_EVENT_TAIL_LIFECYCLE &&
+                ev.status == WORKERLET_TAIL_EVENT_ENTERED) {
+                require(!saw_101, mode + ": TAIL_ENTERED must precede 101");
+                saw_entered = true;
+            } else if (ev.request_id == 1 && ev.type == WORKERLET_EVENT_RESPONSE_HEAD &&
+                       ev.status == 101) {
+                require(saw_entered, mode + ": 101 must follow TAIL_ENTERED");
+                saw_101 = true;
+            } else if (ev.request_id == 1 && ev.type == WORKERLET_EVENT_TAIL_LIFECYCLE &&
+                       ev.status == WORKERLET_TAIL_EVENT_COMPLETED) {
+                workerlet_tail_lifecycle tl = {};
+                require(workerlet_tail_lifecycle_decode(&ev, &tl, sizeof(tl)) == WORKERLET_OK,
+                        mode + ": decode TAIL_COMPLETED");
+                require(tl.active_tails_total == 0 && tl.settled_count == expected_settled &&
+                            tl.rejected_count == expected_rejected,
+                        mode + ": unexpected TAIL_COMPLETED counters");
+                saw_completed = true;
+            }
+        }
+        // Sleep past the 10ms reclaim_tokens() tick before exercising the live WebSocket
+        // to prove no delayed WORKER POISONED: terminal continuation leak fires.
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const std::string ping = "hello-" + mode;
+        require(workerlet_worker_channel_send(h.worker, 1,
+                                              reinterpret_cast<const uint8_t*>(ping.data()),
+                                              ping.size(), 7) == WORKERLET_OK,
+                "send ws msg " + mode);
+        std::string ws_reply;
+        while (ws_reply.empty()) {
+            workerlet_event ev = h.next_event_timeout(5000, "sync ws reply");
+            if (ev.type == WORKERLET_EVENT_CHANNEL_DATA) {
+                workerlet_channel_event ch_ev = {};
+                workerlet_channel_event_init(&ch_ev);
+                require(workerlet_channel_event_decode(&ev, &ch_ev, sizeof(ch_ev)) == WORKERLET_OK,
+                        "decode ws reply " + mode);
+                ws_reply.assign(reinterpret_cast<const char*>(ch_ev.message.data),
+                                ch_ev.message.size);
+            }
+        }
+        require(ws_reply == "echo:" + ping,
+                mode + ": WebSocket connection must stay alive and echo: " + ws_reply);
+        require(workerlet_worker_channel_cancel(h.worker, 1, WORKERLET_CANCEL_REASON_LOCAL) ==
+                    WORKERLET_OK,
+                "close ch 1 " + mode);
+        bool saw_ack = false;
+        while (!saw_ack) {
+            workerlet_event ev = h.next_event_timeout(5000, "ack sync ws");
+            if (ev.type == WORKERLET_EVENT_CHANNEL_ACK) {
+                saw_ack = true;
+            }
+        }
+        const auto st = h.do_get(2, "/status", false);
+        const std::string expected_body = mode == "mixed" ? "{\"echoCount\":1,\"slowTailDone\":1}"
+                                                          : "{\"echoCount\":1,\"slowTailDone\":0}";
+        require(st.status == 200 && st.body == expected_body,
+                mode + ": counters mismatch after WS close: " + st.body);
     }
 }
 

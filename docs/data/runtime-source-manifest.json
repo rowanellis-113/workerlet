@@ -3,10 +3,19 @@
     "baseCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
     "branch": "main",
     "buildInputChanges": {},
-    "changeScope": "The v0.7.2 runtime sources, build scripts and vendor patches are unchanged. The corrected SDK capability manifest has a new SHA-256 digest.",
-    "kind": "docs-successor",
+    "changeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades so immediately settled ctx.waitUntil() promises cannot cancel WebSocket activation or trigger terminal continuation leak.",
+    "kind": "runtime-feature-successor",
     "releaseQualificationInherited": false,
-    "runtimeInputChanges": {},
+    "runtimeInputChanges": {
+      "src/worker/worker_lifecycle_reclaim.cc": {
+        "currentGitObject": "50910525b8e05f3b7868d4d402d156be6bc81c63",
+        "qualifiedGitObject": "e1d344e589d28903eb81db75b961881cf5214be1"
+      },
+      "src/worker/worker_runtime_internal.h": {
+        "currentGitObject": "a616dd4b6c56ef3983f762f3fa6bef2179236ebb",
+        "qualifiedGitObject": "e7336a0377804789c2933fa54a8e36f940bb0e67"
+      }
+    },
     "vendorPatchChanges": {}
   },
   "files": {
@@ -1175,7 +1184,7 @@
       "mode": "100644"
     },
     "src/worker/worker_lifecycle_reclaim.cc": {
-      "gitObject": "e1d344e589d28903eb81db75b961881cf5214be1",
+      "gitObject": "50910525b8e05f3b7868d4d402d156be6bc81c63",
       "mode": "100644"
     },
     "src/worker/worker_main.cc": {
@@ -1195,7 +1204,7 @@
       "mode": "100644"
     },
     "src/worker/worker_runtime_internal.h": {
-      "gitObject": "e7336a0377804789c2933fa54a8e36f940bb0e67",
+      "gitObject": "a616dd4b6c56ef3983f762f3fa6bef2179236ebb",
       "mode": "100644"
     },
     "src/worker/worker_runtime_io.h": {

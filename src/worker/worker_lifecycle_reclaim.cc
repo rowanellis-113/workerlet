@@ -1186,6 +1186,9 @@ bool WorkerRuntime::settle_request(uint64_t id) {
     // (erase_response and the bridges do).
     ResponseMap::iterator found = responses_.find(id);
     if (config_.module_worker_present) {
+        if (TailGroup* pub = published_tail_groups_.find_ptr(id)) {
+            pub->awaiting_http_settle = false;
+        }
         if (found != responses_.end()) {
             found->second.settled = true;
             if (found->second.fast_request_signal != nullptr) {
@@ -1197,7 +1200,18 @@ bool WorkerRuntime::settle_request(uint64_t id) {
             }
             return true;
         }
-        if (token->tail_active || published_tail_groups_.contains(id)) {
+        if (TailGroup* pub = published_tail_groups_.find_ptr(id)) {
+            if (!pub->awaiting_http_terminal &&
+                (pub->pending_count == 0 || pub->pending_terminal_kind != 0)) {
+                const uint8_t kind =
+                    pub->pending_terminal_kind != 0
+                        ? pub->pending_terminal_kind
+                        : static_cast<uint8_t>(workerlet::protocol::kTailCompleted);
+                terminate_published_tail(id, kind);
+            }
+            return true;
+        }
+        if (token->tail_active) {
             return true;
         }
         if (!token->upgrade_source_channel) {
@@ -1908,13 +1922,17 @@ void WorkerRuntime::expire_tails() {
     }
     const uint64_t now = uv_hrtime();
     std::vector<uint64_t> expired;
-    for (const auto& slot : published_tail_groups_.raw_slots()) {
+    for (auto& slot : published_tail_groups_.raw_slots()) {
         if (!slot.occupied) {
             continue;
         }
-        const TailGroup& g = slot.second;
+        TailGroup& g = slot.second;
         if (!g.awaiting_http_terminal && g.tail_deadline_ns != 0 && now >= g.tail_deadline_ns) {
-            expired.push_back(slot.first);
+            if (g.awaiting_http_settle) {
+                g.pending_terminal_kind = workerlet::protocol::kTailTimedOut;
+            } else {
+                expired.push_back(slot.first);
+            }
         }
     }
     for (size_t i = 0; i < expired.size(); ++i) {
@@ -2012,6 +2030,7 @@ WorkerRuntime::admit_or_publish_tail_before_terminal(uint64_t id, ResponseState&
         }
         TailGroup promoted = *cand;
         promoted.awaiting_http_terminal = false;
+        promoted.awaiting_http_settle = !state.settled;
         promoted.pending_terminal_kind = 0;
         candidate_tail_groups_.erase(id);
         published_tail_groups_.emplace(id, promoted);
@@ -2033,6 +2052,7 @@ WorkerRuntime::admit_or_publish_tail_before_terminal(uint64_t id, ResponseState&
         }
         TailGroup promoted = *cand;
         promoted.awaiting_http_terminal = true;
+        promoted.awaiting_http_settle = !state.settled;
         promoted.pending_terminal_kind = 0;
         candidate_tail_groups_.erase(id);
         published_tail_groups_.emplace(id, promoted);
@@ -2059,7 +2079,8 @@ void WorkerRuntime::on_tail_http_terminal_committed(uint64_t id, RequestToken* t
         return;
     }
     pub->awaiting_http_terminal = false;
-    if (pub->pending_count == 0 || pub->pending_terminal_kind != 0) {
+    if (!pub->awaiting_http_settle &&
+        (pub->pending_count == 0 || pub->pending_terminal_kind != 0)) {
         const uint8_t kind = pub->pending_terminal_kind != 0
                                  ? pub->pending_terminal_kind
                                  : static_cast<uint8_t>(workerlet::protocol::kTailCompleted);
@@ -2122,7 +2143,7 @@ JSValue WorkerRuntime::js_wait_until_on_settle(JSContext* ctx, JSValueConst, int
         if (pub->owner_generation == owner_generation && pub->pending_count > 0) {
             pub->pending_count -= 1;
             if (pub->pending_count == 0) {
-                if (pub->awaiting_http_terminal) {
+                if (pub->awaiting_http_terminal || pub->awaiting_http_settle) {
                     pub->pending_terminal_kind = workerlet::protocol::kTailCompleted;
                 } else {
                     self->terminate_published_tail(request_id, workerlet::protocol::kTailCompleted);
@@ -2206,6 +2227,9 @@ JSValue WorkerRuntime::js_execution_context_wait_until(JSContext* ctx, JSValueCo
     if (TailGroup* pub = g_worker->published_tail_groups_.find_ptr(data->request_id)) {
         if (pub->owner_generation == data->owner_generation) {
             pub->pending_count += 1;
+            if (pub->pending_terminal_kind == workerlet::protocol::kTailCompleted) {
+                pub->pending_terminal_kind = 0;
+            }
             g_worker->ensure_deadline_timer_armed();
             return JS_UNDEFINED;
         }

@@ -157,39 +157,34 @@ recovery remains a separate required test.
 - `HandleQuota` accounts for app files, channels and Binding handles above
   a reserve of 16 internal handles. `SetErrorMode` suppresses crash dialogs.
 - Use absolute drive paths such as `C:/data/file.txt` for `workerlet:fs`.
-  UNC paths, symbolic links and junctions are rejected. The local Host sets
+  UNC paths, symbolic links and junctions are rejected. The Host sets
   `WORKERLET_SPAWN_FLAG_WIN32_USER_FS` for explicit user file grants.
-- Use a dedicated low-integrity directory for Binding writes. Linux namespace
-  and cgroup settings are invalid on Windows. See the
+- Use a dedicated low-integrity directory for Binding writes. Keep Linux namespace
+  and cgroup settings in `isolation.linux`. Windows validates that block
+  and uses only the common and Windows-specific requirements. See the
   [native sandbox design](../design/runtime/worker-sunk-cross-platform-sandbox.md).
 
 ### Local and Managed Host
 
-Run [`workerlet --app-dir`](run-application.md#run-the-local-host) with
-`--workers` to share a listener, or run
-`workerlet --mode managed --host-config host-managed-windows.json --worker workerlet-core.exe`
-using [the Windows managed template](../../examples/configuration/host-managed-windows.json).
-Ctrl+C, console close/shutdown events (bounded drain wait), or closing an
-inherited `--stop-fd` pipe triggers graceful shutdown and removes the Host's
-own `AF_UNIX` Admin socket. Active WebSockets receive Close 1001 and have one
-second to reply. A forced process exit skips this sequence.
+Use [`workerlet --app-dir`](run-application.md#run-the-local-host) for one app.
+For versioned apps, follow the [PowerShell walkthrough](deploy-managed.md#windows).
+It uses the [portable Host policy](../../examples/configuration/host-managed.json)
+with `--data-dir`. The [explicit Windows layout](../../examples/configuration/host-managed-windows.json)
+shows how to specify every path in `host.json` instead.
 
-In managed mode on Windows:
-- `paths.applications`, `paths.state`, `paths.secrets` (ending in `\{application}`
-  or `/{application}`), and `admin.unix` must be canonical drive-letter paths
-  owned by the Host user with a protected allowlist NTFS DACL (granting access
-  only to the Host user, `SYSTEM`, and `Administrators` — blocking `Everyone`,
-  `Users`, and `Authenticated Users`).
-- The Admin control plane listens on a Winsock `AF_UNIX` socket, verifies
-  `IO_REPARSE_TAG_AF_UNIX` before stale-socket cleanup (never deleting regular
-  files), and authenticates peers via `SIO_AF_UNIX_GETPEERPID` with a
-  process-creation-time PID-reuse fence and `TokenUser` SID match. Call it
-  from the same user account with built-in `curl.exe --unix-socket`.
-- Linux-only `isolation.cgroupRoot` and Linux-only `isolation.required`
-  features fail closed at startup; `worker.memoryMax` is enforced via the
-  Job Object commit limit (`windows-job-commit`).
+| Check | Windows requirement |
+| --- | --- |
+| Paths | Use absolute drive paths. End `paths.secrets` with `\{application}` or `/{application}`. |
+| Permissions | The Host account owns the private directory. Protect the service tree from inherited grants. Only the Host user, `SYSTEM` and `Administrators` may have access. |
+| Admin | Use `curl.exe --unix-socket` under the Host account. The Host checks the peer PID, creation time and `TokenUser` SID. Cleanup requires the `IO_REPARSE_TAG_AF_UNIX` socket tag. |
+| Resources | `worker.memoryMax` sets the Job Object commit limit. Put Windows controls in `isolation.windows.required`. Linux cgroup settings belong in `isolation.linux`. |
 
-Use `--bindings-dir` for local packages and `--secrets-dir` for
+Ctrl+C, a console close or shutdown event, or closing the writer for the
+inherited `--stop-fd` pipe starts a graceful shutdown. The Host removes its
+Admin socket. Active WebSockets receive Close 1001 and have one second to
+reply. A forced exit skips this sequence.
+
+In local mode, use `--bindings-dir` for packages and `--secrets-dir` for
 `secrets.valueFrom`. The registry checks owner SIDs, allowlist write ACLs
 (blocking non-owner writes including `Everyone`, `Users`, and
 `Authenticated Users`), file identities and size limits, and rejects reparse

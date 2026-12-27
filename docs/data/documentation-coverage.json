@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "reviewedDate": "2026-12-25",
-  "sourceBaseline": "11756ecfc842e1ae5490b45000730f4b96d55ef9",
+  "reviewedDate": "2026-12-27",
+  "sourceBaseline": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
   "meaning": "The review covers maintained claims and the status of historical material. It does not repeat each command or requalify historical measurements.",
   "counts": {
-    "current-reference": 75,
+    "current-reference": 76,
     "historical-plan-or-journal": 20,
     "historical-translation": 38,
     "immutable-evidence": 1,
@@ -24,25 +24,25 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "1b3f749c27ad8160916cb0971ee6aa8d0768ea24246da997a8669163c3d0e726",
-      "review": "Run a service, set Host limits, use Node.js APIs and compare performance for independent apps and identical workers.",
-      "lineCount": 455
+      "sha256": "ccdd67b7785da23592e649fad66b0d03d97221f78d3234875e104465099e41f1",
+      "review": "Start an app, configure the v0.7.2 Host, deploy versions, compare Linux measurements and embed the runtime.",
+      "lineCount": 480
     },
     {
       "path": "ROADMAP.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "a7d251ef7fe830f4b363fb4bb83fa8c547c593f39dc1dab46bec7821dcc5b72e",
+      "sha256": "72117f4a1fe45a6ee3310568726cc388a3f47b360155ff42c59666cfdc4a4ce8",
       "review": "Current v0.7 capabilities, proposed v0.8\u2013v1.0 milestones, acceptance criteria and exclusions.",
-      "lineCount": 106
+      "lineCount": 107
     },
     {
       "path": "SECURITY.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "01d43ce40c60d5431d653d21b0dc8272dcf2401711a5731abe7fa77d37c44417",
+      "sha256": "1247467f1b5b894ef3d281a55655d1b37a7f4c11ce7316a8a8faa32964e5cba2",
       "review": "Private reporting, supported branches and deployment responsibilities for native strict mode and managed Linux hosting.",
       "lineCount": 49
     },
@@ -87,8 +87,8 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "c5d1ed8422fb1c4c4a00a2720b77cb885fc80a62ecaf74cd940a96ac566f8e77",
-      "review": "Task index for applications, Host operation, integration, design decisions and historical evidence."
+      "sha256": "28cdab6773a04b46057dee9a7367e8e1e9e58dcb7eeb0bd3ed972e7436a6ec0d",
+      "review": "Find the app, operator and Binding setup paths for workerlet 0.7.2."
     },
     {
       "path": "docs/design/README.md",
@@ -103,7 +103,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "26ff64a751ea7742e71e0d4a204a08c2ce10fb42145aafe0b748020e981839f0",
+      "sha256": "f222bed5ba7a26b202e13f418de98d6e97139f99beca167dc0c0ca00e20df573",
       "review": "How Binding packages, RPC and acceptance tests fit together."
     },
     {
@@ -111,7 +111,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "1a5c58c06c770be56ffecbdb3f2b1f78c6746ba8e8519d64256e9671a762e388",
+      "sha256": "827f7eba5d597791ac90aa68c63b75aea1eaed81177f9c11feadba38fd0626b6",
       "review": "What a trusted package can access, how it runs and how the Host identifies each generation."
     },
     {
@@ -119,7 +119,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "da8726d0e3d86ce0bb1b04776b61aaa520c6d648585c4cc2df08a8e7ab4c7424",
+      "sha256": "feefa928d8dc5e1133159b8a596d8e7a5853c1ef09ce33e9d837d8690a2e7112",
       "review": "Which permanent tests check each Binding package, sandbox and lifecycle requirement."
     },
     {
@@ -127,9 +127,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "21d08f077679f144d364193f4c083471a06b716740aff14a5def307cfceecb17",
+      "sha256": "67c19f6469d0f2753236296e67b093b1ff3121abb42ed1e6ed768218ef3e0775",
       "review": "How Binding RPC schedules calls, limits resources, proxies HTTP objects and disposes remote handles.",
-      "lineCount": 179
+      "lineCount": 180
     },
     {
       "path": "docs/design/debugger/README.md",
@@ -153,7 +153,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "fdf3f23e38a603eab57360ad952b166fcdd057065a09662a05937fdc39a2b7cd",
+      "sha256": "213a4c70ddd113cc36c4e4e24d998920e1ec606b4f547d22f5ce4b1c75036489",
       "review": "Where to find Host ownership, schema, pool sizing and OS resource limits."
     },
     {
@@ -161,8 +161,8 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "7a93edaea850ccffcf9a01ed9ee15af1948d2fce5b026dfe1842c0d3231cf5f9",
-      "review": "Host v2 and app v3 fields, units, inheritance, configuration examples and engine restrictions."
+      "sha256": "124a25a7014c06c51304e3619195ef044a269765c40eada79c29b824578e6d3b",
+      "review": "Host v3 and app v4 fields, isolation blocks, defaults, limits and examples."
     },
     {
       "path": "docs/design/host/elastic-pools.md",
@@ -178,17 +178,17 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "90d1da0f07d31426a8657f1fd4e6e4b3d32843b9abba89b25e885a08edfa17be",
-      "review": "How the Host selects routes, deploys generations and divides responsibility with the runtime.",
+      "sha256": "125b82a988943bf86a4a3697b201c449bbc6d8e08a1863adcfbfbb6334202cb0",
+      "review": "How the Host stages generations and distinguishes service readiness from successful deployment.",
       "archivedSource": "docs/history/archives/2026-11-17/host-technical-design-review.md.txt",
-      "lineCount": 126
+      "lineCount": 131
     },
     {
       "path": "docs/design/host/platform-resource-limits.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "29f22395f2cd502469fb949478e4b3bda142f88e52a6d9833e5ecf515fe3488f",
+      "sha256": "f04dc1985e8d04de57ff9d866dc99a0ca12014b2155e82f70b6b890e96e91809",
       "review": "How worker memory, heap and file descriptor ceilings map to each operating system."
     },
     {
@@ -213,16 +213,16 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "9c303c3f5110798842bb21b20df71fa9f2152fcb481894625189f712ed4d3eea",
-      "review": "Module Worker negotiation, request scope, tail tasks and wire examples.",
-      "lineCount": 167
+      "sha256": "55339ee80ec5aa032ec574b4b0f0921157bdf993014c191bc8ac201ac372b326",
+      "review": "Module Worker arguments, lifetime and C ABI negotiation.",
+      "lineCount": 170
     },
     {
       "path": "docs/design/runtime/nodejs-compat.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "6d14bab5408cbd269c45960914d49ecd06a79198d7c5f6891208154487deb1bd",
+      "sha256": "350c0c9dddcdc2180dfa1af623308141356291e359c3042e76f2a06a9a685976",
       "review": "Compatibility negotiation, built-in lookup, callback context, fetch dispatch and workerd differences."
     },
     {
@@ -230,7 +230,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "28a960721db23c72d433d1e11f4c226510cc87df65e28efa9fe3ec81c309f814",
+      "sha256": "133185e926aba03a2983850822f7d9d749d6e80f6f736bbbfa7dc18ecb4f47ba",
       "review": "Worker startup, QBC v2 loading, runtime ownership and platform controls."
     },
     {
@@ -569,7 +569,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "be277c7bd8f98032232cc4dfd7bc3e8e40b5f4ff8b265b4044eedba1c5d29af9",
+      "sha256": "30af1e19c4f527d01ecd6fff624995316e498beb09271248fff89e78d871ed55",
       "review": "Guides grouped by application, integration and development task."
     },
     {
@@ -577,16 +577,16 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "6c9cbf9347af2778830fd9dd3d219058b88f6dc914a07039c54ffbbec289e363",
+      "sha256": "529636bf607314dbaca42e36e8bfbfc9eabef172e268af163187d3390e69a7a1",
       "review": "Source checkout, platform requirements, development and Release builds, and install checks.",
-      "lineCount": 273
+      "lineCount": 274
     },
     {
       "path": "docs/guides/build-on-windows.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "6ee19b703a3d2d8b456793e90f50f5653de249cf26c0c2ce34681e1a26d956e8",
+      "sha256": "28a9636e8df8ef23d21cea28130c9e3d73cd36fa0395efbcc455540fc0636259",
       "review": "Native Windows build, static dependencies, process and permission checks and platform-specific tests."
     },
     {
@@ -594,8 +594,16 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "990a923fb1b768bd44feb9de5d29fb682785f3d10038645bdb4bf422b2ac2a8a",
-      "review": "How to run a paired app and Host configuration, match grants and set limits, pools and timeouts."
+      "sha256": "295355d9d12230fb272927ddf5075c3c811ce61f121a11ee3d2e5eb2abb1b398",
+      "review": "Configure app v4 and Host v3, authorize resources and connect installed Binding v2 packages."
+    },
+    {
+      "path": "docs/guides/deploy-managed.md",
+      "kind": "current-reference",
+      "reviewed": true,
+      "hashMode": "canonical-lf-text",
+      "sha256": "e5e5e4299e3367bdf9977ad66af7eb8c7dd292424692b30755db2303f1008660",
+      "review": "Prepare a private data directory, deploy two versions, roll back and verify persistent retirement on a managed Host."
     },
     {
       "path": "docs/guides/format-source.md",
@@ -610,25 +618,25 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "205facbe57352bd27397636908a6b129430043ae6c13f3b31e1e639a62cab1c1",
-      "review": "How to select a published package, verify its checksum and install it on Linux, macOS or Windows.",
-      "lineCount": 125
+      "sha256": "7250c42b765cd4a5ec159d730909162b94c180e2997929ab84db27cdfa7e3ce3",
+      "review": "Install a verified SDK on Linux, macOS or Windows and check the version required for managed mode.",
+      "lineCount": 133
     },
     {
       "path": "docs/guides/run-application.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "37cfa0676e3df3c1b75ae6e3c8c9751a2141a7ac7f97e983068d4ba9fb3aa0c8",
+      "sha256": "a39e102e47458bac75fd3ca1251dfcfc789bffd1704e4b16845f1965873bb846",
       "review": "How to start a local Host, check readiness, send a request, enable strict mode and attach DevTools.",
-      "lineCount": 133
+      "lineCount": 150
     },
     {
       "path": "docs/guides/run-tests.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "aca4cf510c53b8708a664b48520cb2dbd66c9f97ae80fdafa6287fc3e68c3e87",
+      "sha256": "82f0fedd647c4c4b7973ebf1c66ae69fbb788a48125a88d38e3a229ab85a38cf",
       "review": "Which tests to run for each change and how to read platform, workflow and documentation checks.",
       "archivedSource": "docs/history/archives/2026-11-17/testing.md.txt"
     },
@@ -637,16 +645,16 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "1f2c7f17600403824081a7e29eb6c2b98e59c40a6c756ce07db8d20c61db0c4d",
+      "sha256": "e33c9a74584e02251dd33d19c18e00e56c4a899d6977b28d53d7d910029b285c",
       "review": "How to run the Web Crypto signer, pass deadlines, handle cancellation, transfer streams and use remote handles.",
-      "lineCount": 341
+      "lineCount": 355
     },
     {
       "path": "docs/guides/use-nodejs-compat.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "00d308f34a782432b8687acb60419d8c9d65e11e452e962ac343e6a9a014dcdd",
+      "sha256": "090b7a19d23862abf6f3bfd53fd5465c4ba3647a81f98addf78c0286a8a51b47",
       "review": "How to enable Node.js built-ins, bundle TypeScript, check dependencies and port a fetch listener."
     },
     {
@@ -654,9 +662,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "cb1fbcbab065294ea731f9607583c485559fd050316e5563f84213283ddb1fe6",
+      "sha256": "1eada3ab2bb21fbeb5d055f56eb62136f7e6f33586427ff9be87f58cbd798534",
       "review": "How to accept, send and close WebSocket connections and grant outbound access.",
-      "lineCount": 149
+      "lineCount": 154
     },
     {
       "path": "docs/history/README.md",
@@ -901,7 +909,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "833ba1f52ef0ab915a99fa0f0c885b8fe7a86182b8734b67e31af4670d7b80d6",
+      "sha256": "c1833af2d821fb647bcf477be44bc3648542c8ddf721f6fd286630a8a49071a8",
       "review": "Where to find API, Host, protocol, platform, permission and benchmark references."
     },
     {
@@ -909,26 +917,26 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "b1354679eb0c073a5cbd205596a5808c1bec93b90b8414e21084079f9f49580f",
+      "sha256": "76e3350b2ea7730b9f5168fdefc058627f416cbc22d1fa10727bb74d4540b870",
       "review": "Seven runtimes, startup, independent app memory, same-application pools, fixed-bundle comparisons, stream tests and replay.",
       "archivedSource": "docs/history/archives/2026-11-17/performance-benchmarks.md.txt",
-      "lineCount": 311
+      "lineCount": 316
     },
     {
       "path": "docs/reference/embedding-api.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "fdb53ee16d84b51ab3c946e75e2b4afbccad86cf43ed9a75445b419245e270bc",
+      "sha256": "fed0aee8671fbc707553a442130f144c1c05f23bdf553dba7c10879f278b47c3",
       "review": "C ABI v8 startup, request and event lifetimes, cancellation, resource limits and self-spawn options.",
-      "lineCount": 528
+      "lineCount": 534
     },
     {
       "path": "docs/reference/frameworks/README.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "77482e0885025903fe3e0572a11cbf46e5d2c0314a0daa017b591f5853d3c86c",
+      "sha256": "564b475636a801fcb62b44e1805050dbd2523da450ac4eda8f65f7ba06662aad",
       "review": "The framework fixture matrix, pinned dependencies, focused tests and limits of each comparison."
     },
     {
@@ -968,16 +976,16 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "fed76eda6042e058576390a662c724e77899d0a755d571cde342c2ce27e19774",
-      "review": "Host settings for local and managed operation, deployment, directory ownership and route verification."
+      "sha256": "224acf96d0cdd476228425380cda0d182a861387b54778aaf83d35953042fac1",
+      "review": "Compare the local and managed CLI, configure private storage, track deployments and interpret Admin responses."
     },
     {
       "path": "docs/reference/platform-support.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "210229fbf509d8c924c3332ea964bc9b7074ea2f2c1733dfe7b20df09687b84f",
-      "review": "Strict sandbox support across three platforms, deployment modes and OS-specific limits."
+      "sha256": "a1588eb527402043a4f173ff3b135f4235918bb23955543416ea7aad61f5d7c9",
+      "review": "Compare managed deployment, strict controls and resource accounting across Linux, macOS and Windows."
     },
     {
       "path": "docs/reference/protocol/README.md",
@@ -992,7 +1000,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "7fed7b8299664ae1f6a23fd93aa38e5aa0fab37e4d3f2c39b098168617052af0",
+      "sha256": "f0acbcc5e17a918cd8de58e583bfca28ec638965cd56bb1b93eb82fffa051da6",
       "review": "Duplex channel IDs, sequence rules, credits, frame layout and close behavior."
     },
     {
@@ -1000,7 +1008,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "fe474bca4c78f0986ff71315df2dcce44cf9585f0775c578cc5cfd4adaaf69a1",
+      "sha256": "e562205bff551f38d0c1a58d9fe57938dd0acf9c881866afc911f801efc1e9e4",
       "review": "FetchRPC v4 framing, HELLO negotiation, compatibility bits and upgrade metadata.",
       "archivedSource": "docs/history/archives/2026-11-17/fetchrpc-v4.md.txt"
     },
@@ -1009,19 +1017,19 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "af1f472589a6cfc365676840412e896c5cec2b6856cdad6bb9b2b75a9a0cc5d6",
+      "sha256": "89f1e419681a2ad7da4bf02257497764ed2f32ec18d25e88c57efca4795748bc",
       "review": "WebSocket state, message ownership, outbound connections and close behavior.",
       "archivedSource": "docs/history/archives/2026-11-17/workerd-websocket-semantics.md.txt",
-      "lineCount": 223
+      "lineCount": 230
     },
     {
       "path": "docs/reference/release-status.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "7bfd7c3d41b2f7d178f936645d61c01092589023f83086066bbf874fc0941bc6",
-      "review": "Source readiness, published packages and benchmark evidence tracked separately.",
-      "lineCount": 45
+      "sha256": "80b0264872feefb56d518da30902d112288200b74d5aa4656b333a2a616f272f",
+      "review": "Check the published v0.7.2 SDK, release verification and separate Linux measurement build.",
+      "lineCount": 56
     },
     {
       "path": "docs/reference/runtime-behavior.md",
@@ -1044,7 +1052,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "54e2b48ea521ff99b39b91aae0e56fb4495f10526bc973bf0af1c3108d5b3ccd",
+      "sha256": "a5cc72e63f561168808346958d86c0fd223b5eae08d27242d516b4b37d03aaaa",
       "review": "What a trusted Binding can request, which operations need grants and how resource limits apply.",
       "lineCount": 468
     },
@@ -1069,7 +1077,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "f76964b491d9cceb3de30a189deed6117659e8fae38cc25265672f59db34fa4e",
+      "sha256": "fafbf484cfe433c401b746f83166667a435178bef2ce042fa7ef474acaa90713",
       "review": "How each of the twelve available modules maps to operations, grants and documented errors."
     },
     {
@@ -1077,16 +1085,16 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "4d6bcfab81a62c7d6e5a7a3d807bb0b266b0a32597b34dfde9f55cd4cf6b82c4",
+      "sha256": "73b4f77ffd35eab4ec89e495f10aec44eeaf12888fb2f88d7ec4c283f36a32f1",
       "review": "Pinned Web tests, deviation IDs, public API checks, workerd differences and application impact.",
-      "lineCount": 434
+      "lineCount": 411
     },
     {
       "path": "examples/README.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "44b44eb577335e7b3917a254a12c365f36e56805eea3c3d5999a6fcc9043f6cc",
+      "sha256": "b30e7818ecb49dfb60f3589eb9935feb905f0f797b867a33de9e71a6103c6ae8",
       "review": "How to choose and run a worker showcase, framework fixture or SDK example."
     },
     {
@@ -1150,9 +1158,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "084d167b9fa5b2d696f3ba3af4a029f03a03249b0586f7662ddaeaaf414e334d",
-      "review": "Read the v0.7.0 results, switch records and density samples, restore local archives, check the layout and verify a deployment.",
-      "lineCount": 149
+      "sha256": "c443009f52960355f17cb587de842dbbc55aad76ef0f8da91481a7e7ce95830a",
+      "review": "Use the managed example, interpret the selected Linux build and verify the site offline.",
+      "lineCount": 158
     },
     {
       "path": "release-notes/v0.2.0-rc.07.md",

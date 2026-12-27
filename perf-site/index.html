@@ -872,6 +872,12 @@
     font: 600 11px var(--mono); padding: 3px 9px; border-radius: 5px; cursor: pointer;
     transition: background 0.15s, color 0.15s;
   }
+  #managed { scroll-margin-top: 80px; }
+  @media (max-width: 400px) {
+    #managed .qs-term-bar { flex-wrap: wrap; gap: 6px; }
+    #managed .qs-term-tab { padding-inline: 6px; }
+    #managed .qs-code { font-size: 11px; padding: 12px; }
+  }
   .qs-term-tab:hover { color: #e2e8f0; }
   .qs-term-tab.active { background: rgba(0, 212, 255, 0.16); color: #00d4ff; }
   .qs-code {
@@ -1098,7 +1104,7 @@
           <a class="install-rel-link" id="hero-inst-link" href="https://github.com/rowanellis-113/workerlet/pkgs/container/workerlet" target="_blank" rel="noopener">GHCR &rarr;</a>
         </div>
         <div class="install-bar">
-          <code><span class="prompt" id="install-prompt">$</span><span id="install-cmd">docker pull ghcr.io/rowanellis-113/workerlet:latest</span></code>
+          <code><span class="prompt" id="install-prompt">$</span><span id="install-cmd">docker pull ghcr.io/rowanellis-113/workerlet:v0.7.2</span></code>
           <button type="button" class="copy-btn" id="copy-install-btn">Copy</button>
         </div>
       </div>
@@ -1219,7 +1225,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
       <div class="story-card">
         <div class="st-tag">Existing infrastructure</div>
         <h3>Embed workerlet in your server</h3>
-        <p>Use the C ABI to start workers from your existing server, or run the Linux managed Host alongside your services.</p>
+        <p>Start workers from your server through the C ABI, or run the <a href="#managed">managed Host</a> alongside it on Linux, macOS or Windows.</p>
         <p><a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/reference/embedding-api.md">Embed workerlet &rarr;</a></p>
       </div>
     </div>
@@ -1504,7 +1510,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
   <section id="architecture">
     <div class="eyebrow">Architecture</div>
     <h2>Native strict sandbox on three platforms</h2>
-    <p class="lede">Add <code>--strict-sandbox on</code> to the local Host
+    <p class="lede">Managed workers always use strict mode. Add <code>--strict-sandbox on</code> to the local Host
       or set <code>config.strict_sandbox = 1</code> in the C API. Both default to off.
       The runtime checks the required controls before reporting READY.</p>
 
@@ -1529,7 +1535,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
       </div>
     </div>
     <p class="lede" style="margin-top:16px">Use the Linux managed Host for untrusted multi-tenant workloads.
-      It provides namespaces, cgroup v2 accounting and the Admin API.
+      Linux adds namespaces and delegated cgroup v2 limits. All three platforms support the <a href="#managed">Admin API</a>.
       <a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/reference/platform-support.md#strict-sandbox">Compare platform support &rarr;</a></p>
 
     <p class="lede">Standalone workerd uses V8 isolates. Cloudflare
@@ -1565,7 +1571,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
       <div class="elastic-facts" style="margin-top:0">
         <div class="ef-fact">
           <strong>GlobalEvictionCoordinator</strong>
-          <span>Linux managed pools reclaim idle replicas under memory pressure. Active HTTP requests, SSE streams and WebSockets stay open.</span>
+          <span>Managed pools reclaim idle replicas under memory pressure. Active HTTP requests, SSE streams and WebSockets stay open.</span>
         </div>
         <div class="ef-fact">
           <strong>Delegated cgroup v2 &amp; Limits</strong>
@@ -1628,10 +1634,10 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
 
   <!-- ================= Quick Start ================= -->
   <section id="nodejs" aria-labelledby="nodejs-heading">
-    <div class="eyebrow">workerlet v0.7 &middot; Application guide</div>
+    <div class="eyebrow">workerlet v0.7.2 &middot; Application guide</div>
     <h2 id="nodejs-heading">Use Node.js APIs in a worker</h2>
     <p class="lede">Enable <code>nodejs_compat</code> for Buffer, streams, AsyncLocalStorage
-      and selected APIs across 30 built-in modules. Check for version 0.7.x
+      and selected APIs across 30 built-in modules. Check for version 0.7.2
       with <code>workerlet --version</code> before enabling the flag.</p>
     <div class="qs-row">
       <div class="qs-info">
@@ -1651,7 +1657,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
             <button type="button" class="step-copy" id="copy-node-manifest" aria-label="Copy workerlet.json">Copy</button>
           </div>
           <pre class="qs-code" id="node-manifest">{
-  <span class="tok-s">"apiVersion"</span>: "workerlet/app-v3",
+  <span class="tok-s">"apiVersion"</span>: "workerlet/app-v4",
   <span class="tok-s">"compatibility"</span>: {
     <span class="tok-s">"flags"</span>: ["nodejs_compat"]
   }
@@ -1687,7 +1693,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
         <button type="button" class="pill" role="tab" aria-selected="false" id="qs-os-unix">Linux &amp; macOS</button>
         <button type="button" class="pill" role="tab" aria-selected="false" id="qs-os-win">Windows (PS)</button>
       </div>
-      <span class="qs-os-note" id="qs-os-note">Managed multi-tenant pools and Admin operations require Linux.</span>
+      <span class="qs-os-note" id="qs-os-note">Running several apps? <a href="#managed">Deploy a version with the managed Host &rarr;</a></span>
     </div>
 
     <div class="qs-timeline">
@@ -1700,11 +1706,11 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
         </div>
         <div class="qs-term">
           <div class="qs-term-bar">
-            <span class="qs-term-title"><span class="dot-s"></span><span id="qs-t1-label">Docker &middot; ghcr.io/rowanellis-113/workerlet:latest</span></span>
+            <span class="qs-term-title"><span class="dot-s"></span><span id="qs-t1-label">Docker &middot; ghcr.io/rowanellis-113/workerlet:v0.7.2</span></span>
             <button type="button" class="step-copy" id="copy-step-1">Copy</button>
           </div>
-          <pre class="qs-code" id="step-code-1-docker"><span class="tok-f">docker</span> pull <span class="tok-s">ghcr.io/rowanellis-113/workerlet:latest</span>
-<span class="tok-f">docker</span> run --rm <span class="tok-s">ghcr.io/rowanellis-113/workerlet:latest</span> --version</pre>
+          <pre class="qs-code" id="step-code-1-docker"><span class="tok-f">docker</span> pull <span class="tok-s">ghcr.io/rowanellis-113/workerlet:v0.7.2</span>
+<span class="tok-f">docker</span> run --rm <span class="tok-s">ghcr.io/rowanellis-113/workerlet:v0.7.2</span> --version</pre>
           <pre class="qs-code is-hidden" id="step-code-1-unix"><span class="tok-c"># Check the Host and worker on your PATH</span>
 <span class="tok-f">workerlet</span> --version
 <span class="tok-f">workerlet-core</span> --version</pre>
@@ -1738,7 +1744,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
 
 <span class="tok-f">cat</span> &gt; workerlet.json &lt;&lt;<span class="tok-s">'EOF'</span>
 {
-  <span class="tok-t">"apiVersion"</span>: <span class="tok-s">"workerlet/app-v3"</span>
+  <span class="tok-t">"apiVersion"</span>: <span class="tok-s">"workerlet/app-v4"</span>
 }
 <span class="tok-s">EOF</span></pre>
           <pre class="qs-code is-hidden" id="step-code-2-win">$app = <span class="tok-s">"$HOME\workerlet-hello-$([guid]::NewGuid())"</span>
@@ -1756,7 +1762,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
 
 [IO.File]::<span class="tok-f">WriteAllText</span>(<span class="tok-s">"$PWD\workerlet.json"</span>, @'
 {
-  <span class="tok-t">"apiVersion"</span>: <span class="tok-s">"workerlet/app-v3"</span>
+  <span class="tok-t">"apiVersion"</span>: <span class="tok-s">"workerlet/app-v4"</span>
 }
 '@, <span class="tok-t">$utf8</span>)</pre>
         </div>
@@ -1777,7 +1783,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
             </div>
             <pre class="qs-code" id="step-code-3-docker"><span class="tok-f">docker</span> run --rm -it -u <span class="tok-s">"$(id -u):$(id -g)"</span> \
   -p <span class="tok-s">127.0.0.1:8080:8080</span> \
-  -v <span class="tok-s">"$PWD:/app:ro"</span> <span class="tok-s">ghcr.io/rowanellis-113/workerlet:latest</span> \
+  -v <span class="tok-s">"$PWD:/app:ro"</span> <span class="tok-s">ghcr.io/rowanellis-113/workerlet:v0.7.2</span> \
   --app-dir /app --listen <span class="tok-s">0.0.0.0:8080</span> --ready-fd 1</pre>
             <pre class="qs-code is-hidden" id="step-code-3-unix"><span class="tok-f">workerlet</span> --app-dir . --listen <span class="tok-s">127.0.0.1:8080</span> --ready-fd <span class="tok-n">1</span></pre>
             <pre class="qs-code is-hidden" id="step-code-3-win"><span class="tok-f">workerlet.exe</span> --app-dir . --listen <span class="tok-s">127.0.0.1:8080</span> --ready-fd <span class="tok-n">1</span></pre>
@@ -1802,12 +1808,12 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
     <div class="qs-row" id="configuration" style="margin-top:16px">
       <div class="qs-info">
         <h3>Configure your app</h3>
-        <p>Put <a href="https://github.com/rowanellis-113/workerlet/blob/main/examples/configuration/app/workerlet.json"><code>workerlet.json</code></a> beside <code>bundle.mjs</code>. The app requests permissions, timeouts and a worker count. This example asks for one worker and a five-second request timeout.</p>
+        <p>Put <a href="https://github.com/rowanellis-113/workerlet/blob/main/examples/configuration/app/workerlet.json"><code>workerlet.json</code></a> beside <code>bundle.mjs</code>. Use <code>workerlet/app-v4</code>. This app asks for one worker and a five-second request timeout.</p>
         <p><a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/configure-application.md#run-the-example">Run the example with both files &rarr;</a></p>
       </div>
       <div class="qs-info">
         <h3>Set Host limits</h3>
-        <p>Keep <a href="https://github.com/rowanellis-113/workerlet/blob/main/examples/configuration/host.json"><code>host.json</code></a> outside the app directory. The local Host reads it only with <code>--host-config</code>. Here the Host allows up to ten seconds, so it accepts the app’s five-second timeout.</p>
+        <p>Keep <a href="https://github.com/rowanellis-113/workerlet/blob/main/examples/configuration/host.json"><code>host.json</code></a> outside the app directory. Use <code>workerlet/host-v3</code>. The Host accepts this app’s five-second timeout because the ceiling is ten seconds.</p>
         <div class="qs-term">
           <div class="qs-term-bar">
             <span class="qs-term-title">From the repository root</span>
@@ -1817,7 +1823,46 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
 <span class="tok-f">workerlet</span> --app-dir ./app --host-config ./host.json --ready-fd 1</pre>
         </div>
         <p>Open <a href="http://127.0.0.1:8081/ping"><code>127.0.0.1:8081/ping</code></a> to see <code>{"env":"demo","path":"/ping"}</code>.</p>
-        <p><a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/reference/host-configuration.md#startup-and-operations">Deploy a versioned app on Linux &rarr;</a></p>
+      </div>
+    </div>
+
+    <div class="qs-row" id="managed" style="margin-top:16px">
+      <div class="qs-info">
+        <div class="qs-badge">Managed Host &middot; v0.7.2</div>
+        <h3>Deploy multiple apps</h3>
+        <p>Keep the same <code>host.json</code> on every platform. Pass <code>--data-dir</code> to select local app storage, state and the Admin socket.</p>
+        <p>First <a id="managed-setup" href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/deploy-managed.md#linux-and-macos">prepare the sample directories</a> using the
+          <a id="managed-template" href="https://github.com/rowanellis-113/workerlet/blob/main/examples/configuration/host-managed.json">shared Host template</a>.</p>
+        <p id="managed-limit" aria-live="polite">Linux can enforce tenant memory limits with delegated cgroup v2.</p>
+      </div>
+      <div class="qs-info">
+        <div class="qs-term">
+          <div class="qs-term-bar">
+            <div class="qs-term-tabs" role="group" aria-label="Managed Host platform">
+              <button type="button" class="qs-term-tab active" aria-pressed="true" id="managed-linux">Linux</button>
+              <button type="button" class="qs-term-tab" aria-pressed="false" id="managed-macos">macOS</button>
+              <button type="button" class="qs-term-tab" aria-pressed="false" id="managed-windows">Windows</button>
+            </div>
+            <button type="button" class="step-copy" id="copy-managed" aria-label="Copy managed Host command">Copy</button>
+          </div>
+          <pre class="qs-code" id="managed-unix">root=<span class="tok-s">"$HOME/wl-demo"</span>
+cfg="$root/host.json"
+core=$(command -v workerlet-core)
+<span class="tok-f">workerlet</span> --mode managed \
+  --host-config "$cfg" \
+  --data-dir "$root" \
+  --worker "$core" --ready-fd 1</pre>
+          <pre class="qs-code is-hidden" id="managed-win">$root = <span class="tok-s">"$HOME\wl-demo"</span>
+$cfg = "$root\host.json"
+$exe = <span class="tok-s">"workerlet-core.exe"</span>
+$core = (Get-Command $exe).Path
+<span class="tok-f">workerlet</span> --mode managed `
+  --host-config $cfg `
+  --data-dir $root `
+  --worker $core --ready-fd 1</pre>
+        </div>
+        <p><b>Wait for <code>1</code> on stdout.</b> Then deploy <code>orders</code> version <code>v1</code>. Check that the operation is <code>active</code> before testing the route.</p>
+        <p><a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/deploy-managed.md#deploy-and-verify">Deploy and test the route &rarr;</a></p>
       </div>
     </div>
 
@@ -1827,7 +1872,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
         <div class="qs-info">
           <div class="qs-badge"><span class="qs-idx">04</span>Production</div>
           <h3>Choose an example</h3>
-          <p>Configure an elastic pool or the <a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/use-binding-rpc-v2.md#1-create-the-files">signing Binding</a>. The other tabs show how to prepare <span id="qs-engine-name">quickjs-turbo</span> bytecode for a managed deployment, bundle a TypeScript app or run the benchmark container.</p>
+          <p>Use a <code>workerlet/binding-v2</code> manifest for the <a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/use-binding-rpc-v2.md#1-create-the-files">signing Binding</a>. The other tabs cover elastic pools, <span id="qs-engine-name">quickjs-turbo</span> bytecode, TypeScript bundles and the benchmark container.</p>
         </div>
         <div class="qs-term">
           <div class="qs-term-bar">
@@ -1841,7 +1886,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
             <button type="button" class="step-copy" id="copy-step-bc">Copy</button>
           </div>
           <pre class="qs-code" id="step-code-elastic">{
-  <span class="tok-t">"apiVersion"</span>: <span class="tok-s">"workerlet/app-v3"</span>,
+  <span class="tok-t">"apiVersion"</span>: <span class="tok-s">"workerlet/app-v4"</span>,
   <span class="tok-t">"entry"</span>: <span class="tok-s">"bundle.mjs"</span>,
   <span class="tok-t">"request"</span>: {
     <span class="tok-t">"tailTimeout"</span>: <span class="tok-s">"10s"</span>
@@ -1859,7 +1904,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
   }
 }</pre>
           <pre class="qs-code is-hidden" id="step-code-binding">{
-  <span class="tok-s">"apiVersion"</span>: <span class="tok-s">"workerlet/app-v3"</span>,
+  <span class="tok-s">"apiVersion"</span>: <span class="tok-s">"workerlet/app-v4"</span>,
   <span class="tok-s">"bindings"</span>: {
     <span class="tok-s">"vault"</span>: {
       <span class="tok-s">"envName"</span>: <span class="tok-s">"VAULT"</span>,
@@ -1872,7 +1917,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
   }
 }</pre>
           <pre class="qs-code is-hidden" id="step-code-bc-docker"><span class="tok-f">docker</span> run --rm -u <span class="tok-s">"$(id -u):$(id -g)"</span> -v <span class="tok-s">"$PWD:/app"</span> -w /app \
-  <span class="tok-s">ghcr.io/rowanellis-113/workerlet:latest</span> workerlet-compile \
+  <span class="tok-s">ghcr.io/rowanellis-113/workerlet:v0.7.2</span> workerlet-compile \
   --source ./bundle.mjs \
   --source-name <span class="tok-s">"file://hello/v1/bundle.qjsb"</span> \
   --application hello --version <span class="tok-n">v1</span> --key-id release-key-1 \
@@ -1905,11 +1950,11 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
   --outfile=bundle.mjs</pre>
           <pre class="qs-code is-hidden" id="step-code-bench"><span class="tok-c"># Quick check on a dedicated benchmark machine</span>
 <span class="tok-f">docker</span> run --rm --privileged --cgroupns=private \
-  <span class="tok-s">ghcr.io/rowanellis-113/workerlet-bench:latest</span>
+  <span class="tok-s">ghcr.io/rowanellis-113/workerlet-bench:v0.7.2</span>
 <span class="tok-c"># Add --lanes all --full for startup and single-app pools.</span></pre>
           <pre class="qs-code is-hidden" id="step-code-bench-win"><span class="tok-c"># Quick check on a dedicated benchmark machine</span>
 <span class="tok-f">docker</span> run --rm --privileged --cgroupns=private `
-  <span class="tok-s">ghcr.io/rowanellis-113/workerlet-bench:latest</span>
+  <span class="tok-s">ghcr.io/rowanellis-113/workerlet-bench:v0.7.2</span>
 <span class="tok-c"># Add --lanes all --full for startup and single-app pools.</span></pre>
         </div>
       </div>
@@ -2296,7 +2341,7 @@ function initInteractiveChrome() {
   var HERO_INST_CMDS = {
     docker: {
       prompt: "$",
-      cmd: "docker pull ghcr.io/rowanellis-113/workerlet:latest"
+      cmd: "docker pull ghcr.io/rowanellis-113/workerlet:v0.7.2"
     },
     unix: {
       prompt: "$",
@@ -2308,7 +2353,7 @@ function initInteractiveChrome() {
     },
     manual: {
       prompt: "$",
-      cmd: "git clone --recurse-submodules https://github.com/rowanellis-113/workerlet.git"
+      cmd: "git clone --branch v0.7.2 --recurse-submodules https://github.com/rowanellis-113/workerlet.git"
     }
   };
   function syncHeroInstall() {
@@ -2379,7 +2424,7 @@ function initInteractiveChrome() {
     if ($("qs-s1-desc")) {
       $("qs-s1-desc").innerHTML = isDocker
         ? 'Use a Linux, macOS or WSL shell with Docker running. The image supports amd64 and arm64.'
-        : 'Install matching v0.7 binaries or build them from source. Put both executables on your PATH, then check their versions.';
+        : 'Install the 0.7.2 SDK. Put the Host and worker on your PATH, then check that both report 0.7.2.';
     }
     if ($("qs-s3-title")) $("qs-s3-title").textContent = isDocker ? "Start the container" : "Launch & test";
     if ($("qs-s3-desc")) {
@@ -2390,7 +2435,7 @@ function initInteractiveChrome() {
 
     if ($("qs-t1-label")) {
       $("qs-t1-label").textContent = isDocker
-        ? "Docker \u00b7 ghcr.io/rowanellis-113/workerlet:latest"
+        ? "Docker \u00b7 ghcr.io/rowanellis-113/workerlet:v0.7.2"
         : (isWin ? "PowerShell \u00b7 Windows x86_64" : "bash \u00b7 Linux & macOS");
     }
     if ($("qs-t3-label")) {
@@ -2456,6 +2501,31 @@ function initInteractiveChrome() {
       }
     };
   }
+  var managedLimits = {
+    linux: "Linux can enforce tenant memory limits with delegated cgroup v2.",
+    macos: "macOS checks the worker’s physical memory footprint.",
+    windows: "Windows limits committed memory through a Job Object."
+  };
+  var managedCommand = "managed-unix";
+  Object.keys(managedLimits).forEach(function (os) {
+    var button = $("managed-" + os);
+    if (!button) return;
+    button.onclick = function () {
+      var win = os === "windows";
+      var base = "https://github.com/rowanellis-113/workerlet/blob/main/";
+      Object.keys(managedLimits).forEach(function (key) {
+        var tab = $("managed-" + key);
+        tab.className = "qs-term-tab" + (os === key ? " active" : "");
+        tab.setAttribute("aria-pressed", String(os === key));
+      });
+      managedCommand = win ? "managed-win" : "managed-unix";
+      $("managed-unix").className = "qs-code" + (win ? " is-hidden" : "");
+      $("managed-win").className = "qs-code" + (win ? "" : " is-hidden");
+      $("managed-setup").href = base + "docs/guides/deploy-managed.md#" + (win ? "windows" : "linux-and-macos");
+      $("managed-limit").textContent = managedLimits[os];
+    };
+  });
+  wireDynamicCopy("copy-managed", function () { return managedCommand; });
   wireDynamicCopy("copy-step-1", function () { return QS_OS === "docker" ? "step-code-1-docker" : (QS_OS === "win" ? "step-code-1-win" : "step-code-1-unix"); });
   wireDynamicCopy("copy-step-2", function () { return QS_OS === "win" ? "step-code-2-win" : "step-code-2-unix"; });
   wireDynamicCopy("copy-step-3", function () { return QS_OS === "docker" ? "step-code-3-docker" : (QS_OS === "win" ? "step-code-3-win" : "step-code-3-unix"); });
@@ -4370,7 +4440,7 @@ function renderStability() {
       esc((st.commit || "").slice(0, 7)) + "</span>, " + esc(st.measuredDateUTC || "") +
       "). Host SHA-256 <span class=\"mono\">" + esc((ws.hostSha256 || "").slice(0, 12)) +
       "</span> · Worker SHA-256 <span class=\"mono\">" + esc((ws.workerSha256 || "").slice(0, 12)) +
-      "</span>. The SSE test used workerlet/app-v3, a " + fmt(sse.requestTimeoutSeconds) +
+      "</span>. The v0.7.0 SSE test used workerlet/app-v3, a " + fmt(sse.requestTimeoutSeconds) +
       " s timeout and a " + fmt(sse.preEofHoldSeconds) + " s hold before closing.";
   }
 }
@@ -4471,7 +4541,7 @@ function renderMethod() {
       (packed ? '<p class="footnote">Restore the bundles in a new directory to replay the checks. ' +
         '<a href="evidence-index.json">Full original file/digest index</a> · <a href="archive-index.json">Archive bundle index</a> · ' +
         '<a href="https://github.com/rowanellis-113/workerlet/blob/main/perf-site/README.md">Replay instructions</a></p>' +
-        '<p class="footnote">Run the three standard lanes locally with <span class="mono">docker run --rm --privileged --cgroupns=private ghcr.io/rowanellis-113/workerlet-bench:latest --lanes all --full</span> or <span class="mono">python3 bench/bench.py --bootstrap-all --lanes all --full</span>. <a href="#economics">Independent apps</a> use a separate command.</p>' : "") +
+        '<p class="footnote">Run the three standard lanes locally with <span class="mono">docker run --rm --privileged --cgroupns=private ghcr.io/rowanellis-113/workerlet-bench:v0.7.2 --lanes all --full</span> or <span class="mono">python3 bench/bench.py --bootstrap-all --lanes all --full</span>. <a href="#economics">Independent apps</a> use a separate command.</p>' : "") +
       '<details style="margin-top:12px"><summary>Archive downloads and SHA-256</summary>' +
       '<ul class="archive-list">' + links + "</ul></details>" :
       '<div class="footnote" style="margin-top:20px">Historical observation: the current provenance and ' +

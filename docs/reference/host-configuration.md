@@ -1,19 +1,29 @@
 # Host and application configuration
 
-For one local app, start with the [three-file walkthrough](../guides/configure-application.md#run-the-example).
-For a managed service that hosts versioned apps on Linux, macOS or Windows, use
-the [managed setup](#startup-and-operations) below. Both modes accept the same
-application package.
+[Run one app locally](../guides/configure-application.md#run-the-example) or
+[deploy multiple versions](../guides/deploy-managed.md). Both modes run
+Module Workers on Linux, macOS and Windows.
+
+| File | `apiVersion` | Purpose |
+| --- | --- | --- |
+| `host.json` | `workerlet/host-v3` | Public listener, limits and the operator's permission policy |
+| `workerlet.json` | `workerlet/app-v4` | Entry point, resources and permissions requested by one app |
+| `manifest.json` | `workerlet/binding-v2` | Sandbox profiles and maximum grants for a trusted package |
+
+Use the exact version for each file. A diagnostic at `/apiVersion` means
+the file does not match the required schema. A Binding always loads
+`index.js`. Its manifest rejects an `entry` field.
 
 ## Host modes
 
 | | Local development | Managed service |
 | --- | --- | --- |
 | Platforms | Linux, macOS, Windows | Linux, macOS, Windows |
-| Start | `workerlet --app-dir ./app` | `workerlet --mode managed --host-config ./host-managed.json --worker /opt/workerlet/bin/workerlet-core` |
+| Start | `workerlet --app-dir ./app` | `workerlet --mode managed` with [startup options](#startup-and-operations) |
 | App location | One directory with `workerlet.json` and a bundle | `paths.applications/<app>/<version>/` |
-| Host policy | Optional `--host-config` with one listener | Required, enforced on deploy and recovery |
+| Host policy | Optional `--host-config` with one listener | Required, with one listener. Enforced on deploy and recovery. |
 | Route to the sample app | `/ping` with `single` | `/@workerlet/orders/ping` with `path` |
+| Strict workers | Enable with `--strict-sandbox on` | Always enabled |
 | Change a version | Restart the local Host | Deploy through the Admin socket |
 | Readiness &amp; stop hooks | `--ready-fd`, `--stop-fd` | `--ready-fd`, `--stop-fd`, `SIGTERM`/`SIGINT` or Windows console control events |
 
@@ -30,7 +40,7 @@ The Host looks for `workerlet-core` beside its own executable. Run
 | `--workers 2` | Run a fixed pool within the Host ceiling. |
 | `--secrets-dir ./secrets` and `--bindings-dir ./bindings` | Supply local secret files and installed Binding packages. |
 | `--strict-sandbox on` | Enable [native worker restrictions](platform-support.md#strict-sandbox) on Linux, macOS or Windows. A local Host file alone does not turn them on. |
-| `--compat-flag nodejs_compat` | Add a v3 compatibility flag. Repeat for `service_worker_syntax`. Host limits still apply. |
+| `--compat-flag nodejs_compat` | Add an app compatibility flag. Repeat for `service_worker_syntax`. Host limits still apply. |
 | `--inspect on` | Attach a [debugger](../design/debugger/single-worker-cdp.md) to one worker in a debugger build. |
 | `--ready-fd 1` | Print the startup record to stdout. |
 
@@ -57,38 +67,13 @@ source. Look for a `startup` warning with `result=fallback` and
 
 ## host.json
 
-This [portable managed template](../../examples/configuration/host-managed.json)
-runs unmodified across Linux, macOS, and Windows when paired with `--data-dir <root>`
-(or use explicit host paths as shown in the
-[macOS](../../examples/configuration/host-managed-macos.json) and
-[Windows](../../examples/configuration/host-managed-windows.json) templates).
-`workerlet v0.7.2` adopts the single-version clean-cut schema triad:
-`workerlet/host-v3` (`host.json`), `workerlet/app-v4` (`workerlet.json`), and
-`workerlet/binding-v2` (`manifest.json`), rejecting prior schema versions at
-`/apiVersion`.
+The [managed template](../../examples/configuration/host-managed.json)
+uses the same policy on all three platforms. It serves up to eight workers
+across all apps, with at most four per app. A request gets three seconds
+unless the app asks for another timeout within the ten-second maximum.
 
-- **Portable host topology (`--data-dir`)**: When `--mode managed` receives
-  `--data-dir <root>`, omitted `paths.applications`, `paths.state`,
-  `paths.secrets`, and `admin.unix` default to `<root>/applications`,
-  `<root>/state`, `<root>/secrets/{application}`, and `<root>/run/admin.sock`
-  (explicit `host.json` fields override individual defaults; `paths.bindings`
-  stays explicit opt-in; bare filenames in `trustedBytecodeKeys` resolve
-  strictly inside `<root>/keys/`). On Windows, explicit paths and `--data-dir`
-  must be canonical drive-letter absolute paths (`C:\...` or `C:/...`; UNC
-  shares, `\\?\`, `\\.\`, and drive-relative paths are rejected).
-- **Cross-platform isolation (`isolation.required` & `isolation.{linux,macos,windows}`)**:
-  Top-level `isolation.required` accepts portable security guarantees
-  (`platform-strict`, `fs-isolation`, `syscall-filter`, `process-containment`)
-  that expand per OS via `platform_strict_base_features(inspector_enabled)`, as
-  well as canonical OS mechanism tokens (`rlimits`, `no_new_privs`, `seccomp`,
-  `landlock`, `cgroup_v2`, `user_namespace`, `mount_namespace`,
-  `ipc_namespace`, `uts_namespace`, `seatbelt`, `job_object`,
-  `restricted_token`, `mitigations`). Top-level mechanism tokens unsupported on
-  the running OS fail closed at startup. OS-specific controls such as
-  `isolation.linux.cgroupRoot` and `isolation.{linux,macos,windows}.required`
-  are schema-validated on every platform (using canonical POSIX paths for
-  `cgroupRoot`) and activated only on the matching OS without perturbing
-  `policy_digest` on other platforms.
+Use `--data-dir` with this file. The [local template](../../examples/configuration/host.json)
+needs only `--app-dir` and `--host-config`.
 
 ```json
 {
@@ -138,6 +123,84 @@ runs unmodified across Linux, macOS, and Windows when paired with `--data-dir <r
 }
 ```
 
+### Storage and the Admin socket
+
+In managed mode, pass an absolute, private directory to `--data-dir` or
+specify the four required paths in `host.json`. The Host resolves each path
+independently. Explicit values take precedence. In local mode omit these
+paths and use local CLI options.
+
+| Setting | With `--data-dir ROOT` and no explicit value | Who prepares it |
+| --- | --- | --- |
+| `paths.applications` | `ROOT/applications` | Create at least one `<app>/` directory before startup. |
+| `paths.state` | `ROOT/state` | The Host creates it. Preserve it across restarts. |
+| `paths.secrets` | `ROOT/secrets/{application}` | The Host creates the parent. The operator installs each app's secrets. |
+| `admin.unix` | `ROOT/run/admin.sock` | The Host prepares `run` and binds the socket. |
+| `paths.bindings` | Disabled | The operator must set an absolute registry path to enable Bindings. |
+| `trustedBytecodeKeys` | No keys | A bare filename such as `release.pub` resolves inside `ROOT/keys/`. The operator supplies the directory and file. |
+
+The Host discovers app IDs at startup. Restart it after adding a new ID.
+You can add and deploy versions under an existing `<app>/` without restarting.
+
+The full `admin.unix` path can use up to 103 bytes on macOS or 107 bytes on
+Linux and Windows. Shorten `--data-dir` or set a shorter socket path if needed.
+
+Use canonical absolute file paths for trusted keys in local mode and in
+managed mode without `--data-dir`.
+An explicit secrets path must end in `/{application}` or `\{application}`.
+Use absolute drive paths on Windows. UNC shares, device paths and drive-relative
+paths are rejected. For explicit layouts, see the
+[macOS](../../examples/configuration/host-managed-macos.json) and
+[Windows](../../examples/configuration/host-managed-windows.json) examples.
+
+### Isolation
+
+Use `isolation.required` for requirements that apply everywhere. Put
+OS-specific controls in `isolation.linux`, `isolation.macos` or
+`isolation.windows`. The Host validates every block. Only the active OS
+contributes its settings to the effective policy and its digest.
+
+| Field | Accepted values |
+| --- | --- |
+| `isolation.required` | `platform-strict`, `fs-isolation`, `syscall-filter`, `process-containment` and any mechanism listed below |
+| `isolation.linux.required` | `rlimits`, `no_new_privs`, `seccomp`, `landlock`, `cgroup_v2`, `user_namespace`, `mount_namespace`, `ipc_namespace`, `uts_namespace` |
+| `isolation.macos.required` | `rlimits`, `no_new_privs`, `seatbelt` |
+| `isolation.windows.required` | `job_object`, `restricted_token`, `mitigations` |
+
+A top-level `landlock` requirement prevents startup on macOS and Windows.
+Use `fs-isolation` to select each OS's [native controls](platform-support.md#managed-deployments).
+
+This managed Host example requires strict workers everywhere. On Linux,
+delegate the cgroup directory to the Host account before starting it.
+
+```json
+{
+  "isolation": {
+    "mode": "strict",
+    "required": ["platform-strict"],
+    "linux": {
+      "required": ["cgroup_v2"],
+      "cgroupRoot": "/sys/fs/cgroup/workerlet"
+    },
+    "macos": {
+      "required": ["seatbelt"]
+    },
+    "windows": {
+      "required": ["restricted_token", "job_object"]
+    }
+  }
+}
+```
+
+On Linux, setting `isolation.linux.cgroupRoot` enables `cgroup_v2`.
+Requiring `cgroup_v2` explicitly also requires a root. Use an absolute
+POSIX path even when validating the file on Windows.
+
+**Local Linux development.** Omit both `cgroupRoot` and `cgroup_v2` from
+the policy passed to `--host-config` with `--strict-sandbox on`. Only the
+managed Host creates a cgroup for each worker. A local worker cannot start
+with this requirement.
+
 ### How Host settings affect an app
 
 | Change | Edit in `host.json` | Check in `workerlet.json` |
@@ -164,13 +227,13 @@ Every app needs a manifest. Save this as `workerlet.json` beside `bundle.mjs`.
 
 ```json
 {
-  "apiVersion": "workerlet/app-v3"
+  "apiVersion": "workerlet/app-v4"
 }
 ```
 
-The Host passes declared environment values and
-Bindings to `fetch(request, env, ctx)`. Legacy `workerlet/app-v2` handlers
-receive only the request.
+The Host calls `fetch(request, env, ctx)`. The frozen `env` holds
+declared values and Binding facades. Use `ctx.waitUntil()` to register
+work that can finish after the response.
 
 - [Write the manifest and match Host permissions](../guides/configure-application.md#match-permissions).
 - [Set worker, request and pool limits](../guides/configure-application.md#resource-limits-timeouts-and-queues).
@@ -179,125 +242,93 @@ receive only the request.
 
 ## Secret files
 
-After substituting `{application}` in `paths.secrets`, the result is the secret
-directory for that app; the key id referenced by `valueFrom` is the file name inside
-that directory:
+An app reference such as `{"valueFrom":"db-url"}` reads one file in the
+app's private secrets directory. For `orders` under `--data-dir /srv/workerlet`,
+install the file as the Host account on Linux.
 
 ```sh
-# The source is an operator-provided private file; never paste live secrets into shell history.
 install -d -m 0700 /srv/workerlet/secrets/orders
 install -m 0600 /path/to/private/db-url /srv/workerlet/secrets/orders/db-url
 ```
 
-- Key id grammar `[A-Za-z0-9._-]`, no `..`, has a length limit;
-- Secret files must be regular files (symlinks are rejected); size/ctime are verified
-  before and after reading, and modification in between fails; values enter an
-  immutable worker environment snapshot (exposed via `workerlet:env` when authorized,
-  and on the frozen `env` argument in `workerlet/app-v3`), never the worker OS process environment.
+- Use a regular file with a name of 1–128 ASCII letters, digits, dots,
+  underscores or hyphens. Leading, trailing and consecutive dots are invalid.
+  Avoid reserved device names such as `NUL` and `CON` on every OS.
+- Each snapshot accepts up to 256 files. Each file must contain valid
+  UTF-8 without NUL bytes and fit within 16 KiB. Links and files that
+  change during a read are rejected.
+- App values enter the frozen `env` object. The worker's OS environment
+  does not contain them. Binding secrets go to the Binding runtime.
 
 ## Startup and operations
 
 ### Prepare a managed service
 
-Use a fresh service directory and a Host account with matching
-`workerlet` and `workerlet-core` binaries on its PATH. Have the operator
-provision the applications, state, secrets and runtime socket directories
-with owner-only permissions (mode `0700` on Linux/macOS; protected allowlist
-NTFS DACL granting access only to the Host user, `SYSTEM` and `Administrators`
-on Windows). Committed generations are stored on disk under colon-free
-`state/apps/<app>/generations/sha256-<64-hex>/` across all three platforms,
-while `active.json` and the Admin API keep the logical `"sha256:<64-hex>"`
-generation digest. Pass `--ready-fd` to receive a `"1\n"` readiness line after
-recovery and listener bind, and `--stop-fd` (or `SIGTERM`/`SIGINT` / Windows
-console control events) for graceful shutdown and socket cleanup. Run the
-Linux commands below as the Host account from
-[`examples/configuration`](../../examples/configuration) (or adapt
-[`host-managed-macos.json`](../../examples/configuration/host-managed-macos.json) /
-[`host-managed-windows.json`](../../examples/configuration/host-managed-windows.json)
-and use `curl.exe --unix-socket` on Windows):
+Follow the [deployment walkthrough](../guides/deploy-managed.md) for Bash
+and PowerShell commands. `--mode managed` requires `--host-config` and
+`--worker`. Optional arguments are `--data-dir`, `--ready-fd` and
+`--stop-fd`. Configure the listener and capacity in `host.json`.
 
-The managed Host discovers app directories when it starts. Create
-`orders/v2` **before** launching the Host. It also checks the state root
-and the secrets parent even if the app has no secrets.
-
-```sh
-umask 077
-install -d -m 0700 /srv/workerlet/applications /srv/workerlet/applications/orders \
-  /srv/workerlet/applications/orders/v2 /srv/workerlet/state \
-  /srv/workerlet/secrets /srv/workerlet/secrets/orders
-install -m 0600 app/workerlet.json app/bundle.mjs /srv/workerlet/applications/orders/v2/
-install -m 0600 host-managed.json /srv/workerlet/host.json
-workerlet --mode managed --host-config /srv/workerlet/host.json \
-  --worker "$(command -v workerlet-core)"
-```
-
-Use regular files and real directories owned by the Host user. The Host
-rejects group or other access to the applications, state and secrets roots.
-Keep the configuration under 1 MiB. For production, review
-[Linux isolation](security/linux-sandbox.md) and [tenant budgets](../design/host/elastic-pools.md)
-before granting access to untrusted code.
+- Use real directories and regular files owned by the Host account. On
+  Linux and macOS use `0700` for private directories and `0600` for files.
+- On Windows protect the service directory from inherited permissions.
+  Allow only the Host user, `SYSTEM` and `Administrators`. Avoid reparse points.
+- Read `1\n` from `--ready-fd` after recovery and listener startup.
+  For `--stop-fd` use a separate inherited descriptor above 2.
 
 ### Deploy and verify
 
-In a second terminal as the same user, submit the app and version once.
-The Unix socket accepts `app`, `version` and an optional `tenant` (defaults
-to the app ID). The response uses `application` for the app ID.
+Connect through the local `AF_UNIX` socket as the Host user. The Host
+checks the peer UID on Linux and macOS and the peer process's user SID
+on Windows. The public listener serves apps separately.
 
-```sh
-curl -fsS --unix-socket /run/workerlet/admin.sock http://localhost/v1/deploy \
-  -H 'Content-Type: application/json' -d '{"app":"orders","version":"v2"}'
-```
+| Method and path | Request or result |
+| --- | --- |
+| `POST /v1/deploy` | Send `{"app":"orders","version":"v1"}`. Optional `tenant` defaults to the app ID. HTTP 202 returns `operationId`, `application`, `version` and `status`. |
+| `GET /v1/operations/<id>` | Poll this operation until `state` is `active` for the requested version. Stop on `failed` or deadline. |
+| `GET /v1/apps/orders` | Check `app` and `active`. For an active deployment, verify `version` and `generation`. |
+| `GET /metrics` | Read Host metrics on the same private socket. |
+| `POST /v1/apps/orders/retire` | Send no body. Track the returned operation. A completed retirement persists across restarts. |
 
-HTTP 202 means the operation is queued. Copy the returned `operationId`.
-Check that operation until its `state` is `active` and its `version` is
-`v2`. Stop on `failed` or when your deployment deadline expires. Inspect
-the operation and Host logs before submitting another deployment.
-
-```sh
-operation_id='replace-with-the-returned-operationId'
-curl -fsS --unix-socket /run/workerlet/admin.sock \
-  "http://localhost/v1/operations/${operation_id}"
-```
-
-Now verify the actual response. The path router removes `/@workerlet/orders`
-before passing the URL to the handler.
-
-```sh
-curl -fsS http://127.0.0.1:8080/@workerlet/orders/ping
-# {"env":"demo","path":"/ping"}
-```
+Finally, request `/@workerlet/orders/ping` on the sample public listener.
+Only this request exercises routing and the worker. To roll back, deploy
+the previous version again.
 
 ### Inspect the service
 
-```sh
-curl --unix-socket /run/workerlet/admin.sock http://localhost/v1/apps/orders
-curl --unix-socket /run/workerlet/admin.sock http://localhost/metrics
-```
+Committed generations live in `apps/<app>/generations/sha256-<64-hex>/`
+under `paths.state`. The same digest appears as `sha256:<64-hex>` in
+`active.json` and Admin responses. Use the Admin API to change the active
+version. Removing an app directory does not retire it.
 
-To retire an app, explicitly request `POST /v1/apps/orders/retire` over the
-Admin socket. Deleting its directory does not perform this operation.
+For graceful shutdown close the writer for `--stop-fd` or use
+`SIGTERM`/`SIGINT` on Unix or console control events on Windows.
 
-All endpoint responses are bounded JSON/text; unknown paths return 404, non-deploy
-requests with a body return 400, wrong methods return 405, and unauthorized peers
-return 403. The HTTP/1 transport accepts fragmented headers and fixed-length or
-chunked request bodies, and sends one response with `Connection: close`.
-Header and decoded-body ceilings default to 64 KiB each; header and body phase
-deadlines do not restart on each fragment. Pending wire metadata is bounded by
-`max(max_header_bytes, 4096)` bytes, including unfinished chunk extensions.
-Invalid framing returns 400 without dispatch; header/body limit violations
-return 431/413 respectively.
+### Admin transport limits
+
+The Host accepts fragmented HTTP/1 headers and fixed-length or chunked
+bodies. It sends one response with `Connection: close`. Headers and
+decoded bodies each default to a 64 KiB limit. Each phase keeps its original
+deadline as fragments arrive. Pending wire metadata, including unfinished
+chunk extensions, is bounded by `max(max_header_bytes, 4096)` bytes.
+
+| Status | Cause |
+| --- | --- |
+| 400 | Invalid framing or a body on a request other than deploy |
+| 403 | Unauthorized peer |
+| 404 / 405 | Unknown endpoint or wrong method |
+| 413 / 431 | Body or headers exceed the limit |
 
 ## Request routing
 
-The `routing` object defines `mode`, `suffix`, and optional `header`; `mode`
-supports four values:
+Each Host has one public listener. Choose its `routing.mode` from the table.
 
 | mode | App source | Constraint |
 | --- | --- | --- |
 | `path` | The `/@workerlet/<app>/` prefix in the URL | Strip the routing prefix, then hand the path to the worker |
 | `subdomain` | The single DNS label before `suffix` in the Host | `suffix` must be a valid, portless domain starting with a dot, such as `.apps.example.com` |
 | `header` | The sole configured routing header (default `workerlet-app`) | The listener must explicitly set `trusted: true`; duplicate or invalid App IDs are rejected |
-| `single` | Single-application local Host mount at `/` | For local single-app serving (`workerlet --app-dir`); managed mode rejects `single` when `single_app` is unset |
+| `single` | Single-application local Host mount at `/` | Local mode only. `--mode managed` rejects `single`. |
 
 Each mode requires exactly one valid Host header. `path`, `header`, and `single`
 use the listener's `publicOrigin` to construct the worker-visible URL. For

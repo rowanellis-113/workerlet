@@ -76,16 +76,22 @@ fields that size covers. `workerlet_worker_get_protocol_info` returns
 `WORKERLET_WOULD_BLOCK` until READY, then reports the wire version, both
 sides' capability bitsets, and their conjunction.
 
-**Module Worker negotiation (`WORKERLET_PROTOCOL_CAP_MODULE_WORKER`):** To negotiate the Native Module
-Worker contract (`fetch(request, env, ctx)`, `ctx.waitUntil()`,
-`kTailLifecycle = 32`, `kOwnerTailTask = 5` channels when combined with duplex
-channels, and `workerlet_capability_policy.env_entries` injection without requiring
-`"workerlet:env"` in `allowed_modules` while still requiring
-`WORKERLET_PERMISSION_ENV` allow rules), set `options.descriptor_version` to
-`WORKERLET_PROTOCOL_DESCRIPTOR_VERSION_2` (`2u`), set
-`WORKERLET_PROTOCOL_CAP_MODULE_WORKER` (`1u << 9`, `512u`), and ensure
-`config.max_queued_bytes >= 4096` (existing HTTP-only / `workerlet/app-v2` embedders
-may keep `descriptor_version == 1` as shown in the snippet above):
+**Module Worker negotiation**
+
+The first-party Host always enables `fetch(request, env, ctx)` for
+`workerlet/app-v4`. Embedders configure the same lifecycle through C ABI v8.
+
+1. Set `options.descriptor_version` to `WORKERLET_PROTOCOL_DESCRIPTOR_VERSION_2`
+   or later.
+2. Request `WORKERLET_PROTOCOL_CAP_MODULE_WORKER` (bit 9, `512u`) and set
+   `config.max_queued_bytes` to at least 4096.
+3. For `workerlet_capability_policy.env_entries`, grant the required
+   `WORKERLET_PERMISSION_ENV` rules. Reading injected `env` values does
+   not require `workerlet:env` in `allowed_modules`.
+
+This enables `ctx.waitUntil()` and `kTailLifecycle = 32`. Duplex channels
+can use `kOwnerTailTask = 5`. HTTP-only embedders can keep descriptor
+version 1 as shown above.
 
 - `options.module_worker` may be `NULL` (selecting wire defaults:
   `tail_timeout_ms = 30000`, `max_active_tails` derived from `max_inflight`, and
@@ -444,7 +450,7 @@ queueing (or in the pump loop) as the existing API contract requires.
 
 ## Module Worker tail lifecycle ABI (`WORKERLET_PROTOCOL_CAP_MODULE_WORKER`)
 
-> Requires a matching SDK and Worker negotiating `WORKERLET_PROTOCOL_DESCRIPTOR_VERSION_2`.
+> Requires a matching SDK and Worker negotiating `WORKERLET_PROTOCOL_DESCRIPTOR_VERSION_2` or later.
 
 When `WORKERLET_PROTOCOL_CAP_MODULE_WORKER` is negotiated, the worker emits
 `WORKERLET_EVENT_TAIL_LIFECYCLE` (`20`) on the ordinary `workerlet_worker_next_event()`

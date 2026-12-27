@@ -32,10 +32,10 @@ independently.
 2. Verify status, headers, body bytes and error handling. Exercise streaming,
    cancellation, timeouts and a second request in the same worker.
 3. Check assumptions about file access, provider services and background
-   tasks. A v3 app receives `ctx.waitUntil()` from the handler. A framework
-   adapter may expect a different interface.
+   tasks. The third argument to `fetch` provides `ctx.waitUntil()`.
+   A framework adapter may need to forward that context.
 
-These fixtures test the default Web API surface with a one-argument handler.
+These fixtures use only the request argument of the Module Worker handler.
 Enabling Node.js compatibility has its own [runtime checks](../../design/runtime/nodejs-compat.md).
 
 ## Upgrade process

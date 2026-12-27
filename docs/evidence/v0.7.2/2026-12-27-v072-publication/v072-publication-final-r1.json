@@ -1,0 +1,360 @@
+{
+  "complete": true,
+  "published": true,
+  "draft": false,
+  "prerelease": false,
+  "githubLatest": true,
+  "channel": "stable",
+  "tag": "v0.7.2",
+  "releaseId": 498938562,
+  "url": "https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2",
+  "publishedAt": "2026-12-26T22:44:43Z",
+  "verifiedAtUTC": "2026-12-27T02:33:37Z",
+  "previousStableTag": "v0.7.1",
+  "previousGithubLatestTag": "v0.7.1",
+  "productCheckout": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
+  "productTree": "90743b1ac9615054accc74754b776586cf235592",
+  "sourceFileCount": 2157,
+  "allRequiredCiGatesAndNativePackagesPassed": true,
+  "sourceQualificationRuns": {
+    "testingValidity": 52004602201,
+    "testingValidityAttempt": 1,
+    "formatting": 52004602268,
+    "formattingAttempt": 1,
+    "sevenPlatformRelease": 52004691846,
+    "sevenPlatformReleaseAttempt": 1
+  },
+  "releaseJobs": [
+    {
+      "id": 160792814006,
+      "name": "validation / sanitizers (tsan, WORKERLET_ENABLE_TSAN, clang, 1, 1, ^(wpt_conformance_not_configured|worker_pac...",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160792814400,
+      "name": "validation / sanitizers (asan, WORKERLET_ENABLE_ASAN, 1, 2, ^(wpt_conformance_not_configured|worker_package_.*...",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160792814455,
+      "name": "validation / sanitizers (ubsan, WORKERLET_ENABLE_UBSAN, 1, 2, ^(wpt_conformance_not_configured|worker_package_...",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160792814501,
+      "name": "validation / release-wpt-and-delegated-sandbox",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160792814512,
+      "name": "validation / fuzz",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160792814545,
+      "name": "validation / posix-host-library",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160792814568,
+      "name": "validation / windows-host-library",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160836468016,
+      "name": "validation / hosted-evidence-index",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160836543468,
+      "name": "package (ubuntu-24.04-arm, linux-musl-arm64, aarch64, linux/arm64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160836543475,
+      "name": "package (ubuntu-24.04-arm, linux-gnu-arm64, aarch64, linux/arm64, quay.io/pypa/manylinux_2_28_aar...",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160836543478,
+      "name": "package (macos-15-intel, darwin-x86_64, x86_64, x86_64, command -v ninja >/dev/null 2>&1 || brew ...",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160836543480,
+      "name": "package (windows-latest, windows-x86_64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160836543496,
+      "name": "package (macos-15, darwin-arm64, arm64, arm64, command -v ninja >/dev/null 2>&1 || brew install n...",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160836543504,
+      "name": "package (ubuntu-24.04, linux-gnu-x86_64, x86_64, linux/amd64, quay.io/pypa/manylinux_2_28_x86_64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160836543519,
+      "name": "package (ubuntu-24.04, linux-musl-x86_64, x86_64, linux/amd64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160847616535,
+      "name": "workerlet_image / build (ubuntu-24.04, amd64, linux/amd64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160847616551,
+      "name": "bench_image / build (ubuntu-24.04-arm, arm64, linux-musl-arm64, linux/arm64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160847616636,
+      "name": "bench_image / build (ubuntu-24.04, amd64, linux-musl-x86_64, linux/amd64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160847616659,
+      "name": "workerlet_image / build (ubuntu-24.04-arm, arm64, linux/arm64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160848529990,
+      "name": "bench_image / publish-manifest",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160848608260,
+      "name": "bench_image / publish-latest",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160851006659,
+      "name": "workerlet_image / publish-manifest",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 160851078744,
+      "name": "workerlet_image / publish-latest",
+      "status": "completed",
+      "conclusion": "success"
+    }
+  ],
+  "ordinarySuitePassed": true,
+  "standardsConformanceClaimed": false,
+  "assets": [
+    {
+      "id": 949083311,
+      "name": "install.sh",
+      "size": 9344,
+      "digest": "sha256:6ff99de5a78b8505bc7a6c275d891d74fca2475c02e0b39eac06d654f0f8cf22",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/install.sh"
+    },
+    {
+      "id": 949051702,
+      "name": "workerlet-0.7.2-darwin-arm64.tar.gz",
+      "size": 12288004,
+      "digest": "sha256:e24bf479bcc84491b784e8c67ed377c6380f88d9a29f4d011f62e174358bbb49",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-darwin-arm64.tar.gz"
+    },
+    {
+      "id": 949051705,
+      "name": "workerlet-0.7.2-darwin-arm64.tar.gz.sha256",
+      "size": 102,
+      "digest": "sha256:411d506b298c3625c63140ed9ea9ddc75ca9e5a357ec08041961b5325eb13494",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-darwin-arm64.tar.gz.sha256"
+    },
+    {
+      "id": 949083153,
+      "name": "workerlet-0.7.2-darwin-x86_64.tar.gz",
+      "size": 12105954,
+      "digest": "sha256:7594b466a6e628a43052117ff7ea38355f83efe64ba5c86b2443457db3137a18",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-darwin-x86_64.tar.gz"
+    },
+    {
+      "id": 949083151,
+      "name": "workerlet-0.7.2-darwin-x86_64.tar.gz.sha256",
+      "size": 103,
+      "digest": "sha256:6d0de07734e94b9bdddbdb557ae745998bbf2994723b9e1c2112cb9e2e83161e",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-darwin-x86_64.tar.gz.sha256"
+    },
+    {
+      "id": 949039590,
+      "name": "workerlet-0.7.2-linux-gnu-arm64.tar.gz",
+      "size": 21497319,
+      "digest": "sha256:4ccc8f8070c12fa109e4ff1a468734e5e1a97b55327b8607a2512d61e01a9626",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-gnu-arm64.tar.gz"
+    },
+    {
+      "id": 949039592,
+      "name": "workerlet-0.7.2-linux-gnu-arm64.tar.gz.sha256",
+      "size": 105,
+      "digest": "sha256:9dcd219abae34cebef8d15f0bd141bb4cbda44d1326cfe601a64e8ee9145bdff",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-gnu-arm64.tar.gz.sha256"
+    },
+    {
+      "id": 949024582,
+      "name": "workerlet-0.7.2-linux-gnu-x86_64.tar.gz",
+      "size": 21443772,
+      "digest": "sha256:764a1042af25e13bcae826dbe41ec45d24407681996666340d7b985db2e0d552",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-gnu-x86_64.tar.gz"
+    },
+    {
+      "id": 949024585,
+      "name": "workerlet-0.7.2-linux-gnu-x86_64.tar.gz.sha256",
+      "size": 106,
+      "digest": "sha256:210f86c7ff05401683b49ee21b635dcad1387475f9af85d1834ef2c67f77db22",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-gnu-x86_64.tar.gz.sha256"
+    },
+    {
+      "id": 949055762,
+      "name": "workerlet-0.7.2-linux-musl-arm64.tar.gz",
+      "size": 24349148,
+      "digest": "sha256:13915c769f59f9d34f51bdd7aa8153e9b7704d92078fbf2e76b34c79b7aa5e09",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-musl-arm64.tar.gz"
+    },
+    {
+      "id": 949055765,
+      "name": "workerlet-0.7.2-linux-musl-arm64.tar.gz.sha256",
+      "size": 106,
+      "digest": "sha256:a4fc049fe57da8acf14d995695b00a98eefa961eb76484028dba65767c5ce94c",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-musl-arm64.tar.gz.sha256"
+    },
+    {
+      "id": 949043829,
+      "name": "workerlet-0.7.2-linux-musl-x86_64.tar.gz",
+      "size": 24007987,
+      "digest": "sha256:3adfcc66fa33d2b64e639d039548edef8693543cc2a0b7db8751144a5e17a8f2",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-musl-x86_64.tar.gz"
+    },
+    {
+      "id": 949043832,
+      "name": "workerlet-0.7.2-linux-musl-x86_64.tar.gz.sha256",
+      "size": 107,
+      "digest": "sha256:7fc50298d632b374874c7fa3a1c6ec877587c0358f2385c7c75a4a027a1f1988",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-musl-x86_64.tar.gz.sha256"
+    },
+    {
+      "id": 949046108,
+      "name": "workerlet-0.7.2-windows-x86_64.zip",
+      "size": 11309484,
+      "digest": "sha256:20605585d0180cc5fb0e75d771075cfee834bd3bd884e87671a5d50c471cecac",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-windows-x86_64.zip"
+    },
+    {
+      "id": 949046109,
+      "name": "workerlet-0.7.2-windows-x86_64.zip.sha256",
+      "size": 102,
+      "digest": "sha256:bd2ab802b305d42be152c04a01f4fc9dc13a7cfc34f873b763f3334295b2581d",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-windows-x86_64.zip.sha256"
+    },
+    {
+      "id": 949039745,
+      "name": "workerlet-bench-tools-0.7.2-linux-gnu-arm64.tar.gz",
+      "size": 2948674,
+      "digest": "sha256:bd04c23fa692a46b775167ee73a46619b3fac678c15e9a2045fc583e2d71b8a5",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-gnu-arm64.tar.gz"
+    },
+    {
+      "id": 949039746,
+      "name": "workerlet-bench-tools-0.7.2-linux-gnu-arm64.tar.gz.sha256",
+      "size": 117,
+      "digest": "sha256:3887cac4ff5d21d61ee798cb8ed67ed7a5873bd4ce71e596149a0bb9bc0f5dc0",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-gnu-arm64.tar.gz.sha256"
+    },
+    {
+      "id": 949024736,
+      "name": "workerlet-bench-tools-0.7.2-linux-gnu-x86_64.tar.gz",
+      "size": 3192654,
+      "digest": "sha256:18457f410246fe2b743278f2d1a2fd7f0a2f52e4252bbdf1849393bcee56435a",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-gnu-x86_64.tar.gz"
+    },
+    {
+      "id": 949024737,
+      "name": "workerlet-bench-tools-0.7.2-linux-gnu-x86_64.tar.gz.sha256",
+      "size": 118,
+      "digest": "sha256:9d4a70d62dc97394706cbf47dae5dc921eb18b6a96317933744d975087a29e39",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-gnu-x86_64.tar.gz.sha256"
+    },
+    {
+      "id": 949056002,
+      "name": "workerlet-bench-tools-0.7.2-linux-musl-arm64.tar.gz",
+      "size": 3341870,
+      "digest": "sha256:3546e94dbc16d0eabd4d090b009be7646cd8b64d2383579084aa1330497e6420",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-musl-arm64.tar.gz"
+    },
+    {
+      "id": 949056007,
+      "name": "workerlet-bench-tools-0.7.2-linux-musl-arm64.tar.gz.sha256",
+      "size": 118,
+      "digest": "sha256:864bb808c6091973578a585d9244d1013dd10969bb637ffd432fb6f2cfbed009",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-musl-arm64.tar.gz.sha256"
+    },
+    {
+      "id": 949043933,
+      "name": "workerlet-bench-tools-0.7.2-linux-musl-x86_64.tar.gz",
+      "size": 3578011,
+      "digest": "sha256:9f3b59bf71d1f9ba7c8e0a20a1f702519e241cda7ded97de8a6be36abfa85711",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-musl-x86_64.tar.gz"
+    },
+    {
+      "id": 949043931,
+      "name": "workerlet-bench-tools-0.7.2-linux-musl-x86_64.tar.gz.sha256",
+      "size": 119,
+      "digest": "sha256:2398b171387a1ce69cb8175a8b5ca76ab3c4cd90131815345cf8d63f88558154",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-musl-x86_64.tar.gz.sha256"
+    }
+  ],
+  "containerImages": [
+    {
+      "image": "ghcr.io/rowanellis-113/workerlet",
+      "tags": [
+        "v0.7.2",
+        "latest"
+      ],
+      "digest": "sha256:7d936b85f7b81c72a1ccb29e4127961a188317e982f1cfbbe6b9bdd7468d5637",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "anonymousPullHttpStatus": 200
+    },
+    {
+      "image": "ghcr.io/rowanellis-113/workerlet-bench",
+      "tags": [
+        "v0.7.2",
+        "latest"
+      ],
+      "digest": "sha256:ca3770c7809da6be96bcaeaeb6394c537b5d768dfeeac8ed6f198e1b62ba221d",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "anonymousPullHttpStatus": 200
+    }
+  ]
+}

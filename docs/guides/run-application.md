@@ -1,16 +1,12 @@
 # Getting started
 
-Run a Fetch handler on loopback with workerlet v0.7. Choose a local setup.
+Start one app on `127.0.0.1:8080`. You need two files and matching
+`workerlet` and `workerlet-core` binaries. [Install 0.7.2](install-packages.md)
+or [build from source](build-from-source.md). Run `workerlet --version`
+and `workerlet-core --version` to verify the pair.
 
-- [Build the Host and worker](build-from-source.md) from the same checkout.
-- [Install on Linux or macOS](install-packages.md#install-on-linux-or-macos) or
-  [install on Windows](install-packages.md#install-on-windows).
-- Use the [Docker image](install-packages.md#official-container-images-ghcr-ubuntu-2204-amd64--arm64)
-  for Chrome DevTools on `linux/amd64` or `linux/arm64`.
-
-Run `workerlet --version` to check the installation. For untrusted
-workloads, see the [Linux strict sandbox](../reference/security/linux-sandbox.md)
-and [security policy](../../SECURITY.md).
+For several apps on one listener, use [managed mode](deploy-managed.md).
+For local debugging, use the [Docker image](#debug-with-chrome-devtools-ghcriorowanellis-113workerlet).
 
 ## Create the handler
 
@@ -29,8 +25,9 @@ export default {
 };
 ```
 
-This module runs as written. If your app imports npm packages,
-[bundle them first](../reference/frameworks/README.md).
+The Host calls `fetch(request, env, ctx)`. This example uses only the first
+two arguments. Use `ctx.waitUntil()` for [background work](../../examples/module-worker/README.md).
+If your app imports npm packages, [bundle them first](../reference/frameworks/README.md).
 
 ## Run the local Host
 
@@ -42,8 +39,10 @@ Save `workerlet.json` beside `bundle.mjs`.
 }
 ```
 
-Put the matching `workerlet` and `workerlet-core` binaries on `PATH`.
-Start the Host from the directory containing both files.
+Add the directory containing the matching `workerlet` and `workerlet-core`
+binaries to `PATH`. The Host looks for `workerlet-core` beside its own
+executable. Run this command from the directory with `workerlet.json`
+and `bundle.mjs`.
 
 ```sh
 workerlet --app-dir . --listen 127.0.0.1:8080 --ready-fd 1
@@ -64,7 +63,7 @@ Keep `workerlet.json` beside the bundle. For a local timeout, add
 request, supply a separate Host policy with `--host-config`.
 
 [Run the two-file configuration example](configure-application.md#run-the-example)
-or [deploy a versioned app on Linux](../reference/host-configuration.md#startup-and-operations).
+or [deploy a versioned app](deploy-managed.md).
 
 ## Enable the strict sandbox
 
@@ -84,8 +83,10 @@ You can add `--compat-flag nodejs_compat` to run a
 the JavaScript APIs available to the application. The same sandbox and
 permission rules still apply.
 
-For multi-tenant production hosting, use the Linux managed Host. The Docker
-debugging example below deliberately disables strict mode for trusted code.
+The managed Host always runs strict workers on Linux, macOS and Windows.
+For untrusted multi-tenant production workloads, use
+[Linux namespaces and delegated cgroups](../reference/security/linux-sandbox.md).
+The Docker debugger below disables strict mode. Use it only with trusted code.
 
 ## Debug with Chrome DevTools (`ghcr.io/rowanellis-113/workerlet`)
 
@@ -93,14 +94,29 @@ The SDK archives ship with the inspector disabled. For a local debugging
 session, stop the previous Host and start the Docker image from your app
 directory. Keep the bridge private and publish both ports on loopback.
 
-```sh
-# Dedicated bridge (Linux or macOS/Windows Docker Desktop; omit -u on Windows PowerShell/CMD)
-docker network create workerlet-dev 2>/dev/null || true
+Create the dedicated `workerlet-dev` network once. Skip the first command
+if you already created it.
+
+**Bash on Linux, macOS or WSL**
+
+```bash
+docker network create workerlet-dev
 docker run --rm -it --network workerlet-dev -u "$(id -u):$(id -g)" \
   -e WORKERLET_CONTAINER_INSPECT_BRIDGE=1 \
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:9229:9229 \
-  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:latest \
+  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.2 \
   --app-dir /app --listen 0.0.0.0:8080 --strict-sandbox off --inspect-brk on
+```
+
+**Windows PowerShell with Docker Desktop in Linux container mode**
+
+```powershell
+docker network create workerlet-dev
+docker run --rm -it --network workerlet-dev `
+    -e WORKERLET_CONTAINER_INSPECT_BRIDGE=1 `
+    -p 127.0.0.1:8080:8080 -p 127.0.0.1:9229:9229 `
+    -v "${PWD}:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.2 `
+    --app-dir /app --listen 0.0.0.0:8080 --strict-sandbox off --inspect-brk on
 ```
 
 Then open `chrome://inspect` in Chrome/Edge and attach to `127.0.0.1:9229`.
@@ -116,7 +132,8 @@ for all `--inspect*` flags and Binding target options.
 
 | Symptom | Check |
 | --- | --- |
-| `missing --...` | In managed mode, supply both `--host-config` and `--worker`. |
+| `/apiVersion` | Check the [version for each file](configure-application.md). App manifests use `workerlet/app-v4`. |
+| `missing --...` | In managed mode, supply both `--host-config` and `--worker`. Use `--data-dir` if the policy omits storage paths. |
 | `--ready-fd is not an open descriptor` | The chosen descriptor must be inherited and open. The interactive example uses stdout, descriptor 1. |
 | Listener bind failure | Confirm the address is loopback and the port is free; stop only processes you own. |
 | Import or outbound Fetch denied | Add the narrow request to `workerlet.json`; do not broaden policy or disable security checks to hide a failure. |
@@ -127,7 +144,7 @@ for all `--inspect*` flags and Binding target options.
 
 ## Next Steps
 
-- [Set permissions and timeouts](configure-application.md) or [deploy on Linux](../reference/host-configuration.md#startup-and-operations).
+- [Set permissions and timeouts](configure-application.md) or [roll out a new version](deploy-managed.md#roll-back-and-restart).
 - [Use Node.js modules](use-nodejs-compat.md) or [bundle a framework app](../reference/frameworks/README.md).
 - Try [background tasks](../../examples/module-worker/README.md), [Bindings](use-binding-rpc-v2.md) or [WebSockets](use-websockets.md).
 - [Embed the runtime in C/C++](../reference/embedding-api.md).

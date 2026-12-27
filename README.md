@@ -6,12 +6,12 @@
 
 [![Testing](https://github.com/rowanellis-113/workerlet/actions/workflows/testing-validity.yml/badge.svg)](https://github.com/rowanellis-113/workerlet/actions/workflows/testing-validity.yml)
 [![Formatting](https://github.com/rowanellis-113/workerlet/actions/workflows/format.yml/badge.svg)](https://github.com/rowanellis-113/workerlet/actions/workflows/format.yml)
-[![workerlet v0.7](https://img.shields.io/badge/workerlet-v0.7-2563eb)](release-notes/v0.7.2.md)
+[![workerlet v0.7.2](https://img.shields.io/badge/workerlet-v0.7.2-2563eb)](release-notes/v0.7.2.md)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-perf--site-10b981)](https://rowanellis-113.github.io/workerlet/)
 [![C ABI](https://img.shields.io/badge/C_ABI-v8-0f766e)](docs/reference/embedding-api.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-[Quick Start](#quick-start) · [Config](#configuration) · [Bindings](#trusted-bindings) · [C/C++](#architecture--cc-embedding) · [Benchmarks](#benchmarks) · [Docs](docs/README.md)
+[Quick Start](#quick-start) · [Config](#configuration) · [Deploy](#managed-deployments) · [Bindings](#trusted-bindings) · [C/C++](#architecture--cc-embedding) · [Benchmarks](#benchmarks) · [Docs](docs/README.md)
 
 </div>
 
@@ -23,7 +23,7 @@ Run user scripts and AI-generated JavaScript on your own servers.
 
 - **Isolation.** Your Host starts and stops each worker. [Strict mode](#strict-sandbox) applies OS restrictions.
 - **Permissions.** Outbound requests are blocked by default. A [Binding](#trusted-bindings) can sign data without sharing the key.
-- **Integration.** Run `workerlet` or [embed workerlet](#architecture--cc-embedding) in your server through its C ABI.
+- **Deployment.** [Manage apps](#managed-deployments) on Linux, macOS and Windows, or [embed workerlet](#architecture--cc-embedding) through its C ABI.
 
 <picture>
   <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="docs/reference/assets/readme-why-mobile-dark.svg" />
@@ -33,12 +33,12 @@ Run user scripts and AI-generated JavaScript on your own servers.
   <img alt="workerlet and workerd measurements alongside the factors that affect container and microVM costs." src="docs/reference/assets/readme-why-light.svg" width="100%" />
 </picture>
 
-<sub>[Linux tests](docs/reference/benchmarks.md) · Cold start uses bytecode via C ABI for workerlet and HTTP for workerd. Container and microVM costs are illustrative.</sub>
+<sub>[Linux tests on v0.7.0](docs/reference/benchmarks.md) · Cold start uses bytecode via C ABI for workerlet and HTTP for workerd. Container and microVM costs are illustrative.</sub>
 
 ## Quick Start
 
 Run this local example in an empty directory with Docker on Linux, macOS or WSL.
-Use the [Linux managed Host](#strict-sandbox) for untrusted apps.
+For a native install, use the [v0.7.2 packages](docs/guides/install-packages.md).
 
 ```sh
 cat > workerlet.json <<'JSON'
@@ -57,7 +57,7 @@ JS
 
 docker run --rm -it -u "$(id -u):$(id -g)" \
   -p 127.0.0.1:8080:8080 \
-  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:latest \
+  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.2 \
   --app-dir /app --listen 0.0.0.0:8080 --ready-fd 1
 ```
 
@@ -111,7 +111,7 @@ docker network create workerlet-dev 2>/dev/null || true
 docker run --rm -it --network workerlet-dev -u "$(id -u):$(id -g)" \
   -e WORKERLET_CONTAINER_INSPECT_BRIDGE=1 \
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:9229:9229 \
-  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:latest \
+  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.2 \
   --app-dir /app --listen 0.0.0.0:8080 --strict-sandbox off --inspect on
 ```
 
@@ -144,10 +144,13 @@ Then add `-DCMAKE_PREFIX_PATH="$HOME/.local/workerlet-deps"` to CMake.
 
 ## Configuration
 
-| File | Who sets it | What it controls |
+Each file has one owner. In v0.7.2, use these exact `apiVersion` values.
+
+| File | `apiVersion` | Who controls it |
 | --- | --- | --- |
-| [`workerlet.json`](examples/configuration/app/workerlet.json) | App developer | Requested permissions, timeouts and pool size |
-| [`host.json`](examples/configuration/host.json) | Platform operator | Allowed destinations, limits and defaults |
+| [`workerlet.json`](examples/configuration/app/workerlet.json) | `workerlet/app-v4` | The app requests permissions, timeouts and workers. |
+| [`host.json`](examples/configuration/host.json) | `workerlet/host-v3` | The operator sets one listener, grants and limits. |
+| [`manifest.json`](docs/guides/use-binding-rpc-v2.md#binding-manifest) | `workerlet/binding-v2` | The Binding provider declares what the package can use. |
 
 Put `workerlet.json` beside `bundle.mjs`. This app requests one worker and a five-second timeout.
 
@@ -178,14 +181,35 @@ workerlet --app-dir ./app --host-config ./host.json --ready-fd 1
 
 Open [127.0.0.1:8081/ping](http://127.0.0.1:8081/ping) to see `{"env":"demo","path":"/ping"}`.
 
-[Host options](docs/reference/host-configuration.md#local-options) · [Memory and timeouts](docs/guides/configure-application.md#resource-limits-timeouts-and-queues) · [Managed apps](docs/reference/host-configuration.md#startup-and-operations)
+[Host options](docs/reference/host-configuration.md#local-options) · [Memory and timeouts](docs/guides/configure-application.md#resource-limits-timeouts-and-queues)
+
+## Managed deployments
+
+Use `--app-dir` to run one app. Use `--mode managed` to serve several apps
+on one listener, switch versions and restore active apps after a restart.
+
+The same [Host policy](examples/configuration/host-managed.json) works on
+Linux, macOS and Windows. `--data-dir` supplies the machine's directories
+and private Admin socket. Once you [prepare the sample app](docs/guides/deploy-managed.md),
+start the Host with its private copy of the policy.
+
+```sh
+root="$HOME/wl-demo"
+workerlet --mode managed --host-config "$root/host.json" \
+  --data-dir "$root" \
+  --worker "$(command -v workerlet-core)" --ready-fd 1
+```
+
+Wait for `1`, then deploy `orders` over the Admin socket. Check the returned
+operation before sending a request to `/@workerlet/orders/ping`.
+
+[PowerShell setup](docs/guides/deploy-managed.md#windows) · [Deploy and roll back](docs/guides/deploy-managed.md#deploy-and-verify) · [Host settings](docs/reference/host-configuration.md#hostjson)
 
 ## Strict sandbox
 
-**`--mode managed` runs on Linux, macOS and Windows; for untrusted multi-tenant deployments requiring namespaces and cgroup v2, use the [Linux managed Host](docs/reference/security/linux-sandbox.md).**
-It adds namespaces, cgroup v2 accounting and [scale-to-zero pools](docs/design/host/elastic-pools.md).
-
-The local Host and C API leave strict mode off by default. Enable it explicitly.
+The managed Host always runs strict workers. For untrusted tenants, use
+[Linux namespaces and delegated cgroup v2](docs/reference/security/linux-sandbox.md).
+The local Host and C API leave strict mode off by default.
 
 ```sh
 workerlet --app-dir . --listen 127.0.0.1:8080 --strict-sandbox on
@@ -237,8 +261,6 @@ export default {
 };
 ```
 
-Check that `workerlet --version` reports 0.7.x. If `:latest` still points to
-an earlier release, [build from source](docs/guides/build-from-source.md).
 Add `--compat-flag nodejs_compat` to the Docker command or run the local Host.
 
 ```sh
@@ -257,6 +279,9 @@ still require permissions. For a global `fetch` listener, enable
 [Bundle Hono and TypeScript](docs/guides/use-nodejs-compat.md#bundle-a-typescript-app) · [Supported modules](docs/guides/use-nodejs-compat.md#check-your-dependencies) · [Port a fetch listener](docs/guides/use-nodejs-compat.md#port-a-fetch-listener)
 
 ## Benchmarks
+
+The charts use a [Linux build of v0.7.0](docs/reference/benchmarks.md)
+at `2a1a5f8f`. No v0.7.2 performance measurements are included.
 
 ### Independent application density
 
@@ -319,7 +344,7 @@ quick throughput check.
 
 ```sh
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:latest --lanes all --full
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.2 --lanes all --full
 ```
 
 [Check the current inputs](docs/reference/benchmarks.md#current-benchmark-inputs)

@@ -1,6 +1,6 @@
 # Module Worker runtime
 
-A `workerlet/app-v3` Worker receives the request, the application environment
+A `workerlet/app-v4` Worker receives the request, the application environment
 and a request-scoped execution context. Use `ctx.waitUntil()` to finish
 bounded work after sending a response.
 
@@ -36,9 +36,10 @@ The Host validates aliases against `permissions.env` and loaded Binding
 IDs. A Binding defaults to its ID unless `envName` overrides it.
 Application globals can survive across requests. Keep request data local.
 
-The frozen `workerlet/app-v2` entry receives a single request. The v3
-[compatibility flags](nodejs-compat.md) are independent of the default
-Module Worker entry. Legacy fetch events require the same tail lifecycle.
+The Host supplies all three arguments. Handlers may ignore unused ones.
+The [compatibility flags](nodejs-compat.md) enable Node.js APIs or
+fetch listeners independently. Fetch listeners share the same request
+and background task lifecycle.
 
 ## Request and background work
 
@@ -86,14 +87,16 @@ the count. Each event carries the active count after that event.
 - A WebSocket accepted with status 101 and a request tail have separate
   owners. Closing one must leave the other running. Match both request ID
   and token generation when disposing timers, Fetch, streams, handles and
-  Binding calls. Generation zero is valid.
+  Binding calls. Generation zero is valid. See the
+  [0.7.2 upgrade issue with `ctx.waitUntil()`](../../reference/protocol/websocket-semantics.md#close-and-lifetime).
 - Health probes can finish their HTTP check while background work continues.
   Keep the worker busy until that work ends. A probe does not reset the
   pool's idle timer.
 
 ## FetchRPC v4 and C ABI v8
 
-Negotiate `kCapModuleWorker` (bit 9) in HELLO and READY. The Module Worker
+The Host always negotiates `kCapModuleWorker` (bit 9) in HELLO and READY.
+C embedders opt in with protocol descriptor version 2 or later. The Module Worker
 extension follows any A2 limits and precedes the optional memory extension
 and the final capability words. Only explicit aliases appear, sorted by
 Binding ID. Validate the extension, the 65,536-byte payload limit and the

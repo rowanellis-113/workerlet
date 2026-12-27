@@ -1,9 +1,9 @@
 # Architecture and Product Boundary
 
-The v0.7.0 source uses C ABI v8, FetchRPC v4 and Binding RPC v2.
-The Host accepts `workerlet/app-v3` and `workerlet/app-v2` manifests. See
-[current status](../../reference/release-status.md) for published packages
-and measured builds.
+workerlet 0.7.2 uses C ABI v8, FetchRPC v4 and Binding RPC v2. The
+[Host](../../reference/host-configuration.md) accepts `workerlet/app-v4`
+and always starts Module Workers. [C embedders](../../reference/embedding-api.md)
+select the Module Worker capability explicitly.
 
 Each worker runs application JavaScript in a separate process. An embedder
 can supply its own HTTP server or use the first-party Host.
@@ -61,21 +61,21 @@ See [HTTP/2 stream cancellation](engine-foundation-upgrade.md#http2-stream-cance
 
 Platform support splits into two independent commitments: native development and production isolation.
 
-The v0.7.0 source supports strict workers on Linux, macOS and Windows.
-All three platforms run the local Host, load source and trusted bytecode,
-and support the same request, streaming, cancellation and replacement lifecycle.
+workerlet 0.7.2 supports strict workers and both Host modes on Linux, macOS
+and Windows. All three platforms load source and trusted bytecode and share
+the same request, streaming, cancellation and replacement lifecycle.
 
-| Platform | Native strict sandbox | Managed Host |
+| Platform | Native strict sandbox | Managed Host (`--mode managed`) |
 | --- | --- | --- |
-| Linux | Landlock, seccomp, resource limits and `no_new_privs` | Supported with verified kernel, filesystem and delegation prerequisites |
-| macOS | Seatbelt, attachment restrictions and resource limits | Unavailable |
-| Windows x86_64 (MSVC) | Restricted token, Job Object and process mitigations | Unavailable |
+| Linux | Landlock, seccomp, resource limits and `no_new_privs` | Supported. The Admin socket checks the peer UID with `SO_PEERCRED`. |
+| macOS | Seatbelt, attachment restrictions and resource limits | Supported. The Admin socket checks the peer UID with `getpeereid()`. |
+| Windows x86_64 (MSVC) | Restricted token, Job Object and process mitigations | Supported. The Host checks the Admin client's user SID and storage ACLs. |
 
 The host decides which capabilities it needs and verifies the actual features at READY.
 The runtime implements process creation, IPC, termination/reclamation, and OS sandboxing.
 The portable strict mask resolves to native feature bits for the target OS.
-Deployments must also provide the required network boundaries. Linux managed
-hosting adds namespace isolation and delegated cgroup v2 accounting.
+Deployments must also provide the required network boundaries. On Linux, managed
+deployments can also require namespaces and delegated cgroup v2 accounting.
 
 The Windows native development toolchain has been delivered since v0.1.2.
 The event adapter uses a Unix descriptor on POSIX and a CRT descriptor
@@ -114,7 +114,7 @@ The build limits native modules. The loader also checks the calling runtime
 and its grants. A module available to a trusted Binding may be absent from
 the application surface.
 
-The v0.7.0 worker uses QuickJS-Turbo `v0.18.0-turbo.4` (`c5b166d0`) and
+The v0.7.2 worker uses QuickJS-Turbo `v0.18.0-turbo.4` (`c5b166d0`) and
 txiki.js `v26.11.0` (`5133e8a4`). CMake prepares the vendor overlay in the
 build directory, applies the txiki.js patches, then applies workerlet patches
 `0001` through `0010`. The worker also includes libuv, WAMR, Web APIs and
@@ -128,7 +128,7 @@ READY. A request that first uses a deferred API can pay its initialization
 cost.
 
 The Host can enable [Node.js built-ins and legacy fetch listeners](nodejs-compat.md)
-for v3 applications. A worker without Bindings skips the Binding RPC bridge.
+for `workerlet/app-v4` applications. A worker without Bindings skips the Binding RPC bridge.
 When Bindings are present, their heap budgets respect the worker limit and
 SQLite queries check request deadlines.
 
@@ -151,7 +151,7 @@ for storage, filesystem, logging and utility limits.
 
 ## Resource Policy
 
-Trusted Binding v1 runtimes have separate JavaScript heaps, loaders, jobs and
+Trusted Binding runtimes have separate JavaScript heaps, loaders, jobs and
 native ownership gates, but share the worker process. This is not native-exploit
 isolation between runtimes. Binding sandbox unions never enlarge User API
 permissions; see [Binding design](../bindings/architecture-and-sandbox.md).

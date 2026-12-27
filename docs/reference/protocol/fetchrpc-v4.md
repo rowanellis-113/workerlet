@@ -54,10 +54,10 @@ Capability bits (bit index → meaning):
 | 6 | `CAP_FETCH_UPGRADE` | optional HTTP upgrade metadata/body channel (§3.2a); implemented in the qualified first-party path; broader proxy/context graphs separately scoped |
 | 7 | `CAP_CONNECTION_LIFETIME` | optional incoming local-owner retention after transport DISCONNECT (§3.2b); requires UPGRADE and CONFIRM |
 | 8 | `CAP_INSPECTOR` | internal single-worker loopback CDP inspector frames (`29..31`, §4a; `LocalDevHost` `--inspect*` when `WORKERLET_ENABLE_DEBUGGER=ON`; never exposed via public C ABI `workerlet_protocol_options`) |
-| 9 | `CAP_MODULE_WORKER` | Native Module Worker runtime (`workerlet/app-v3`; enables Hello Module Worker extension §1.2.2, `kTailLifecycle = 32` §4b, `kOwnerTailTask = 5` channels, and `env_entries` without `workerlet:env`) |
+| 9 | `CAP_MODULE_WORKER` | Native Module Worker runtime (`workerlet/app-v4`; enables Hello Module Worker extension §1.2.2, `kTailLifecycle = 32` §4b, `kOwnerTailTask = 5` channels, and `env_entries` without `workerlet:env`) |
 | 10 | `CAP_WORKER_MEMORY` | Internal finite Worker memory budget in HELLO (§1.2.3), confirmed by READY |
-| 11 | `CAP_NODEJS_COMPAT` | Opt-in Node.js compatibility layer (`workerlet/app-v3`, `compatibility.flags: ["nodejs_compat"]`; User Runtime only; enables `Buffer`, `process`, `global`, `setImmediate`, `clearImmediate`, and 30 `node:*`/bare built-in modules, plus `env_entries` without `workerlet:env`) |
-| 12 | `CAP_SERVICE_WORKER` | Opt-in legacy Service Worker syntax (`workerlet/app-v3`, `compatibility.flags: ["service_worker_syntax"]`; User Runtime only; requires `CAP_MODULE_WORKER` bit 9) |
+| 11 | `CAP_NODEJS_COMPAT` | Opt-in Node.js compatibility layer (`workerlet/app-v4`, `compatibility.flags: ["nodejs_compat"]`; User Runtime only; enables `Buffer`, `process`, `global`, `setImmediate`, `clearImmediate`, and 30 `node:*`/bare built-in modules, plus `env_entries` without `workerlet:env`) |
+| 12 | `CAP_SERVICE_WORKER` | Opt-in legacy Service Worker syntax (`workerlet/app-v4`, `compatibility.flags: ["service_worker_syntax"]`; User Runtime only; requires `CAP_MODULE_WORKER` bit 9) |
 | 13..31 | reserved | **must be zero**; a nonzero reserved bit or an unknown capability bit is a fatal protocol error |
 
 **Dependency closure (v4.1):** `CAP_DUPLEX_CHANNEL`, `CAP_UPGRADE`,
@@ -76,10 +76,14 @@ and therefore DUPLEX and A2 (complete minimal mask 155). It does not require
 FETCH_UPGRADE or CLOSE_FINAL. `CAP_INSPECTOR` (bit 8), `CAP_MODULE_WORKER` (bit 9),
 `CAP_WORKER_MEMORY` (bit 10), and `CAP_NODEJS_COMPAT` (bit 11) are independent of channel capabilities.
 `CAP_SERVICE_WORKER` (bit 12) **requires** `CAP_MODULE_WORKER` (bit 9) because `FetchEvent.waitUntil()` depends on the Module Worker tail lifecycle; announcing bit 12 without bit 9 is rejected as `invalid hello capabilities` on both HELLO and READY.
-The public C ABI known mask is `6911` (`0x1AFF`, bits `0..7`, `9`, `11`, `12`) and the wire-internal known mask is `8191` (`0x1FFF`, adding internal bits `8` and `10`). The first-party base mask is `251`
-for `workerlet/app-v2` and `763` (`251 | 512`) for `workerlet/app-v3` (plus `+2048` when `nodejs_compat` is active, `+4096` when `service_worker_syntax` is active, `+256`
-internally when `--inspect*` is active, and `+1024` for a finite memory extension), because the Worker never advertises
-HALF_CLOSE in READY (and default Host launches without explicit channel options omit it).
+The public C ABI known mask is `6911` (`0x1AFF`, bits `0..7`, `9`, `11`, `12`) and the wire-internal known mask is `8191` (`0x1FFF`, adding internal bits `8` and `10`).
+For `host.json` launches, the Host offers a base mask of `767`
+(`255 | 512`) in HELLO. This includes `CAP_MODULE_WORKER`. The worker
+omits `CAP_HALF_CLOSE` (`4`) from READY, so the negotiated base mask is
+`763` (`251 | 512`). C embedders negotiate Module Worker support separately.
+
+Add `2048` for `nodejs_compat`, `4096` for `service_worker_syntax`, `256`
+internally for the inspector and `1024` for the finite memory extension.
 
 Allocation rule: a feature is usable only when both sides announce it.
 Both announcements must satisfy the dependency closure, so their intersection

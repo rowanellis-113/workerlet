@@ -147,10 +147,37 @@ node tools/run-workerd-ws-gate.mjs build-dev build-dev/workerd-ws-evidence
 Use short, private paths for native socket fixtures. The gate checks complete
 registration, actual reference/product runs, semantic observations, source and
 binary identities, negative controls and shutdown. Installing a reference or
-running an API-only subset does not complete the gate. Managed backends require
-Linux; Windows and macOS have separate native contracts, not pretend managed
-passes. The platform-specific setup is in [Windows](build-on-windows.md), and behavioral
-limits are in the [workerd semantics reference](../reference/protocol/websocket-semantics.md).
+running an API-only subset does not complete the gate. The Linux comparison
+includes a managed backend. See the [WebSocket comparison](../reference/protocol/websocket-semantics.md)
+for the profiles exercised on each platform.
+
+## Managed Host
+
+Use a build with the Host and tests enabled. Set `--test-dir` to the build
+directory and add `-C Release` for a multi-configuration Release build.
+
+```sh
+ctest --test-dir build --output-on-failure --no-tests=error \
+  -R '^host_managed_(fs|cross_platform)$'
+```
+
+`host_managed_fs` checks private storage. `host_managed_cross_platform`
+starts a Host, deploys two versions, rolls back, restarts and checks that
+retirement persists. You can also run the integration test directly
+against an extracted package from the repository root.
+
+```sh
+node tests/test_host_managed_cross_platform.mjs \
+  --host "$(command -v workerlet)" --worker "$(command -v workerlet-core)"
+```
+
+```powershell
+$hostBin = (Get-Command workerlet.exe).Source
+$workerBin = (Get-Command workerlet-core.exe).Source
+node tests/test_host_managed_cross_platform.mjs --host $hostBin --worker $workerBin
+```
+
+For manual checks see [Deploy an app](deploy-managed.md).
 
 ## Sanitizers, Fuzzing and Isolation
 

@@ -5,6 +5,11 @@ precompiled 1M bundle. The same application took **61.94 ms** from source.
 After warmup, **1,007 copies** of that app fit within 2 GiB of service PSS.
 A separate test measured **726.89 MiB** while **256 different apps** served traffic.
 
+The measurements below use the Linux build at `2a1a5f8f`. They cover
+neither the [0.7.2 binaries](release-status.md) nor macOS and Windows.
+Use the [managed deployment guide](../guides/deploy-managed.md) for the
+current startup commands.
+
 - [Compare runtimes](#serving-and-memory) on five HTTP workloads.
 - [Compare independent apps](#independent-application-density) under steady traffic.
 - [Size a pool](#copies-of-one-application-in-2-gib) of identical workers by bundle size.
@@ -294,10 +299,10 @@ benchmark machine. The ordinary application image has different requirements.
 
 ```sh
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:latest
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.2
 
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:latest --lanes all --full
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.2 --lanes all --full
 ```
 
 Check the versions in the output. A local run, even with `--full`, produces

@@ -2,9 +2,12 @@
 
 Start with the [app and Host walkthrough](../docs/guides/configure-application.md#run-the-example).
 It runs [`workerlet.json`](configuration/app/workerlet.json) and
-[`host.json`](configuration/host.json) together. Use
-[`host-managed.json`](configuration/host-managed.json) for the
-[Linux deployment](../docs/reference/host-configuration.md#startup-and-operations).
+[`host.json`](configuration/host.json) together.
+
+To run the same app in managed mode, start with
+[`host-managed.json`](configuration/host-managed.json) and follow
+[Deploy an app](../docs/guides/deploy-managed.md). The policy works on
+Linux, macOS and Windows. Pass the machine's private root with `--data-dir`.
 
 ## Run and verify
 

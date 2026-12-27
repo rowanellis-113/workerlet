@@ -1,8 +1,17 @@
 # workerlet documentation
 
-[Serve your first request](guides/run-application.md) or
-[build v0.7 from source](guides/build-from-source.md).
-See the [release notes](../release-notes/v0.7.0.md) for what changed.
+[Install workerlet 0.7.2](guides/install-packages.md) · [Run one app](guides/run-application.md) · [Deploy multiple versions](guides/deploy-managed.md)
+
+## Choose your starting point
+
+| I want to… | What to prepare |
+| --- | --- |
+| Write a handler | Put `bundle.mjs` and [`workerlet.json`](guides/configure-application.md) in one directory. Use `workerlet/app-v4` and export `fetch(request, env, ctx)`. |
+| Run a service | Write one [`host.json`](reference/host-configuration.md) with `workerlet/host-v3`. Pass `--data-dir` on each machine. |
+| Give an app a trusted operation | Install a [Binding](guides/use-binding-rpc-v2.md) with a `workerlet/binding-v2` manifest and grant it to the app. |
+| Check a deployment | Compare [platform controls](reference/platform-support.md), [release artifacts](reference/release-status.md) and [benchmark inputs](reference/benchmarks.md). |
+
+[Release notes](../release-notes/v0.7.2.md) · [Build from source](guides/build-from-source.md)
 
 ## Build an application
 
@@ -19,7 +28,7 @@ See the [release notes](../release-notes/v0.7.0.md) for what changed.
 
 - [Enable strict mode](guides/run-application.md#enable-the-strict-sandbox) and
   [compare Linux, macOS and Windows](reference/platform-support.md).
-- [Deploy on a managed Linux Host](reference/host-configuration.md#startup-and-operations)
+- [Deploy, roll back and restart](guides/deploy-managed.md)
   and [set pool sizes, timeouts and limits](guides/configure-application.md#resource-limits-timeouts-and-queues).
 - [Check framework support](reference/frameworks/README.md) or
   [verify a release](reference/release-status.md).

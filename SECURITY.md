@@ -36,7 +36,7 @@ mode on Linux, macOS and Windows.
 - Enable `strict_sandbox` explicitly. Verify `WORKERLET_EVENT_READY.flags`
   before scheduling work. Replace a worker after a protocol error, exit
   or synchronous CPU timeout.
-- Limit grants in both `workerlet/host-v2` and `workerlet/app-v3`. Restrict outbound
+- Limit grants in both `workerlet/host-v3` and `workerlet/app-v4`. Restrict outbound
   hostnames, resolved addresses, redirects and network access at the OS level.
 - Enforce Linux cgroup v2 worker and tenant memory budgets. Set the PID limit
   through `cgroup_pids_max` in the SDK or a delegated parent's `pids.max`.

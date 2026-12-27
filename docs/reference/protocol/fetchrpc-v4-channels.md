@@ -167,9 +167,11 @@ The original generation drain deadline still overrides retention.
 
 Old embedders omitting bit 7 receive no type-28 frame or event 19. Legacy
 Hello masks 0/31/63 preserve READY masks 0/27/59; new masks
-123/155/251/255 produce 123/155/251/251. Matching first-party builds request
-251 (`workerlet/app-v2`) or 763 (`workerlet/app-v3`, adding `CAP_MODULE_WORKER`). Older workers can reject this new capability; no automatic downgrade
-or compatibility with an old worker advertising unknown bits is implied.
+123/155/251/255 produce 123/155/251/251. With `host.json`, the Host
+offers `767` (`255 | CAP_MODULE_WORKER`) in HELLO and negotiates `763`
+(`251 | CAP_MODULE_WORKER`) in READY before any optional extensions.
+An older worker can reject unknown bits. Negotiation does not downgrade
+automatically.
 
 ### 3.3 Credits and buffering
 

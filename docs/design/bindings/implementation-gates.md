@@ -11,10 +11,11 @@ that test, the full CTest suite and the applicable sanitizers.
 
 ### 7.1 Schema and registry
 
-Tests cover the one-to-one directory/config/import ID, rejection of
-`provider/alias/instance`, Config v2 schemas (`workerlet/host-v2`, `workerlet/app-v2`, and `workerlet/app-v3`; v1 schemas retired), secure file ownership and
-FD-relative scanning, size limits, profile/module consistency, and
-deterministic digests.
+Tests check that the directory, configuration key and import use one
+Binding ID. They cover `workerlet/host-v3`, `workerlet/app-v4` and
+`workerlet/binding-v2`, rejection of `provider/alias/instance`, file
+ownership, directory traversal, size limits, sandbox profiles, allowed
+modules and deterministic digests.
 
 ### 7.2 Zero-Binding regression
 

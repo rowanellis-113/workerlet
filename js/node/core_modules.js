@@ -17,19 +17,6 @@ export function initNodeCoreModules(P, native, globalsState) {
     globalsState.bufferModule,
     globalsState.processModule.default,
   );
-  const eventsModule = createEventsModule(
-    P,
-    utilModule,
-    native,
-    globalsState.processModule.default,
-  );
-  const { urlModule, querystringModule } = createUrlAndQsModules(P, utilModule);
-  const { assertModule, assertStrictModule, stringDecoderModule } = createAssertAndDecoderModules(
-    P,
-    utilModule,
-    globalsState.bufferModule,
-    globalsState,
-  );
   const {
     asyncHooksModule,
     diagnosticsChannelModule,
@@ -37,6 +24,23 @@ export function initNodeCoreModules(P, native, globalsState) {
     timersPromisesModule,
     perfHooksModule,
   } = createObservableModules(P, native, globalsState);
+  const eventsModule = createEventsModule(
+    P,
+    utilModule,
+    native,
+    globalsState.processModule.default,
+    asyncHooksModule.AsyncResource,
+  );
+  if (globalsState.ProcessCtor && eventsModule.EventEmitter) {
+    P.objectSetPrototypeOf(globalsState.ProcessCtor.prototype, eventsModule.EventEmitter.prototype);
+  }
+  const { urlModule, querystringModule } = createUrlAndQsModules(P, utilModule);
+  const { assertModule, assertStrictModule, stringDecoderModule } = createAssertAndDecoderModules(
+    P,
+    utilModule,
+    globalsState.bufferModule,
+    globalsState,
+  );
   const { moduleModule, netModule, osModule, ttyModule, consoleModule, constantsModule } =
     createMiscModules(P, native, globalsState, utilModule);
 

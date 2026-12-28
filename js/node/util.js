@@ -317,12 +317,8 @@ export function createUtilModules(P, native, bufferModule, processObj) {
       typeof val[symCustomInspect] === 'function' &&
       !(Buffer.isBuffer(val) && val[symCustomInspect] === Buffer.prototype[symCustomInspect])
     ) {
-      try {
-        const res = reflectApply(val[symCustomInspect], val, [opts.depth - depth, opts, inspect]);
-        if (res !== val) return typeof res === 'string' ? res : inspectValue(res, depth, opts, ctx);
-      } catch {
-        // fallback to default formatting
-      }
+      const res = reflectApply(val[symCustomInspect], val, [opts.depth - depth, opts, inspect]);
+      if (res !== val) return typeof res === 'string' ? res : inspectValue(res, depth, opts, ctx);
     }
     if (types.isDate(val)) {
       const ts = P.dateGetTime(val);
@@ -574,6 +570,7 @@ export function createUtilModules(P, native, bufferModule, processObj) {
         customInspect: base.customInspect !== false,
         maxArrayLength: typeof base.maxArrayLength === 'number' ? base.maxArrayLength : 100,
         breakLength: typeof base.breakLength === 'number' ? base.breakLength : 80,
+        compact: base.compact !== undefined ? base.compact : 3,
         getters: base.getters || false,
         numericSeparator: Boolean(base.numericSeparator),
       };
@@ -609,6 +606,12 @@ export function createUtilModules(P, native, bufferModule, processObj) {
           : typeof base.breakLength === 'number'
             ? base.breakLength
             : 80,
+      compact:
+        P.getOpt(options, 'compact') !== undefined
+          ? P.getOpt(options, 'compact')
+          : base.compact !== undefined
+            ? base.compact
+            : 3,
       getters:
         P.getOpt(options, 'getters') !== undefined
           ? P.getOpt(options, 'getters')
@@ -1010,11 +1013,46 @@ export function createUtilModules(P, native, bufferModule, processObj) {
     const bSet = types.isSet(b);
     if (aSet || bSet) {
       if (!aSet || !bSet || setSizeGet(a) !== setSizeGet(b)) return false;
-      let match = true;
+      const unmatchedA = [];
+      const bItems = [];
+      P.setForEach(b, (v) => arrayPush(bItems, v));
+      const bUsed = [];
+      for (let i = 0; i < bItems.length; i++) arrayPush(bUsed, false);
+      let ok = true;
       P.setForEach(a, (v) => {
-        if (match && !setHas(b, v)) match = false;
+        if (!ok) return;
+        if (setHas(b, v)) {
+          for (let i = 0; i < bItems.length; i++) {
+            if (!bUsed[i] && objectIs(bItems[i], v)) {
+              bUsed[i] = true;
+              break;
+            }
+          }
+          return;
+        }
+        if (v !== null && (typeof v === 'object' || typeof v === 'function')) {
+          arrayPush(unmatchedA, v);
+        } else {
+          ok = false;
+        }
       });
-      return match;
+      if (!ok) return false;
+      for (let i = 0; i < unmatchedA.length; i++) {
+        let found = false;
+        for (let j = 0; j < bItems.length; j++) {
+          if (bUsed[j]) continue;
+          const bv = bItems[j];
+          if (bv !== null && (typeof bv === 'object' || typeof bv === 'function')) {
+            if (deepEqualImpl(unmatchedA[i], bv, strict, new MapCtor(seen))) {
+              bUsed[j] = true;
+              found = true;
+              break;
+            }
+          }
+        }
+        if (!found) return false;
+      }
+      return true;
     }
 
     const aMap = types.isMap(a);

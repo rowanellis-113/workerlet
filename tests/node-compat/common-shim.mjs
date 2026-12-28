@@ -70,7 +70,9 @@ export function createCommonShim(requireFn, hooks = {}) {
     mustCallChecks.push(context);
     const wrapped = function (...args) {
       context.actual++;
-      onActivity();
+      if (context.actual <= context.exact) {
+        onActivity();
+      }
       return fn.apply(this, args);
     };
     Object.defineProperty(wrapped, 'name', {

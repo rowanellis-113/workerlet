@@ -1,6 +1,6 @@
 // workerlet node:events implementation (PROTO-ISO-01).
 
-export function createEventsModule(P, utilModule, native, processObj) {
+export function createEventsModule(P, utilModule, native, processObj, AsyncResourceCtor) {
   const {
     Symbol: SymbolCtor,
     Promise: PromiseCtor,
@@ -89,7 +89,11 @@ export function createEventsModule(P, utilModule, native, processObj) {
     },
     set(v) {
       if (typeof v !== 'boolean') {
-        throw invalidArgType('captureRejections', 'boolean', v);
+        throw createNodeError(
+          'ERR_INVALID_ARG_TYPE',
+          `The "EventEmitter.captureRejections" property must be of type boolean.${P.formatReceived(v)}`,
+          TypeErrorCtor,
+        );
       }
       native.setCompatOverride(SLOT_CAPTURE_REJECTIONS, v ? 1 : 0);
     },
@@ -104,7 +108,11 @@ export function createEventsModule(P, utilModule, native, processObj) {
     const captureOpt = P.getOpt(opts, 'captureRejections');
     if (captureOpt !== undefined) {
       if (typeof captureOpt !== 'boolean') {
-        throw invalidArgType('options.captureRejections', 'boolean', captureOpt);
+        throw createNodeError(
+          'ERR_INVALID_ARG_TYPE',
+          `The "options.captureRejections" property must be of type boolean.${P.formatReceived(captureOpt)}`,
+          TypeErrorCtor,
+        );
       }
       this._captureRejections = captureOpt;
     }
@@ -125,6 +133,25 @@ export function createEventsModule(P, utilModule, native, processObj) {
     return this._maxListeners;
   };
 
+  function dispatchCapturedRejection(that, err, type, args) {
+    P.queueMicrotask(() => {
+      that._inCaptureRejection = true;
+      try {
+        if (typeof that[captureRejectionSymbol] === 'function') {
+          reflectApply(that[captureRejectionSymbol], that, arrayConcat([err, type], args));
+        } else {
+          that.emit('error', err);
+        }
+      } catch (e) {
+        if (processObj && processObj.emit('uncaughtException', e)) return;
+        if (P.reportError) P.reportError(e);
+        else throw e;
+      } finally {
+        that._inCaptureRejection = false;
+      }
+    });
+  }
+
   function addCatch(that, promise, type, args) {
     // PR31-P1-2: honor explicit per-instance { captureRejections: false } opt-out
     // and never re-enter on 'error' emissions (prevents infinite microtask loops).
@@ -135,29 +162,22 @@ export function createEventsModule(P, utilModule, native, processObj) {
         : native.getCompatOverride(SLOT_CAPTURE_REJECTIONS, 0) !== 0;
     if (!capture) return;
     if (promise !== null && (typeof promise === 'object' || typeof promise === 'function')) {
-      const then = promise.then;
+      let then;
+      try {
+        then = promise.then;
+      } catch (err) {
+        dispatchCapturedRejection(that, err, type, args);
+        return;
+      }
       if (typeof then === 'function') {
-        reflectApply(then, promise, [
-          undefined,
-          (err) => {
-            P.queueMicrotask(() => {
-              that._inCaptureRejection = true;
-              try {
-                if (typeof that[captureRejectionSymbol] === 'function') {
-                  reflectApply(that[captureRejectionSymbol], that, arrayConcat([err, type], args));
-                } else {
-                  that.emit('error', err);
-                }
-              } catch (e) {
-                if (processObj && processObj.emit('uncaughtException', e)) return;
-                if (P.reportError) P.reportError(e);
-                else throw e;
-              } finally {
-                that._inCaptureRejection = false;
-              }
-            });
-          },
-        ]);
+        try {
+          reflectApply(then, promise, [
+            undefined,
+            (err) => dispatchCapturedRejection(that, err, type, args),
+          ]);
+        } catch (err) {
+          dispatchCapturedRejection(that, err, type, args);
+        }
       }
     }
   }
@@ -175,7 +195,14 @@ export function createEventsModule(P, utilModule, native, processObj) {
     }
     if (doError) {
       const er = args.length > 0 ? args[0] : undefined;
-      if (er instanceof ErrorCtor) throw er;
+      if (er instanceof ErrorCtor) {
+        if (typeof er.stack === 'string' && P.stringStartsWith(er.stack, '    at')) {
+          const header = er.message ? `${er.name || 'Error'}: ${er.message}` : er.name || 'Error';
+          const body = P.stringReplace(er.stack, /\n+$/, '');
+          er.stack = `${header}\n${body}`;
+        }
+        throw er;
+      }
       const err = createNodeError(
         'ERR_UNHANDLED_ERROR',
         `Unhandled error.${er !== undefined ? ` (${formatUnhandledErrorContext(er)})` : ''}`,
@@ -222,6 +249,20 @@ export function createEventsModule(P, utilModule, native, processObj) {
         arrayUnshift(existing, listener);
       } else {
         arrayPush(existing, listener);
+      }
+      const cur = events[type];
+      const m =
+        typeof target.getMaxListeners === 'function'
+          ? target.getMaxListeners()
+          : EventEmitter.defaultMaxListeners;
+      if (m > 0 && cur.length > m && !cur.warned) {
+        cur.warned = true;
+        if (processObj && typeof processObj.emitWarning === 'function') {
+          processObj.emitWarning(
+            `Possible EventEmitter memory leak detected. ${cur.length} ${P.String(type)} listeners added. MaxListeners is ${m}.`,
+            'MaxListenersExceededWarning',
+          );
+        }
       }
     }
     return target;
@@ -589,9 +630,67 @@ export function createEventsModule(P, utilModule, native, processObj) {
     };
   };
 
+  const eeAsyncResourceMap = new WeakMapCtor();
+  function requireAsyncResource(inst, getterName) {
+    const res = weakMapGet(eeAsyncResourceMap, inst);
+    if (!res) {
+      const err = new TypeErrorCtor(
+        'Cannot read private member #asyncResource from an object whose class did not declare it',
+      );
+      if (getterName && typeof err.stack === 'string') {
+        err.stack = `TypeError: ${err.message}\n    at get ${getterName} (node:events)\n${err.stack}`;
+      }
+      throw err;
+    }
+    return res;
+  }
+
+  class EventEmitterAsyncResource extends EventEmitter {
+    constructor(options) {
+      let name;
+      let opts = options;
+      if (typeof options === 'string') {
+        name = options;
+        opts = undefined;
+      } else if (options && typeof options === 'object') {
+        name = P.getOpt(options, 'name');
+      }
+      super(opts);
+      const typeName = name || (new.target && new.target.name) || 'EventEmitterAsyncResource';
+      const res = new AsyncResourceCtor(typeName, opts);
+      res.eventEmitter = this;
+      weakMapSet(eeAsyncResourceMap, this, res);
+    }
+
+    emit(...args) {
+      const res = requireAsyncResource(this, null);
+      return res.runInAsyncScope(() => reflectApply(EventEmitter.prototype.emit, this, args));
+    }
+
+    emitDestroy() {
+      const res = requireAsyncResource(this, null);
+      res.emitDestroy();
+      return this;
+    }
+
+    get asyncId() {
+      return requireAsyncResource(this, 'asyncId').asyncId();
+    }
+
+    get triggerAsyncId() {
+      return requireAsyncResource(this, 'triggerAsyncId').triggerAsyncId();
+    }
+
+    get asyncResource() {
+      return requireAsyncResource(this, 'asyncResource');
+    }
+  }
+  EventEmitter.EventEmitterAsyncResource = EventEmitterAsyncResource;
+
   return {
     default: EventEmitter,
     EventEmitter,
+    EventEmitterAsyncResource,
     once: EventEmitter.once,
     on: EventEmitter.on,
     errorMonitor,

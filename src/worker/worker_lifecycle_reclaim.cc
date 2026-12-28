@@ -193,6 +193,15 @@ int WorkerRuntime::job_capture_hook(JSContext*, void* opaque, void** out_job_con
     return 0;
 }
 
+int WorkerRuntime::promise_job_capture_hook(JSContext* ctx, void* opaque, void** out_job_context) {
+    const int rc = job_capture_hook(ctx, opaque, out_job_context);
+    WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
+    if (rc == 0 && self && self->node_compat_) {
+        self->node_compat_->on_job_capture(ctx);
+    }
+    return rc;
+}
+
 int WorkerRuntime::async_job_capture_hook(JSContext*, void* opaque, void** out_job_context) {
     WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
     *out_job_context = NULL;
@@ -217,11 +226,28 @@ void* WorkerRuntime::job_enter_hook(JSContext*, void* job_context, void* opaque)
     return previous;
 }
 
+void* WorkerRuntime::promise_job_enter_hook(JSContext* ctx, void* job_context, void* opaque) {
+    void* previous = job_enter_hook(ctx, job_context, opaque);
+    WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
+    if (self && self->node_compat_) {
+        self->node_compat_->on_job_enter(ctx);
+    }
+    return previous;
+}
+
 void WorkerRuntime::job_leave_hook(JSContext*, void* previous_context, void* opaque) {
     WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
     if (self) {
         self->current_token_ = static_cast<RequestToken*>(previous_context);
     }
+}
+
+void WorkerRuntime::promise_job_leave_hook(JSContext* ctx, void* previous_context, void* opaque) {
+    WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
+    if (self && self->node_compat_) {
+        self->node_compat_->on_job_leave(ctx);
+    }
+    job_leave_hook(ctx, previous_context, opaque);
 }
 
 void WorkerRuntime::job_release_hook(void* job_context, void* opaque) {

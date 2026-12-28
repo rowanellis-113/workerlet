@@ -778,6 +778,7 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
                     failSink.end((err) => failLog.push('end:' + !!err));
                     assert.equal(typeof triggerFail, 'function');
                     triggerFail();
+                    await new Promise((r) => process.nextTick(r));
                     assert.deepEqual(failLog, ['a:true', 'b:true', 'end:true', 'error', 'close']);
                     assert.equal(failSink.destroyed, true);
                     assert.equal(failSink.writableLength, 0);
@@ -2115,6 +2116,7 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
     // util.inspect(Buffer) circular/large-buffer safety, and per-request default isolation.
     const std::string src = R"JS(
         import assert from 'node:assert';
+        import async_hooks from 'node:async_hooks';
         import bufferMod, { Buffer } from 'node:buffer';
         import dc from 'node:diagnostics_channel';
         import eventsMod from 'node:events';
@@ -2122,13 +2124,30 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
         import util from 'node:util';
         import zlib from 'node:zlib';
 
+        // HOOK-ISO-01: top-level createHook().enable() must fail closed.
+        let topLevelHookBlocked = false;
+        try {
+            async_hooks.createHook({ init() {} }).enable();
+        } catch (err) {
+            topLevelHookBlocked = err instanceof TypeError;
+        }
+
         let sharedTimer = null;
         let sharedTimerHits = 0;
+        let req1HookInitCount = 0;
 
         export default {
             async fetch(request) {
                 const url = new URL(request.url);
                 if (url.pathname === '/req1') {
+                    assert.strictEqual(topLevelHookBlocked, true);
+                    // HOOK-ISO-01: enable a hook in /req1 without disabling it;
+                    // clear_request_env must auto-unload it before /req2 runs.
+                    async_hooks.createHook({
+                        init() { req1HookInitCount++; },
+                    }).enable();
+                    await Promise.resolve(1);
+                    assert.ok(req1HookInitCount > 0);
                     // 1. ZLIB-STREAM-01: incremental flush, reset, close, subclassing, Z_BLOCK fail-closed
                     class SubGzip extends zlib.Gzip {}
                     const gz = new SubGzip();
@@ -2258,6 +2277,11 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
                     if (sharedTimer) sharedTimer.refresh();
                     await new Promise((r2) => setTimeout(r2, 30));
                     assert.strictEqual(sharedTimerHits, 0);
+                    // HOOK-ISO-01: /req1's un-disabled async_hook must NOT fire in /req2.
+                    const beforeHookCount = req1HookInitCount;
+                    await Promise.resolve(2);
+                    await new Promise((r2) => setTimeout(r2, 1));
+                    assert.strictEqual(req1HookInitCount, beforeHookCount);
                     return new Response('ok2');
                 }
                 return new Response('not-found', { status: 404 });

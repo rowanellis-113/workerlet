@@ -141,6 +141,21 @@ function detectNonIsolateCapability(sourceText) {
       }
     }
     if (
+      node.type === 'CallExpression' &&
+      node.arguments &&
+      node.arguments.length >= 2 &&
+      node.arguments[0].type === 'UnaryExpression' &&
+      node.arguments[0].operator === 'typeof' &&
+      node.arguments[0].argument &&
+      node.arguments[0].argument.type === 'Identifier' &&
+      node.arguments[0].argument.name === 'EventSource' &&
+      node.arguments[1].type === 'Literal' &&
+      node.arguments[1].value === 'undefined'
+    ) {
+      found = 'non-isolate-cap:node-flag.EventSource-disabled';
+      return;
+    }
+    if (
       node.type === 'VariableDeclarator' &&
       node.id &&
       node.id.type === 'ObjectPattern' &&
@@ -257,12 +272,13 @@ import * as _wlModuleMod from 'node:module';
 
 function createRunnerHarness(testFilename) {
   const _origSetTimeout = globalThis.setTimeout;
+  const _proc = process;
   const _origClearTimeout = globalThis.clearTimeout;
   const _origSetInterval = globalThis.setInterval;
   const _origClearInterval = globalThis.clearInterval;
   const _origSetImmediate = globalThis.setImmediate;
   const _origClearImmediate = globalThis.clearImmediate;
-  const _origNextTick = process.nextTick ? process.nextTick.bind(process) : null;
+  const _origNextTick = _proc.nextTick ? _proc.nextTick.bind(_proc) : null;
 
   const activeTimers = new Set();
   const allTimers = new Set();
@@ -274,14 +290,17 @@ function createRunnerHarness(testFilename) {
   let hasUnhandledError = false;
   let unhandledError = undefined;
 
+  let onIdlePoke = null;
   const markActivity = () => {
     lastActivityMs = Date.now();
+    if (onIdlePoke) onIdlePoke();
   };
 
   const recordUnhandledError = (err) => {
     if (!hasUnhandledError) {
       hasUnhandledError = true;
       unhandledError = err;
+      if (onIdlePoke) onIdlePoke();
     }
   };
 
@@ -311,19 +330,20 @@ function createRunnerHarness(testFilename) {
       handle.unref = function () {
         activeSet.delete(handle);
         if (origUnref) origUnref();
+        markActivity();
         return this;
       };
       handle.ref = function () {
-        if (!handle._destroyed) activeSet.add(handle);
+        if (!handle._destroyed && (isImmediate || handle._id > 0)) activeSet.add(handle);
         if (origRef) origRef();
         return this;
       };
       if (origRefresh) {
         handle.refresh = function () {
-          markActivity();
           if (handle.hasRef && handle.hasRef()) activeSet.add(handle);
           allSet.add(handle);
           origRefresh();
+          markActivity();
           return this;
         };
       }
@@ -332,6 +352,7 @@ function createRunnerHarness(testFilename) {
           activeSet.delete(handle);
           allSet.delete(handle);
           origClose();
+          markActivity();
           return this;
         };
       }
@@ -340,7 +361,9 @@ function createRunnerHarness(testFilename) {
         handle[Symbol.dispose] = function () {
           activeSet.delete(handle);
           allSet.delete(handle);
-          return origDispose();
+          const r = origDispose();
+          markActivity();
+          return r;
         };
       }
     }
@@ -370,13 +393,18 @@ function createRunnerHarness(testFilename) {
     markActivity();
     let handle;
     const wrapped = function () {
-      const wasActive = activeTimers.delete(handle);
+      activeTimers.delete(handle);
       allTimers.delete(handle);
-      if (wasActive) markActivity();
       try {
-        return fn.apply(this, args);
+        return Reflect.apply(fn, this, args);
       } catch (err) {
-        if (!process.emit('uncaughtException', err)) recordUnhandledError(err);
+        if (!_proc.emit('uncaughtException', err)) recordUnhandledError(err);
+      } finally {
+        if (handle && handle._repeat && !handle._destroyed) {
+          if (handle.hasRef && handle.hasRef()) activeTimers.add(handle);
+          allTimers.add(handle);
+        }
+        markActivity();
       }
     };
     handle = _origSetTimeout(wrapped, ms);
@@ -384,7 +412,9 @@ function createRunnerHarness(testFilename) {
   };
   const trackedClearTimeout = function clearTimeout(handle) {
     removeTimerByIdOrHandle(handle, activeTimers, allTimers);
-    return _origClearTimeout(handle);
+    const r = _origClearTimeout(handle);
+    markActivity();
+    return r;
   };
 
   const trackedSetInterval = function setInterval(fn, ms, ...args) {
@@ -396,12 +426,20 @@ function createRunnerHarness(testFilename) {
     const wrapped = function () {
       if (activeTimers.has(handle)) markActivity();
       try {
-        return fn.apply(this, args);
+        return Reflect.apply(fn, this, args);
       } catch (err) {
-        activeTimers.delete(handle);
-        allTimers.delete(handle);
-        _origClearInterval(handle);
-        if (!process.emit('uncaughtException', err)) recordUnhandledError(err);
+        if (!_proc.emit('uncaughtException', err)) {
+          activeTimers.delete(handle);
+          allTimers.delete(handle);
+          _origClearInterval(handle);
+          recordUnhandledError(err);
+        }
+      } finally {
+        if (handle && (handle._destroyed || handle._idleTimeout === -1 || handle._onTimeout === null)) {
+          activeTimers.delete(handle);
+          allTimers.delete(handle);
+          markActivity();
+        }
       }
     };
     handle = _origSetInterval(wrapped, ms);
@@ -425,9 +463,9 @@ function createRunnerHarness(testFilename) {
             allImmediates.delete(handle);
             markActivity();
             try {
-              return fn.apply(this, args);
+              return Reflect.apply(fn, this, args);
             } catch (err) {
-              recordUnhandledError(err);
+              if (!_proc.emit('uncaughtException', err)) recordUnhandledError(err);
             }
           };
           handle = _origSetImmediate(wrapped);
@@ -439,7 +477,9 @@ function createRunnerHarness(testFilename) {
       ? function clearImmediate(handle) {
           activeImmediates.delete(handle);
           allImmediates.delete(handle);
-          return _origClearImmediate(handle);
+          const r = _origClearImmediate(handle);
+          markActivity();
+          return r;
         }
       : undefined;
 
@@ -498,7 +538,7 @@ function createRunnerHarness(testFilename) {
   }
 
   if (_origNextTick) {
-    process.nextTick = function nextTick(fn, ...args) {
+    _proc.nextTick = function nextTick(fn, ...args) {
       if (typeof fn !== 'function') {
         return _origNextTick(fn, ...args);
       }
@@ -510,7 +550,7 @@ function createRunnerHarness(testFilename) {
         try {
           fn(...args);
         } catch (err) {
-          if (!process.emit('uncaughtException', err)) recordUnhandledError(err);
+          if (!_proc.emit('uncaughtException', err)) recordUnhandledError(err);
         }
       });
     };
@@ -529,6 +569,9 @@ function createRunnerHarness(testFilename) {
     });
     globalThis.addEventListener('unhandledrejection', (event) => {
       event.preventDefault();
+      if (_proc.emit('unhandledRejection', event.reason, event.promise)) {
+        return;
+      }
       recordUnhandledError(event.reason);
     });
   }
@@ -571,7 +614,7 @@ function createRunnerHarness(testFilename) {
       };
     };
     const trackedScheduler = baseTp.scheduler
-      ? {
+      ? Object.assign(Object.create(Object.getPrototypeOf(baseTp.scheduler)), {
           wait:
             typeof baseTp.scheduler.wait === 'function'
               ? trackPromiseFn(baseTp.scheduler.wait.bind(baseTp.scheduler))
@@ -580,7 +623,7 @@ function createRunnerHarness(testFilename) {
             typeof baseTp.scheduler.yield === 'function'
               ? trackPromiseFn(baseTp.scheduler.yield.bind(baseTp.scheduler))
               : undefined,
-        }
+        })
       : undefined;
     trackedTimersPromisesModule = {
       setTimeout: trackPromiseFn(baseTp.setTimeout),
@@ -609,84 +652,167 @@ function createRunnerHarness(testFilename) {
   testRequire.resolve = baseRequire.resolve;
   commonShim = createCommonShim(testRequire, { onActivity: markActivity });
 
-  const drainMicrotasks = async () => {
-    for (let i = 0; i < 16; i++) {
-      await Promise.resolve();
-    }
-  };
-
   const loopEmpty = () =>
     activeTimers.size === 0 &&
     activeImmediates.size === 0 &&
     pendingNextTicks === 0 &&
     activePromiseTimers === 0;
 
-  const settleAsync = async (timeoutMs = 3500) => {
-    const deadline = Date.now() + timeoutMs;
-    await drainMicrotasks();
-    const waitUntilIdle = async (allowBeforeExitBreak) => {
-      if (!hasUnhandledError && loopEmpty() && commonShim.__allMustCallsSatisfied()) {
-        await new Promise((r) => _origSetTimeout(r, 5));
-        await drainMicrotasks();
-      }
-      while (Date.now() < deadline) {
-        if (hasUnhandledError) return true;
-        if (loopEmpty() && Date.now() - lastActivityMs >= 20) {
-          if (
-            commonShim.__allMustCallsSatisfied() ||
-            (allowBeforeExitBreak &&
-              (process.listenerCount('beforeExit') > 0 || process.listenerCount('exit') > 0))
-          ) {
-            return true;
-          }
-        }
-        await new Promise((r) => _origSetTimeout(r, 10));
-        await drainMicrotasks();
-      }
-      return hasUnhandledError;
+  const drainMicrotasksCb = (cb) => {
+    let rem = 12;
+    const step = () => {
+      if (--rem <= 0) cb();
+      else queueMicrotask(step);
     };
-
-    let settled = await waitUntilIdle(true);
-    // PR31-RA-P1-7: emit beforeExit via real process.emit whenever the event loop
-    // drains, looping up to deadline if listeners schedule new work.
-    while (
-      settled &&
-      !hasUnhandledError &&
-      Date.now() < deadline &&
-      loopEmpty() &&
-      process.listenerCount('beforeExit') > 0
-    ) {
-      process.emit('beforeExit', 0);
-      await drainMicrotasks();
-      if (loopEmpty()) {
-        break;
-      }
-      settled = await waitUntilIdle(true);
-    }
-    if (settled && !hasUnhandledError && process.listenerCount('exit') > 0) {
-      process.emit('exit', 0);
-      await drainMicrotasks();
-    }
-    if (hasUnhandledError) {
-      throw unhandledError;
-    }
-    if (!settled) {
-      throw new Error(
-        'Test timed out waiting for async settlement (activeTimers=' +
-          activeTimers.size +
-          ', activeImmediates=' +
-          activeImmediates.size +
-          ', pendingNextTicks=' +
-          pendingNextTicks +
-          ', activePromiseTimers=' +
-          activePromiseTimers +
-          ')',
-      );
-    }
-    commonShim.__verifyMustCalls();
+    queueMicrotask(step);
   };
 
+  // Pre-allocate hard timeout BEFORE user code runs so it never triggers user
+  // async_hooks (Timeout init/before/after) during normal test settlement.
+  let hardTimeoutHandle = null;
+  let hardTimeoutCb = null;
+  const armHardTimeout = (timeoutMs = 3500) => {
+    if (hardTimeoutHandle !== null) _origClearTimeout(hardTimeoutHandle);
+    hardTimeoutHandle = _origSetTimeout(() => {
+      hardTimeoutHandle = null;
+      if (hardTimeoutCb) hardTimeoutCb();
+    }, timeoutMs);
+    if (hardTimeoutHandle && typeof hardTimeoutHandle.unref === 'function') {
+      hardTimeoutHandle.unref();
+    }
+  };
+  const disarmHardTimeout = () => {
+    if (hardTimeoutHandle !== null) {
+      _origClearTimeout(hardTimeoutHandle);
+      hardTimeoutHandle = null;
+    }
+    hardTimeoutCb = null;
+  };
+  armHardTimeout(3500);
+
+  const settleCallback = (done) => {
+    let finished = false;
+    let checkQueued = false;
+    let inBeforeExit = false;
+    let beforeExitCount = 0;
+    const finish = (err) => {
+      if (finished) return;
+      finished = true;
+      onIdlePoke = null;
+      disarmHardTimeout();
+      done(err);
+    };
+
+    hardTimeoutCb = () => {
+      if (hasUnhandledError) {
+        finish(unhandledError);
+        return;
+      }
+      finish(
+        new Error(
+          'Test timed out waiting for async settlement (activeTimers=' +
+            activeTimers.size +
+            ', activeImmediates=' +
+            activeImmediates.size +
+            ', pendingNextTicks=' +
+            pendingNextTicks +
+            ', activePromiseTimers=' +
+            activePromiseTimers +
+            ')',
+        ),
+      );
+    };
+
+    const scheduleCheck = () => {
+      if (finished || checkQueued || inBeforeExit) return;
+      checkQueued = true;
+      drainMicrotasksCb(() => {
+        checkQueued = false;
+        if (finished || inBeforeExit) return;
+        if (hasUnhandledError) {
+          finish(unhandledError);
+          return;
+        }
+        if (!loopEmpty()) return;
+        if (
+          !commonShim.__allMustCallsSatisfied() &&
+          _proc.listenerCount('beforeExit') === 0 &&
+          _proc.listenerCount('exit') === 0
+        ) {
+          return;
+        }
+        if (_proc.listenerCount('beforeExit') > 0 && beforeExitCount < 32) {
+          beforeExitCount++;
+          inBeforeExit = true;
+          try {
+            _proc.emit('beforeExit', 0);
+          } catch (err) {
+            inBeforeExit = false;
+            finish(err);
+            return;
+          }
+          drainMicrotasksCb(() => {
+            inBeforeExit = false;
+            if (finished) return;
+            if (hasUnhandledError) {
+              finish(unhandledError);
+              return;
+            }
+            if (!loopEmpty()) return;
+            finalizeExit();
+          });
+          return;
+        }
+        finalizeExit();
+      });
+    };
+
+    const finalizeExit = () => {
+      if (finished) return;
+      if (hasUnhandledError) {
+        finish(unhandledError);
+        return;
+      }
+      if (_proc.listenerCount('exit') > 0) {
+        try {
+          _proc.emit('exit', 0);
+        } catch (err) {
+          finish(err);
+          return;
+        }
+      }
+      if (hasUnhandledError) {
+        finish(unhandledError);
+        return;
+      }
+      try {
+        commonShim.__verifyMustCalls();
+      } catch (err) {
+        finish(err);
+        return;
+      }
+      finish(null);
+    };
+
+    onIdlePoke = () => {
+      if (!finished && (hasUnhandledError || loopEmpty())) {
+        scheduleCheck();
+      }
+    };
+    scheduleCheck();
+  };
+
+  const settleAsync = () =>
+    new Promise((resolve, reject) => {
+      settleCallback((err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+
   const cleanupTimers = () => {
+    disarmHardTimeout();
+    onIdlePoke = null;
     for (const h of allTimers) _origClearTimeout(h);
     allTimers.clear();
     activeTimers.clear();
@@ -701,6 +827,7 @@ function createRunnerHarness(testFilename) {
     require: testRequire,
     common: commonShim,
     settleAsync,
+    settleCallback,
     cleanupTimers,
     importNs: _wlImportNs,
     getUnhandledError: () => unhandledError,
@@ -830,30 +957,55 @@ ${rawSource}
 }
 
 export default {
-  async fetch() {
+  fetch() {
+    let resolveFetch;
+    const resultPromise = new Promise((r) => {
+      resolveFetch = r;
+    });
     const h = createRunnerHarness(${JSON.stringify(filename)});
     const mod = { exports: {} };
     h.require.main = mod;
     const filename = '/test/parallel/' + ${JSON.stringify(filename)};
     const dirname = '/test/parallel';
+    const done = (err) => {
+      h.cleanupTimers();
+      if (!err) {
+        resolveFetch(Response.json({ status: 'pass' }));
+        return;
+      }
+      if (err instanceof NodeTestSkip) {
+        resolveFetch(Response.json({ status: 'skip', reason: err.message }));
+        return;
+      }
+      resolveFetch(
+        Response.json({
+          status: 'fail',
+          name: err && err.name ? String(err.name) : 'Error',
+          code: err && err.code ? String(err.code) : null,
+          message: err && err.message ? String(err.message) : String(err),
+          stack: err && err.stack ? String(err.stack).slice(0, 600) : '',
+        }),
+      );
+    };
     try {
       _runUpstreamCjsTest(mod.exports, h.require, mod, filename, dirname);
-      await h.settleAsync();
-      return Response.json({ status: 'pass' });
     } catch (err) {
       if (err instanceof NodeTestSkip) {
-        return Response.json({ status: 'skip', reason: err.message });
+        done(err);
+        return resultPromise;
       }
-      return Response.json({
-        status: 'fail',
-        name: err && err.name ? String(err.name) : 'Error',
-        code: err && err.code ? String(err.code) : null,
-        message: err && err.message ? String(err.message) : String(err),
-        stack: err && err.stack ? String(err.stack).slice(0, 600) : '',
-      });
-    } finally {
-      h.cleanupTimers();
+      try {
+        if (!process.emit('uncaughtException', err)) {
+          done(err);
+          return resultPromise;
+        }
+      } catch (err2) {
+        done(err2);
+        return resultPromise;
+      }
     }
+    h.settleCallback(done);
+    return resultPromise;
   },
 };
 `;

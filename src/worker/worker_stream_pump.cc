@@ -1615,7 +1615,11 @@ JSValue WorkerRuntime::dispatch_request_job(JSContext* ctx, int argc, JSValueCon
             if (pstate == JS_PROMISE_FULFILLED && has_default_promise_species(ctx, result)) {
                 JSValue fulfilled = JS_PromiseResult(ctx, result);
                 JSValue job_args[2] = {id_val, fulfilled};
+                if (g_worker->node_compat())
+                    g_worker->node_compat()->set_suppress_promise_hooks(true);
                 const int enq = JS_EnqueueJob(ctx, dispatch_fulfilled_response_job, 2, job_args);
+                if (g_worker->node_compat())
+                    g_worker->node_compat()->set_suppress_promise_hooks(false);
                 JS_FreeValue(ctx, fulfilled);
                 if (enq < 0) {
                     call_handle_slow_result(ctx, id_val, result, kSlowResultInvoke);
@@ -1629,8 +1633,12 @@ JSValue WorkerRuntime::dispatch_request_job(JSContext* ctx, int argc, JSValueCon
                 JS_NewCFunctionData(ctx, js_fast_req_on_reject, 1, 0, 1, &id_copy),
             };
             if (!JS_IsException(handlers[0]) && !JS_IsException(handlers[1])) {
+                if (g_worker->node_compat())
+                    g_worker->node_compat()->set_suppress_promise_hooks(true);
                 JSValue derived =
                     JS_Call(ctx, g_worker->intrinsic_promise_then_, result, 2, handlers);
+                if (g_worker->node_compat())
+                    g_worker->node_compat()->set_suppress_promise_hooks(false);
                 JS_FreeValue(ctx, handlers[0]);
                 JS_FreeValue(ctx, handlers[1]);
                 if (JS_IsException(derived)) {

@@ -629,9 +629,11 @@ assert.deepEqual(Object.keys(currentStatus.checkout.buildInputChanges).sort(), [
   'cmake/build_worker.cmake',
 ]);
 assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(), [
+  'js/bootstrap.js',
   'js/dom-exception.js',
   'js/node/assert_decoder.js',
   'js/node/buffer.js',
+  'js/node/console.js',
   'js/node/core_modules.js',
   'js/node/crypto.js',
   'js/node/events.js',
@@ -663,7 +665,9 @@ assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(),
   'src/worker/worker_binding_rpc.cc',
   'src/worker/worker_lifecycle_reclaim.cc',
   'src/worker/worker_main.cc',
+  'src/worker/worker_runtime.cc',
   'src/worker/worker_runtime_internal.h',
+  'src/worker/worker_stream_pump.cc',
 ]);
 assert.deepEqual(currentStatus.checkout.vendorPatchChanges, {});
 assert.equal(currentStatus.checkout.releaseQualificationInherited, false);

@@ -44,28 +44,354 @@ export function createObservableModules(P, native, globalTimers) {
     });
   }
 
-  // ---- node:async_hooks (ALS-ISO-01) ----
-  // Snapshot is an immutable Map (copied on write in run/exit/enterWith) stored
-  // directly in QuickJS JSContext::current_als_snapshot via native C++ hooks.
+  // ---- node:async_hooks (ALS-ISO-01 & HOOK-ISO-01) ----
+  // Snapshot is an immutable Map stored in QuickJS JSContext::current_als_snapshot.
+  // AsyncHooks (createHook / AsyncResource) are strictly request-scoped via
+  // native.getRequestBag() + native.acquirePromiseHook() (JS_SetPromiseHook).
   let nextAlsId = 1;
-  let nextAsyncId = 1;
+  const NO_ARG = P.Symbol('workerlet.noArg');
+
+  function getHookState(create) {
+    const bag = native.getRequestBag(create);
+    if (!bag) return null;
+    if (!bag.asyncHooks) {
+      if (!create) return null;
+      bag.asyncHooks = {
+        nextAsyncId: 2,
+        idStack: [1],
+        triggerStack: [0],
+        resourceStack: [{}],
+        hooks: [],
+        promiseIds: new P.WeakMap(),
+        promiseTriggers: new P.WeakMap(),
+        destroyQueue: [],
+        destroyScheduled: false,
+      };
+    }
+    return bag.asyncHooks;
+  }
+
+  function currentExecutionAsyncId() {
+    const st = getHookState(false);
+    if (!st || st.idStack.length === 0) return 1;
+    return st.idStack[st.idStack.length - 1];
+  }
+
+  function currentTriggerAsyncId() {
+    const st = getHookState(false);
+    if (!st || st.triggerStack.length === 0) return 0;
+    return st.triggerStack[st.triggerStack.length - 1];
+  }
+
+  function currentExecutionAsyncResource() {
+    const st = getHookState(false);
+    if (!st || st.resourceStack.length === 0) return {};
+    return st.resourceStack[st.resourceStack.length - 1];
+  }
+
+  function emitHookInit(st, id, type, triggerId, resource) {
+    const list = st.hooks;
+    if (list.length === 0) return;
+    const snap = arraySlice(list);
+    for (let i = 0; i < snap.length; i++) {
+      const h = snap[i];
+      if (h.enabled && h.init) h.init(id, type, triggerId, resource);
+    }
+  }
+
+  function emitHookBefore(st, id) {
+    const list = st.hooks;
+    if (list.length === 0) return;
+    const snap = arraySlice(list);
+    for (let i = 0; i < snap.length; i++) {
+      const h = snap[i];
+      if (h.enabled && h.before) h.before(id);
+    }
+  }
+
+  function emitHookAfter(st, id) {
+    const list = st.hooks;
+    if (list.length === 0) return;
+    const snap = arraySlice(list);
+    for (let i = 0; i < snap.length; i++) {
+      const h = snap[i];
+      if (h.enabled && h.after) h.after(id);
+    }
+  }
+
+  function emitHookPromiseResolve(st, id) {
+    const list = st.hooks;
+    if (list.length === 0) return;
+    const snap = arraySlice(list);
+    for (let i = 0; i < snap.length; i++) {
+      const h = snap[i];
+      if (h.enabled && h.promiseResolve) h.promiseResolve(id);
+    }
+  }
+
+  function flushDestroyQueue(st) {
+    st.destroyScheduled = false;
+    while (st.destroyQueue.length > 0) {
+      const id = P.arrayShift(st.destroyQueue);
+      const list = st.hooks;
+      if (list.length === 0) continue;
+      const snap = arraySlice(list);
+      for (let i = 0; i < snap.length; i++) {
+        const h = snap[i];
+        if (h.enabled && h.destroy) h.destroy(id);
+      }
+    }
+  }
+
+  function enqueueDestroy(st, id) {
+    arrayPush(st.destroyQueue, id);
+    if (!st.destroyScheduled) {
+      st.destroyScheduled = true;
+      native.enqueueNextTick(() => flushDestroyQueue(st));
+    }
+  }
+
+  // Register single JS_SetPromiseHook dispatcher (only invoked when C++ has active hooks).
+  if (typeof native.setPromiseHookHandler === 'function') {
+    native.setPromiseHookHandler((type, promise, parentPromise) => {
+      const st = getHookState(false);
+      if (!st || st.hooks.length === 0) return;
+      if (type === 0) {
+        // JS_PROMISE_HOOK_INIT
+        const id = st.nextAsyncId++;
+        const triggerId =
+          parentPromise !== undefined && parentPromise !== null
+            ? P.weakMapGet(st.promiseIds, parentPromise) || currentExecutionAsyncId()
+            : currentExecutionAsyncId();
+        P.weakMapSet(st.promiseIds, promise, id);
+        P.weakMapSet(st.promiseTriggers, promise, triggerId);
+        emitHookInit(st, id, 'PROMISE', triggerId, promise);
+      } else if (type === 1) {
+        // JS_PROMISE_HOOK_BEFORE
+        let id = P.weakMapGet(st.promiseIds, promise);
+        let triggerId = P.weakMapGet(st.promiseTriggers, promise);
+        if (id === undefined) {
+          id = st.nextAsyncId++;
+          triggerId = currentExecutionAsyncId();
+          P.weakMapSet(st.promiseIds, promise, id);
+          P.weakMapSet(st.promiseTriggers, promise, triggerId);
+        }
+        arrayPush(st.idStack, id);
+        arrayPush(st.triggerStack, triggerId || 0);
+        arrayPush(st.resourceStack, promise);
+        emitHookBefore(st, id);
+      } else if (type === 2) {
+        // JS_PROMISE_HOOK_AFTER
+        let id = P.weakMapGet(st.promiseIds, promise);
+        if (id === undefined) {
+          id = st.nextAsyncId++;
+          P.weakMapSet(st.promiseIds, promise, id);
+        }
+        if (st.idStack.length > 1 && st.idStack[st.idStack.length - 1] === id) {
+          P.arrayPop(st.idStack);
+          P.arrayPop(st.triggerStack);
+          P.arrayPop(st.resourceStack);
+        }
+        emitHookAfter(st, id);
+      } else if (type === 3) {
+        // JS_PROMISE_HOOK_RESOLVE
+        let id = P.weakMapGet(st.promiseIds, promise);
+        if (id === undefined) {
+          id = st.nextAsyncId++;
+          P.weakMapSet(st.promiseIds, promise, id);
+        }
+        emitHookPromiseResolve(st, id);
+      } else if (type === 4 || type === 6) {
+        // PROMISE_JOB_BEFORE (4 = emit callbacks, 6 = idStack only)
+        let id;
+        let triggerId = 0;
+        if (promise !== undefined && promise !== null) {
+          id = P.weakMapGet(st.promiseIds, promise);
+          triggerId = P.weakMapGet(st.promiseTriggers, promise) || 0;
+          if (id === undefined) {
+            id = st.nextAsyncId++;
+            triggerId = currentExecutionAsyncId();
+            P.weakMapSet(st.promiseIds, promise, id);
+            P.weakMapSet(st.promiseTriggers, promise, triggerId);
+          }
+        } else {
+          id = st.nextAsyncId++;
+          triggerId = currentExecutionAsyncId();
+        }
+        arrayPush(st.idStack, id);
+        arrayPush(st.triggerStack, triggerId);
+        arrayPush(st.resourceStack, promise !== undefined ? promise : {});
+        if (type === 4) emitHookBefore(st, id);
+      } else if (type === 5 || type === 7) {
+        // PROMISE_JOB_AFTER (5 = emit callbacks, 7 = idStack only)
+        let id;
+        if (promise !== undefined && promise !== null) {
+          id = P.weakMapGet(st.promiseIds, promise);
+        }
+        if (st.idStack.length > 1) {
+          const topId = P.arrayPop(st.idStack);
+          P.arrayPop(st.triggerStack);
+          P.arrayPop(st.resourceStack);
+          if (id === undefined) id = topId;
+        }
+        if (id === undefined) id = st.nextAsyncId++;
+        if (type === 5) emitHookAfter(st, id);
+      }
+    });
+  }
+
+  // Wire TickObject / Immediate / Timeout notifications to globals.js (0-cost when no hooks active).
+  if (typeof globalTimers.setAsyncHookNotifier === 'function') {
+    globalTimers.setAsyncHookNotifier({
+      init(type, resource) {
+        const st = getHookState(false);
+        if (!st || st.hooks.length === 0) return 0;
+        const id = st.nextAsyncId++;
+        const triggerId = currentExecutionAsyncId();
+        emitHookInit(st, id, type, triggerId, resource);
+        return id;
+      },
+      before(id, resource) {
+        const st = getHookState(false);
+        if (!st) return;
+        arrayPush(st.idStack, id);
+        arrayPush(st.triggerStack, currentExecutionAsyncId());
+        arrayPush(st.resourceStack, resource || {});
+        if (st.hooks.length > 0) emitHookBefore(st, id);
+      },
+      after(id) {
+        const st = getHookState(false);
+        if (!st) return;
+        if (st.idStack.length > 1) {
+          P.arrayPop(st.idStack);
+          P.arrayPop(st.triggerStack);
+          P.arrayPop(st.resourceStack);
+        }
+        if (st.hooks.length > 0) emitHookAfter(st, id);
+      },
+    });
+  }
+
+  function createHook(callbacks) {
+    if (callbacks === null || typeof callbacks !== 'object') {
+      throw invalidArgType('callbacks', 'Object', callbacks);
+    }
+    const names = ['init', 'before', 'after', 'destroy', 'promiseResolve'];
+    const rec = {
+      init: undefined,
+      before: undefined,
+      after: undefined,
+      destroy: undefined,
+      promiseResolve: undefined,
+      enabled: false,
+    };
+    for (let i = 0; i < names.length; i++) {
+      const k = names[i];
+      const fn = P.getOpt(callbacks, k);
+      if (fn !== undefined) {
+        if (typeof fn !== 'function') {
+          throw createNodeError(
+            'ERR_ASYNC_CALLBACK',
+            `hook.${k} must be a function`,
+            TypeErrorCtor,
+          );
+        }
+        rec[k] = fn;
+      }
+    }
+    const hook = {
+      enable() {
+        if (native.alsIsTopLevel()) {
+          throw new TypeErrorCtor(
+            'async_hooks.createHook().enable() is not allowed during top-level module evaluation',
+          );
+        }
+        if (rec.enabled) return hook;
+        native.acquirePromiseHook();
+        const st = getHookState(true);
+        rec.enabled = true;
+        arrayPush(st.hooks, rec);
+        return hook;
+      },
+      disable() {
+        if (!rec.enabled) return hook;
+        rec.enabled = false;
+        const st = getHookState(false);
+        if (st) {
+          const idx = arrayIndexOf(st.hooks, rec);
+          if (idx !== -1) arraySplice(st.hooks, idx, 1);
+        }
+        native.releasePromiseHook();
+        return hook;
+      },
+    };
+    return hook;
+  }
 
   function cloneSnapshotWith(prev, key, value, hasValue) {
-    const next = new MapCtor();
-    if (prev !== undefined && prev !== null) {
-      // PROTO-ISO-01: use captured Map.prototype.forEach (immune to Array/Map iterator mutation).
-      P.mapForEach(prev, (v, k) => {
-        mapSet(next, k, v);
-      });
-    }
+    const next = prev !== undefined && prev !== null ? new MapCtor(prev) : new MapCtor();
     if (hasValue) {
       mapSet(next, key, value);
     } else {
       mapDelete(next, key);
     }
-    // PR31-P1-3: restore undefined when empty so QuickJS-Turbo's ALS fast paths
-    // remain active and top-level evaluation stays clean.
     return P.mapSizeGet(next) === 0 ? undefined : next;
+  }
+
+  function restoreAlsAfterRun(id, prev, next) {
+    const cur = native.alsGetSnapshot();
+    if (cur === next) {
+      native.alsSwapSnapshot(prev);
+      return;
+    }
+    const hadPrev = prev !== undefined && prev !== null && mapHas(prev, id);
+    const prevVal = hadPrev ? mapGet(prev, id) : undefined;
+    native.alsSwapSnapshot(cloneSnapshotWith(cur, id, prevVal, hadPrev));
+  }
+
+  function enterAlsRun(id, store) {
+    const prev = native.alsGetSnapshot();
+    const next = prev !== undefined && prev !== null ? new MapCtor(prev) : new MapCtor();
+    mapSet(next, id, store);
+    native.alsSwapSnapshot(next);
+    return prev;
+  }
+
+  function enterAlsExit(id) {
+    const prev = native.alsGetSnapshot();
+    let next = undefined;
+    if (prev !== undefined && prev !== null) {
+      const m = new MapCtor(prev);
+      mapDelete(m, id);
+      if (P.mapSizeGet(m) > 0) next = m;
+    }
+    native.alsSwapSnapshot(next);
+    return prev;
+  }
+
+  function enterAsyncScope(res) {
+    const st = getHookState(true);
+    const prevSnap = native.alsSwapSnapshot(res._snapshot);
+    if (st) {
+      arrayPush(st.idStack, res._asyncId);
+      arrayPush(st.triggerStack, res._triggerAsyncId);
+      arrayPush(st.resourceStack, res);
+      if (st.hooks.length > 0) emitHookBefore(st, res._asyncId);
+    }
+    return prevSnap;
+  }
+
+  function leaveAsyncScope(res, prevSnap) {
+    const st = getHookState(false);
+    if (st) {
+      if (st.hooks.length > 0) emitHookAfter(st, res._asyncId);
+      if (st.idStack.length > 1) {
+        P.arrayPop(st.idStack);
+        P.arrayPop(st.triggerStack);
+        P.arrayPop(st.resourceStack);
+      }
+    }
+    native.alsSwapSnapshot(prevSnap);
   }
 
   class AsyncLocalStorage {
@@ -112,8 +438,6 @@ export function createObservableModules(P, native, globalTimers) {
     }
 
     disable() {
-      // Clear only the current async context's entry so disable() in one request
-      // never disrupts concurrent requests sharing this AsyncLocalStorage instance.
       const snap = native.alsGetSnapshot();
       if (snap !== undefined && snap !== null && mapHas(snap, this._id)) {
         native.alsSwapSnapshot(cloneSnapshotWith(snap, this._id, undefined, false));
@@ -127,7 +451,6 @@ export function createObservableModules(P, native, globalTimers) {
     }
 
     enterWith(store) {
-      // ALS-ISO-01: forbid polluting the worker's global root context at top-level.
       if (native.alsIsTopLevel()) {
         throw new TypeErrorCtor(
           'AsyncLocalStorage.prototype.enterWith() is not allowed during top-level module evaluation',
@@ -137,54 +460,76 @@ export function createObservableModules(P, native, globalTimers) {
       native.alsSwapSnapshot(next);
     }
 
-    run(store, callback, ...args) {
+    run(store, callback, a1 = NO_ARG, a2 = NO_ARG) {
       if (typeof callback !== 'function') {
         throw invalidArgType('callback', 'function', callback);
       }
-      const prev = native.alsGetSnapshot();
-      const prevHas = prev !== undefined && prev !== null && mapHas(prev, this._id);
-      const prevVal = prevHas ? mapGet(prev, this._id) : undefined;
-      const next = cloneSnapshotWith(prev, this._id, store, true);
-      native.alsSwapSnapshot(next);
+      const prev = enterAlsRun(this._id, store);
+      const next = native.alsGetSnapshot();
       try {
-        return reflectApply(callback, undefined, args);
+        if (a1 === NO_ARG) return callback();
+        if (a2 === NO_ARG) return callback(a1);
+        return callback(a1, a2);
       } finally {
-        const cur = native.alsGetSnapshot();
-        native.alsSwapSnapshot(cloneSnapshotWith(cur, this._id, prevVal, prevHas));
+        restoreAlsAfterRun(this._id, prev, next);
       }
     }
 
-    exit(callback, ...args) {
+    exit(callback, a1 = NO_ARG, a2 = NO_ARG) {
       if (typeof callback !== 'function') {
         throw invalidArgType('callback', 'function', callback);
       }
-      const prev = native.alsGetSnapshot();
-      const prevHas = prev !== undefined && prev !== null && mapHas(prev, this._id);
-      const prevVal = prevHas ? mapGet(prev, this._id) : undefined;
-      const next = cloneSnapshotWith(prev, this._id, undefined, false);
-      native.alsSwapSnapshot(next);
+      const prev = enterAlsExit(this._id);
+      const next = native.alsGetSnapshot();
       try {
-        return reflectApply(callback, undefined, args);
+        if (a1 === NO_ARG) return callback();
+        if (a2 === NO_ARG) return callback(a1);
+        return callback(a1, a2);
       } finally {
-        const cur = native.alsGetSnapshot();
-        native.alsSwapSnapshot(cloneSnapshotWith(cur, this._id, prevVal, prevHas));
+        restoreAlsAfterRun(this._id, prev, next);
       }
     }
   }
 
   class AsyncResource {
-    constructor(type, _options) {
-      if (typeof type !== 'string' || type.length === 0) {
+    constructor(type, options) {
+      if (typeof type !== 'string') {
+        throw invalidArgType('type', 'string', type);
+      }
+      if (type.length === 0) {
         throw createNodeError(
-          'ERR_INVALID_ARG_TYPE',
+          'ERR_ASYNC_TYPE',
           'The "type" argument must be a non-empty string.',
           TypeErrorCtor,
         );
       }
+      let triggerId;
+      if (typeof options === 'number') {
+        triggerId = options;
+      } else if (options !== undefined && options !== null && typeof options === 'object') {
+        triggerId = P.getOpt(options, 'triggerAsyncId');
+      }
+      const st = getHookState(true);
+      if (triggerId === undefined) {
+        triggerId = currentExecutionAsyncId();
+      } else {
+        if (typeof triggerId !== 'number' || !P.numberIsInteger(triggerId) || triggerId < -1) {
+          throw createNodeError(
+            'ERR_INVALID_ASYNC_ID',
+            `Invalid triggerAsyncId value: ${triggerId}`,
+            P.RangeError,
+          );
+        }
+        if (triggerId === -1) triggerId = currentExecutionAsyncId();
+      }
       this.type = type;
-      this._asyncId = nextAsyncId++;
-      this._triggerAsyncId = 0;
+      this._asyncId = st ? st.nextAsyncId++ : 2;
+      this._triggerAsyncId = triggerId;
       this._snapshot = native.alsGetSnapshot();
+      this._destroyed = false;
+      if (st && st.hooks.length > 0) {
+        emitHookInit(st, this._asyncId, type, this._triggerAsyncId, this);
+      }
     }
 
     static bind(fn, type = 'bound-anonymous-fn', thisArg) {
@@ -208,10 +553,16 @@ export function createObservableModules(P, native, globalTimers) {
     }
 
     emitDestroy() {
+      if (this._destroyed) return this;
+      this._destroyed = true;
+      const st = getHookState(false);
+      if (st && st.hooks.length > 0) {
+        enqueueDestroy(st, this._asyncId);
+      }
       return this;
     }
 
-    runInAsyncScope(fn, thisArg, ...args) {
+    runInAsyncScope(fn, thisArg = undefined, a1 = NO_ARG, a2 = NO_ARG) {
       if (typeof fn !== 'function') {
         throw createNodeError(
           'ERR_INVALID_ARG_TYPE',
@@ -219,11 +570,16 @@ export function createObservableModules(P, native, globalTimers) {
           TypeErrorCtor,
         );
       }
-      const prev = native.alsSwapSnapshot(this._snapshot);
+      const prevSnap = enterAsyncScope(this);
       try {
-        return reflectApply(fn, thisArg, args);
+        if (thisArg === undefined) {
+          if (a1 === NO_ARG) return fn();
+          if (a2 === NO_ARG) return fn(a1);
+          return fn(a1, a2);
+        }
+        return reflectApply(fn, thisArg, a1 === NO_ARG ? [] : a2 === NO_ARG ? [a1] : [a1, a2]);
       } finally {
-        native.alsSwapSnapshot(prev);
+        leaveAsyncScope(this, prevSnap);
       }
     }
 
@@ -247,15 +603,10 @@ export function createObservableModules(P, native, globalTimers) {
   const asyncHooksModule = {
     AsyncLocalStorage,
     AsyncResource,
-    executionAsyncId: () => 1,
-    triggerAsyncId: () => 0,
-    executionAsyncResource: () => ({}),
-    createHook() {
-      throw createNodeError(
-        'ERR_UNSUPPORTED_OPERATION',
-        'async_hooks.createHook() is not supported in workerlet; use AsyncLocalStorage instead',
-      );
-    },
+    executionAsyncId: currentExecutionAsyncId,
+    triggerAsyncId: currentTriggerAsyncId,
+    executionAsyncResource: currentExecutionAsyncResource,
+    createHook,
   };
   asyncHooksModule.default = asyncHooksModule;
 
@@ -594,8 +945,11 @@ export function createObservableModules(P, native, globalTimers) {
   timersModule.default = timersModule;
 
   function makeAbortError(signal) {
-    if (signal && signal.reason !== undefined) return signal.reason;
-    return createNodeError('ABORT_ERR', 'The operation was aborted');
+    const err = createNodeError('ABORT_ERR', 'The operation was aborted');
+    if (signal && signal.reason !== undefined) {
+      err.cause = signal.reason;
+    }
+    return err;
   }
 
   function validatePromiseTimerSignal(signal) {
@@ -608,6 +962,10 @@ export function createObservableModules(P, native, globalTimers) {
   function setTimeoutPromise(delay = 1, value, options) {
     const signal = P.getOpt(options, 'signal');
     const refOpt = P.getOpt(options, 'ref');
+    const normalized =
+      typeof globalTimers.normalizeTimerDelay === 'function'
+        ? globalTimers.normalizeTimerDelay(delay)
+        : delay;
     return new PromiseCtor((resolve, reject) => {
       try {
         validatePromiseTimerSignal(signal);
@@ -626,7 +984,7 @@ export function createObservableModules(P, native, globalTimers) {
       const id = sched(() => {
         if (signal) signal.removeEventListener('abort', onAbort);
         resolve(value);
-      }, delay);
+      }, normalized);
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
     });
   }
@@ -664,7 +1022,13 @@ export function createObservableModules(P, native, globalTimers) {
     }
   }
 
-  const timersScheduler = {
+  const kInternalScheduler = P.Symbol('workerlet.scheduler');
+  class Scheduler {
+    constructor(token) {
+      if (token !== kInternalScheduler) {
+        throw createNodeError('ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor', TypeErrorCtor);
+      }
+    }
     wait(delay = 0, options) {
       if (typeof delay !== 'number') {
         return P.promiseReject(invalidArgType('delay', 'number', delay));
@@ -673,11 +1037,12 @@ export function createObservableModules(P, native, globalTimers) {
         return P.promiseReject(invalidArgType('options', 'Object', options));
       }
       return setTimeoutPromise(delay, undefined, options);
-    },
+    }
     yield() {
       return setImmediatePromise(undefined);
-    },
-  };
+    }
+  }
+  const timersScheduler = new Scheduler(kInternalScheduler);
 
   const timersPromisesModule = {
     setTimeout: setTimeoutPromise,

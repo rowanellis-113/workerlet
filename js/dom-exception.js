@@ -180,6 +180,10 @@ export function installStructuredCloneDomExceptionSupport() {
   const setAdd = Set.prototype.add;
   const weakMapGet = WeakMap.prototype.get;
   const weakMapSet = WeakMap.prototype.set;
+  const promiseCatch = Promise.prototype.catch;
+  const u8Set = Uint8Array.prototype.set;
+  const u8Subarray = Uint8Array.prototype.subarray;
+  const u8Slice = Uint8Array.prototype.slice;
 
   // PR32-P0-7: unforgeable internal clone registry (never exposed on globalThis or Symbol.for).
   const internalCloneHooks = new WeakMap();
@@ -292,10 +296,10 @@ export function installStructuredCloneDomExceptionSupport() {
               const view = c.byobRequest.view;
               const dst = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
               const n = Math.min(dst.byteLength, bytes.byteLength);
-              dst.set(bytes.subarray(0, n));
+              u8Set.call(dst, u8Subarray.call(bytes, 0, n));
               c.byobRequest.respond(n);
               if (n < bytes.byteLength) {
-                c.enqueue(bytes.slice(n));
+                c.enqueue(u8Slice.call(bytes, n));
               }
             } else {
               c.enqueue(bytes);
@@ -307,12 +311,12 @@ export function installStructuredCloneDomExceptionSupport() {
         });
       }
       const ts = new TS();
-      cachedRsPipeTo.call(stream, cachedTsWritableGet.call(ts)).catch(() => {});
+      promiseCatch.call(cachedRsPipeTo.call(stream, cachedTsWritableGet.call(ts)), () => {});
       return cachedTsReadableGet.call(ts);
     }
     if (isGenuineWritableStream(stream)) {
       const ts = new TS();
-      cachedRsPipeTo.call(cachedTsReadableGet.call(ts), stream).catch(() => {});
+      promiseCatch.call(cachedRsPipeTo.call(cachedTsReadableGet.call(ts), stream), () => {});
       return cachedTsWritableGet.call(ts);
     }
     const readable = transferStreamObject(cachedTsReadableGet.call(stream));

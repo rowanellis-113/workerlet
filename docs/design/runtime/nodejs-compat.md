@@ -99,10 +99,19 @@ after building the test target.
   and `process.stdin`/`stdout`/`stderr` listeners are all isolated in
   per-`RequestToken` C++-reclaimed bags or override slots cleared when the
   request ends.
-- **Windows path safety (`CVE-2025-27210`).** `path.win32.normalize`, `join`,
-  and `resolve` guard Windows reserved device names (`CON`, `PRN`, `AUX`,
-  `NUL`, `COM1..9`, `COM¹..³`, `LPT1..9`, `LPT¹..³`, `CONIN$`, `CONOUT$`)
+- **Windows path safety (`CVE-2025-27210`).** `path.win32.normalize` and
+  `path.win32.join` guard Windows reserved device names (`CON`, `PRN`, `AUX`,
+  `NUL`, `COM1..9`, `COM¹..³`, `LPT1..9`, `LPT¹..³`, `CONIN$`, `CONOUT$`,
+  including `\\?\COM1:` extended-device roots and trailing-dot prefixes)
   against directory traversal across all host platforms.
+- **Engine / WinterTC upstream test exclusions.** Within the pinned Node.js
+  `v24.14.0` `test/parallel` corpus (`564` runnable tests: `555` `expectedPass`,
+  `5` `expectedRuntimeSkip`, `4` `expectedSandboxLimitSkip`, `0` `expectedFail`,
+  `0` `excludedVacuous`), two non-isolate tests are explicitly excluded by
+  design: `test-async-hooks-async-await.js` (V8 allocates an extra ECMAScript
+  `thrownawayCapability` Promise on `await`, which `quickjs-turbo` elides) and
+  `test-eventsource-disabled.js` (Workerlet ships WinterTC `EventSource`
+  globally by default, whereas Node v24 gates it behind an experimental flag).
 
 ### Cryptographic operations (`CRYPTO-SEC-01`)
 

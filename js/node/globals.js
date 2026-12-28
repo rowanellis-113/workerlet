@@ -27,6 +27,7 @@ export function initNodeCompatGlobals(native) {
     BigInt: BigIntCtor,
     Error: ErrorCtor,
     TypeError: TypeErrorCtor,
+    RangeError: RangeErrorCtor,
     objectDefineProperty,
     objectFreeze,
     arraySlice,
@@ -383,7 +384,10 @@ export function initNodeCompatGlobals(native) {
     if (timer instanceof Timeout) {
       timer._destroyed = true;
       timer._cancelNative();
-      trackTimeoutActive(timer, false);
+      // PR32-R2-P2-2: Only touch activeResources when clearing a timer from the same request.
+      if (timer._originGen === native.currentRequestGeneration()) {
+        trackTimeoutActive(timer, false);
+      }
       return;
     }
     // PR31-P1-5: only accept numeric or string timer IDs (never Symbol/BigInt/plain objects/Immediate).
@@ -1236,6 +1240,13 @@ export function initNodeCompatGlobals(native) {
       return map ? P.objectKeys(map) : [];
     },
     setMaxListeners(n) {
+      if (typeof n !== 'number' || n < 0 || P.numberIsNaN(n)) {
+        throw createNodeError(
+          'ERR_OUT_OF_RANGE',
+          `The value of "n" is out of range. It must be a non-negative number. Received ${n}`,
+          RangeErrorCtor,
+        );
+      }
       const bag = native.getRequestBag(true);
       if (bag) bag.processMaxListeners = n;
       return this;
@@ -1363,12 +1374,18 @@ export function initNodeCompatGlobals(native) {
     getBuiltinModule: processObj.getBuiltinModule,
     on: processObj.on.bind(processObj),
     addListener: processObj.addListener.bind(processObj),
+    prependListener: processObj.prependListener.bind(processObj),
+    prependOnceListener: processObj.prependOnceListener.bind(processObj),
     once: processObj.once.bind(processObj),
     off: processObj.off.bind(processObj),
     removeListener: processObj.removeListener.bind(processObj),
     removeAllListeners: processObj.removeAllListeners.bind(processObj),
     listeners: processObj.listeners.bind(processObj),
+    rawListeners: processObj.rawListeners.bind(processObj),
     listenerCount: processObj.listenerCount.bind(processObj),
+    eventNames: processObj.eventNames.bind(processObj),
+    setMaxListeners: processObj.setMaxListeners.bind(processObj),
+    getMaxListeners: processObj.getMaxListeners.bind(processObj),
     emit: processObj.emit.bind(processObj),
   };
 
@@ -1482,6 +1499,7 @@ export function initNodeCompatGlobals(native) {
     clearInterval,
     setImmediate,
     clearImmediate,
+    reportUncaughtCompatError,
     isInProcessExit() {
       const bag = native.getRequestBag(false);
       return Boolean(bag && bag.inProcessExit);

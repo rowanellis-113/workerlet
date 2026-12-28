@@ -758,7 +758,8 @@ export const NODE_STREAM_FACTORIES = {
         validateObject(options, 'options');
       }
       validateFunction(callback, 'callback');
-      validateAbortSignal(options.signal, 'options.signal');
+      const optSignal = primordials.ObjectHasOwn(options, 'signal') ? options.signal : undefined;
+      validateAbortSignal(optSignal, 'options.signal');
 
       // Avoid AsyncResource.bind() because it calls ObjectDefineProperties which
       // is a bottleneck here.
@@ -943,18 +944,18 @@ export const NODE_STREAM_FACTORIES = {
         stream.removeListener('close', onclose);
       };
 
-      if (options.signal && !closed) {
+      if (optSignal && !closed) {
         const abort = () => {
           // Keep it because cleanup removes it.
           const endCallback = callback;
           cleanup();
-          endCallback.call(stream, new AbortError(undefined, { cause: options.signal.reason }));
+          endCallback.call(stream, new AbortError(undefined, { cause: optSignal.reason }));
         };
-        if (options.signal.aborted) {
+        if (optSignal.aborted) {
           process.nextTick(abort);
         } else {
           addAbortListener ??= require('internal/events/abort_listener').addAbortListener;
-          const disposable = addAbortListener(options.signal, abort);
+          const disposable = addAbortListener(optSignal, abort);
           const originalCallback = callback;
           callback = once((...args) => {
             disposable[SymbolDispose]();
@@ -969,16 +970,17 @@ export const NODE_STREAM_FACTORIES = {
     function eosWeb(stream, options, callback) {
       let isAborted = false;
       let abort = nop;
-      if (options.signal) {
+      const webSignal = primordials.ObjectHasOwn(options, 'signal') ? options.signal : undefined;
+      if (webSignal) {
         abort = () => {
           isAborted = true;
-          callback.call(stream, new AbortError(undefined, { cause: options.signal.reason }));
+          callback.call(stream, new AbortError(undefined, { cause: webSignal.reason }));
         };
-        if (options.signal.aborted) {
+        if (webSignal.aborted) {
           process.nextTick(abort);
         } else {
           addAbortListener ??= require('internal/events/abort_listener').addAbortListener;
-          const disposable = addAbortListener(options.signal, abort);
+          const disposable = addAbortListener(webSignal, abort);
           const originalCallback = callback;
           callback = once((...args) => {
             disposable[SymbolDispose]();
@@ -6112,17 +6114,27 @@ export const NODE_STREAM_FACTORIES = {
       if (options != null) {
         validateObject(options, 'options');
       }
-      if (options?.signal != null) {
-        validateAbortSignal(options.signal, 'options.signal');
+      const mapSignal =
+        options != null && primordials.ObjectHasOwn(options, 'signal') ? options.signal : undefined;
+      if (mapSignal != null) {
+        validateAbortSignal(mapSignal, 'options.signal');
       }
 
       let concurrency = 1;
-      if (options?.concurrency != null) {
+      if (
+        options != null &&
+        primordials.ObjectHasOwn(options, 'concurrency') &&
+        options.concurrency != null
+      ) {
         concurrency = MathFloor(options.concurrency);
       }
 
       let highWaterMark = concurrency - 1;
-      if (options?.highWaterMark != null) {
+      if (
+        options != null &&
+        primordials.ObjectHasOwn(options, 'highWaterMark') &&
+        options.highWaterMark != null
+      ) {
         highWaterMark = MathFloor(options.highWaterMark);
       }
 
@@ -6132,7 +6144,7 @@ export const NODE_STREAM_FACTORIES = {
       highWaterMark += concurrency;
 
       return async function* map() {
-        const signal = AbortSignal.any([options?.signal].filter(Boolean));
+        const signal = AbortSignal.any([mapSignal].filter(Boolean));
         const stream = this;
         const queue = [];
         const signalOpt = { signal };
@@ -6310,28 +6322,30 @@ export const NODE_STREAM_FACTORIES = {
       if (options != null) {
         validateObject(options, 'options');
       }
-      if (options?.signal != null) {
-        validateAbortSignal(options.signal, 'options.signal');
+      const reduceSignal =
+        options != null && primordials.ObjectHasOwn(options, 'signal') ? options.signal : undefined;
+      if (reduceSignal != null) {
+        validateAbortSignal(reduceSignal, 'options.signal');
       }
 
       let hasInitialValue = arguments.length > 1;
-      if (options?.signal?.aborted) {
-        const err = new AbortError(undefined, { cause: options.signal.reason });
+      if (reduceSignal?.aborted) {
+        const err = new AbortError(undefined, { cause: reduceSignal.reason });
         this.once('error', () => {}); // The error is already propagated
         await finished(this.destroy(err));
         throw err;
       }
       const ac = new AbortController();
       const signal = ac.signal;
-      if (options?.signal) {
+      if (reduceSignal) {
         const opts = { once: true, [kWeakHandler]: this, [kResistStopPropagation]: true };
-        options.signal.addEventListener('abort', () => ac.abort(), opts);
+        reduceSignal.addEventListener('abort', () => ac.abort(), opts);
       }
       let gotAnyItemFromStream = false;
       try {
         for await (const value of this) {
           gotAnyItemFromStream = true;
-          if (options?.signal?.aborted) {
+          if (reduceSignal?.aborted) {
             throw new AbortError();
           }
           if (!hasInitialValue) {
@@ -6937,7 +6951,16 @@ export const NODE_STREAM_FACTORIES = {
       }
 
       validateObject(options, 'options');
-      const { highWaterMark, decodeStrings = true, objectMode = false, signal } = options;
+      const highWaterMark = primordials.ObjectHasOwn(options, 'highWaterMark')
+        ? options.highWaterMark
+        : undefined;
+      const decodeStrings = primordials.ObjectHasOwn(options, 'decodeStrings')
+        ? options.decodeStrings
+        : true;
+      const objectMode = primordials.ObjectHasOwn(options, 'objectMode')
+        ? options.objectMode
+        : false;
+      const signal = primordials.ObjectHasOwn(options, 'signal') ? options.signal : undefined;
 
       validateBoolean(objectMode, 'options.objectMode');
       validateBoolean(decodeStrings, 'options.decodeStrings');
@@ -7208,7 +7231,14 @@ export const NODE_STREAM_FACTORIES = {
       }
 
       validateObject(options, 'options');
-      const { highWaterMark, encoding, objectMode = false, signal } = options;
+      const highWaterMark = primordials.ObjectHasOwn(options, 'highWaterMark')
+        ? options.highWaterMark
+        : undefined;
+      const encoding = primordials.ObjectHasOwn(options, 'encoding') ? options.encoding : undefined;
+      const objectMode = primordials.ObjectHasOwn(options, 'objectMode')
+        ? options.objectMode
+        : false;
+      const signal = primordials.ObjectHasOwn(options, 'signal') ? options.signal : undefined;
 
       if (encoding !== undefined && !Buffer.isEncoding(encoding))
         throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
@@ -7350,14 +7380,20 @@ export const NODE_STREAM_FACTORIES = {
       }
 
       validateObject(options, 'options');
-      const {
-        allowHalfOpen = false,
-        objectMode = false,
-        encoding,
-        decodeStrings = true,
-        highWaterMark,
-        signal,
-      } = options;
+      const allowHalfOpen = primordials.ObjectHasOwn(options, 'allowHalfOpen')
+        ? options.allowHalfOpen
+        : false;
+      const objectMode = primordials.ObjectHasOwn(options, 'objectMode')
+        ? options.objectMode
+        : false;
+      const encoding = primordials.ObjectHasOwn(options, 'encoding') ? options.encoding : undefined;
+      const decodeStrings = primordials.ObjectHasOwn(options, 'decodeStrings')
+        ? options.decodeStrings
+        : true;
+      const highWaterMark = primordials.ObjectHasOwn(options, 'highWaterMark')
+        ? options.highWaterMark
+        : undefined;
+      const signal = primordials.ObjectHasOwn(options, 'signal') ? options.signal : undefined;
 
       validateBoolean(objectMode, 'options.objectMode');
       if (encoding !== undefined && !Buffer.isEncoding(encoding))

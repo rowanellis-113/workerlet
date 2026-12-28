@@ -81,10 +81,12 @@ class WorkerNodeCompatState {
     void set_compat_override(int slot, double value);
     JSValue get_request_bag(JSContext* ctx, bool create);
 
+    // Pure-POD job metadata (PR32-R2-P0-3: zero JSValue refcounts so GC cycles
+    // and JS_FreeRuntime teardown never leak or SIGABRT).
     struct QueuedJobMeta {
         bool is_promise = false;
         bool emit_callbacks = false;
-        JSValue promise = JS_UNDEFINED;
+        uint32_t async_id = 0;
     };
     struct PromiseJobEnvelope {
         RequestToken* token = nullptr;
@@ -100,6 +102,7 @@ class WorkerNodeCompatState {
     void set_suppress_promise_hooks(bool v) { suppress_promise_hooks_ = v; }
     PromiseJobEnvelope* capture_promise_job_envelope(JSContext* ctx, RequestToken* tok);
     void release_promise_job_envelope(PromiseJobEnvelope* env);
+    bool has_pending_tagged_job(JSRuntime* rt, const RequestToken* token) const;
     void on_job_enter(JSContext* ctx, PromiseJobEnvelope* env);
     void on_job_leave(JSContext* ctx);
     static void on_promise_hook(JSContext* ctx, JSPromiseHookType type, JSValueConst promise,
@@ -174,18 +177,22 @@ class WorkerNodeCompatState {
     bool in_non_promise_job_enqueue_ = false;
     bool suppress_promise_hooks_ = false;
     struct PerGenHookTracker {
-        JSValue last_init_promise = JS_UNDEFINED;
+        uint32_t last_init_async_id = 0;
+        uintptr_t last_init_promise_ptr = 0;
         bool last_init_had_parent = false;
-        JSValue last_resolve_promise = JS_UNDEFINED;
+        uint32_t last_resolve_async_id = 0;
+        uintptr_t last_resolve_promise_ptr = 0;
         bool last_hook_was_init = false;
     };
     std::unordered_map<uint64_t, PerGenHookTracker> hook_tracker_by_gen_;
+    std::unordered_map<const RequestToken*, std::vector<PromiseJobEnvelope*>>
+        live_envelopes_by_token_;
     struct ActiveJobFrame {
         bool is_promise = false;
         bool emit_callbacks = false;
         bool before_emitted = false;
         bool native_saw_before = false;
-        JSValue promise = JS_UNDEFINED;
+        uint32_t async_id = 0;
     };
     std::vector<ActiveJobFrame> active_job_stack_;
 

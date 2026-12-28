@@ -1,6 +1,13 @@
 // workerlet node:events implementation (PROTO-ISO-01).
 
-export function createEventsModule(P, utilModule, native, processObj, AsyncResourceCtor) {
+export function createEventsModule(
+  P,
+  utilModule,
+  native,
+  processObj,
+  AsyncResourceCtor,
+  reportUncaughtCompatError,
+) {
   const {
     Symbol: SymbolCtor,
     Promise: PromiseCtor,
@@ -143,6 +150,10 @@ export function createEventsModule(P, utilModule, native, processObj, AsyncResou
           that.emit('error', err);
         }
       } catch (e) {
+        if (typeof reportUncaughtCompatError === 'function') {
+          reportUncaughtCompatError(e);
+          return;
+        }
         if (processObj && processObj.emit('uncaughtException', e)) return;
         if (P.reportError) P.reportError(e);
         else throw e;

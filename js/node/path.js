@@ -499,6 +499,28 @@ export function createPathModules(P) {
       let isAbsolute = false;
       const code = stringCharCodeAt(path, 0);
       if (len === 1) return isWinSep(code) ? '\\' : path;
+      // CVE-2025-27210: Windows reserved device name guard matching Node.js v24.14.0.
+      const isWinReservedDevicePrefix = (seg) => {
+        // Strip trailing dots/spaces before checking reserved base name (e.g., CON.:..\bar).
+        let end = seg.length;
+        while (end > 0 && (seg[end - 1] === '.' || seg[end - 1] === ' ')) end--;
+        const up = P.stringToUpperCase(stringSlice(seg, 0, end));
+        if (
+          up === 'CON' ||
+          up === 'PRN' ||
+          up === 'AUX' ||
+          up === 'NUL' ||
+          up === 'CONIN$' ||
+          up === 'CONOUT$'
+        ) {
+          return true;
+        }
+        if (up.length === 4 && (stringStartsWith(up, 'COM') || stringStartsWith(up, 'LPT'))) {
+          const c = stringCharCodeAt(up, 3);
+          return (c >= 49 && c <= 57) || c === 0x00b9 || c === 0x00b2 || c === 0x00b3;
+        }
+        return false;
+      };
       if (isWinSep(code)) {
         isAbsolute = true;
         if (isWinSep(stringCharCodeAt(path, 1))) {
@@ -508,8 +530,21 @@ export function createPathModules(P) {
           if (j < len && j !== last) {
             const firstPart = stringSlice(path, last, j);
             if (firstPart === '.' || firstPart === '?') {
-              device = `\\\\${firstPart}`;
-              rootEnd = j;
+              // PR32-R2-P1-6: Handle \\?\COM1:.\..\..\foo2.js (vector #71): pin
+              // extended-device namespace + reserved device root so '..' cannot escape.
+              let nextStart = j;
+              while (nextStart < len && isWinSep(stringCharCodeAt(path, nextStart))) nextStart++;
+              let nextEnd = nextStart;
+              while (nextEnd < len && !isWinSep(stringCharCodeAt(path, nextEnd))) nextEnd++;
+              const nextSeg = stringSlice(path, nextStart, nextEnd);
+              const devColon = stringIndexOf(nextSeg, ':');
+              if (devColon > 1 && isWinReservedDevicePrefix(stringSlice(nextSeg, 0, devColon))) {
+                device = `\\\\${firstPart}\\${stringSlice(nextSeg, 0, devColon + 1)}`;
+                rootEnd = nextStart + devColon + 1;
+              } else {
+                device = `\\\\${firstPart}`;
+                rootEnd = j;
+              }
             } else {
               last = j;
               while (j < len && isWinSep(stringCharCodeAt(path, j))) j++;
@@ -537,25 +572,6 @@ export function createPathModules(P) {
           rootEnd = 3;
         }
       }
-      // CVE-2025-27210: Windows reserved device name guard matching Node.js v24.14.0.
-      const isWinReservedDevicePrefix = (seg) => {
-        const up = P.stringToUpperCase(seg);
-        if (
-          up === 'CON' ||
-          up === 'PRN' ||
-          up === 'AUX' ||
-          up === 'NUL' ||
-          up === 'CONIN$' ||
-          up === 'CONOUT$'
-        ) {
-          return true;
-        }
-        if (up.length === 4 && (stringStartsWith(up, 'COM') || stringStartsWith(up, 'LPT'))) {
-          const c = stringCharCodeAt(up, 3);
-          return (c >= 49 && c <= 57) || c === 0x00b9 || c === 0x00b2 || c === 0x00b3;
-        }
-        return false;
-      };
       // Handle relative paths starting with a Windows reserved device + ':' or '.'
       // (e.g., CON:../foo, COM¹:.\..\..\foo, COM9., CON:, COM10:, etc.)
       if (!isAbsolute && device === undefined) {

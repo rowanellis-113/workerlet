@@ -222,7 +222,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "d7c2d21aa06ae0e7bd4a21a7d8db396b1eb33a001ec85df178afcaff8393505c",
+      "sha256": "d1b3ff81375b0e73350457aee34bc99bea5c6d1d94caa24ce8740abb29d82e52",
       "review": "Compatibility negotiation, built-in lookup, callback context, fetch dispatch and workerd differences."
     },
     {

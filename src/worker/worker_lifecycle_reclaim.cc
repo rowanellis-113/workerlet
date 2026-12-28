@@ -359,7 +359,7 @@ bool WorkerRuntime::promise_scope_matches(JSContext*, void* context, void* job_c
                                           void* opaque) {
     const PromiseCreationScope* scope = static_cast<PromiseCreationScope*>(context);
     const WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
-    const RequestToken* other = job_context ? static_cast<RequestToken*>(job_context)
+    const RequestToken* other = job_context ? unwrap_job_token(job_context)
                                 : self      ? self->current_token_
                                             : nullptr;
     return scope && scope->token && other &&
@@ -873,7 +873,7 @@ bool WorkerRuntime::match_request_token_context(void* ctx_data, void* predicate_
     if (!ctx_data || !target) {
         return false;
     }
-    return ctx_data == target;
+    return unwrap_job_token(ctx_data) == target;
 }
 
 bool WorkerRuntime::match_request_token_subscriber(void* sub_origin, void* predicate_opaque) {
@@ -914,7 +914,7 @@ int WorkerRuntime::user_job_hard_unwind_hook(JSContext* ctx, void* job_ctx,
         }
         return JS_JOB_UNWIND_STOP;
     }
-    RequestToken* token = job_ctx ? static_cast<RequestToken*>(job_ctx) : self->current_token_;
+    RequestToken* token = job_ctx ? unwrap_job_token(job_ctx) : self->current_token_;
     if (token) {
         const uint64_t req_id = token->request_id;
         const bool is_deadline_interrupt = self->interrupted_request_id_ == req_id;
@@ -1504,8 +1504,7 @@ void WorkerRuntime::reclaim_settled_tokens() {
                     (defer_reclaim_while_live(token) || token->refs < prev_reclaim_refs ||
                      token->reclaim_grace)) ||
                    (token->terminal && reclaim_settle_window_open(token) &&
-                    (token->reclaim_grace ||
-                     JS_IsJobPendingWithContext(JS_GetRuntime(ctx_), token) ||
+                    (token->reclaim_grace || is_job_pending_for_token(token) ||
                      token->refs < prev_reclaim_refs))) {
             if (token->reclaim_grace) {
                 // §7.4: the first reclaim after a settle or cancel
@@ -1547,8 +1546,7 @@ void WorkerRuntime::reclaim_settled_tokens() {
                              static_cast<unsigned long long>(token->request_id),
                              static_cast<unsigned long long>(token->refs), token->terminal ? 1 : 0,
                              token->job_refs, token->async_refs,
-                             JS_IsJobPendingWithContext(JS_GetRuntime(ctx_), token) ? 1 : 0,
-                             static_cast<void*>(token));
+                             is_job_pending_for_token(token) ? 1 : 0, static_cast<void*>(token));
             }
             enter_poison(token->terminal ? "terminal continuation leak"
                                          : "detached resource after response end");
@@ -1599,6 +1597,19 @@ bool WorkerRuntime::reclaim_settle_window_open(const RequestToken* token) const 
 // for both hard and soft reclaims; the poison then lands before the
 // timer fires and the terminalized token makes the continuation's
 // capability call throw (require_active_request).
+bool WorkerRuntime::is_job_pending_for_token(const RequestToken* token) const {
+    if (!token || !ctx_)
+        return false;
+    JSRuntime* rt = JS_GetRuntime(ctx_);
+    if (JS_IsJobPendingWithContext(rt, const_cast<RequestToken*>(token)) != 0) {
+        return true;
+    }
+    if (node_compat_) {
+        return node_compat_->has_pending_tagged_job(rt, token);
+    }
+    return false;
+}
+
 bool WorkerRuntime::defer_reclaim_while_live(RequestToken* token) {
     if (!reclaim_settle_window_open(token)) {
         return false;
@@ -1606,7 +1617,7 @@ bool WorkerRuntime::defer_reclaim_while_live(RequestToken* token) {
     // Per-request, not runtime-global: unrelated requests' pending jobs
     // must not keep deferring this token's poison decision (an 80ms
     // detached timer otherwise rides on other traffic's job queue).
-    return token != NULL && JS_IsJobPendingWithContext(JS_GetRuntime(ctx_), token) != 0;
+    return token != NULL && is_job_pending_for_token(token);
 }
 
 void WorkerRuntime::erase_response(ResponseMap::iterator it) {

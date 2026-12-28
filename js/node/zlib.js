@@ -495,6 +495,7 @@ export function initNodeZlibModule(P, native, globalsState) {
     this._bytesWritten = 0;
     this._endedDecompress = false;
     this._resumeStep = null;
+    this._resumeCb = null;
     this._handle = native.zlibStreamCreate(mode, parsed);
     this._zlibHandle = this._handle;
   }
@@ -503,6 +504,7 @@ export function initNodeZlibModule(P, native, globalsState) {
     if (this._resumeStep) {
       const step = this._resumeStep;
       this._resumeStep = null;
+      this._resumeCb = null;
       step();
       return;
     }
@@ -599,11 +601,13 @@ export function initNodeZlibModule(P, native, globalsState) {
           if (!wantMore) {
             // Backpressure pause: resume only when downstream calls _read().
             this._resumeStep = step;
+            this._resumeCb = cb;
             return;
           }
         }
       } catch (err) {
         this._resumeStep = null;
+        this._resumeCb = null;
         this._releaseZlibHandle();
         cb(err);
       }
@@ -617,11 +621,33 @@ export function initNodeZlibModule(P, native, globalsState) {
       return;
     }
     const bytes = toBufferSource(chunk, 'chunk', true);
-    const isQueuedFlush = bytes.length === 0 && this._pendingFlushes.length > 0;
-    let flag = isQueuedFlush ? P.arrayShift(this._pendingFlushes) : this._flushFlag;
+    const queuedOp =
+      bytes.length === 0 && this._pendingFlushes.length > 0
+        ? P.arrayShift(this._pendingFlushes)
+        : undefined;
+    const isQueuedParams = queuedOp !== undefined && typeof queuedOp === 'object';
+    const isQueuedFlush = queuedOp !== undefined && !isQueuedParams;
+    let flag = isQueuedFlush ? queuedOp : this._flushFlag;
     native.enqueueNextTick(() => {
       if (this._closed || !this._handle || this.destroyed) {
         cb();
+        return;
+      }
+      if (isQueuedParams) {
+        try {
+          const res = native.zlibStreamParams(this._handle, queuedOp.level, queuedOp.strategy);
+          if (res) {
+            this._bytesWritten = res.bytesWritten;
+            const out = wrapArrayBuffer(res.buf);
+            if (out.length > 0 && !this.destroyed) {
+              this._pushChunked(out);
+            }
+          }
+          cb();
+        } catch (err) {
+          this._releaseZlibHandle();
+          cb(err);
+        }
         return;
       }
       if (this._endedDecompress) {
@@ -667,6 +693,7 @@ export function initNodeZlibModule(P, native, globalsState) {
 
   ZlibBase.prototype._releaseZlibHandle = function _releaseZlibHandle() {
     this._resumeStep = null;
+    this._resumeCb = null;
     if (!this._closed) {
       this._closed = true;
       this._zlibClosed = true;
@@ -688,12 +715,17 @@ export function initNodeZlibModule(P, native, globalsState) {
     checkFiniteRange(strategy, 'strategy', 0, 4);
     this._level = level;
     this._strategy = strategy;
-    if (!this._closed && this._handle) {
-      native.zlibStreamParams(this._handle, level, strategy);
+    if (this._closed || !this._handle || this.destroyed) {
+      if (typeof callback === 'function') invokeAsyncCallback(callback, undefined, undefined, 1);
+      return;
     }
-    if (typeof callback === 'function') {
-      invokeAsyncCallback(callback, undefined, undefined, 1);
+    const ws = this._writableState;
+    if (ws && (ws.ended || ws.ending)) {
+      if (typeof callback === 'function') invokeAsyncCallback(callback, undefined, undefined, 1);
+      return;
     }
+    P.arrayPush(this._pendingFlushes, { level, strategy });
+    this.write(Buffer.alloc(0), '', typeof callback === 'function' ? callback : undefined);
   };
 
   ZlibBase.prototype.flush = function flush(kind, cb) {
@@ -723,9 +755,16 @@ export function initNodeZlibModule(P, native, globalsState) {
 
   ZlibBase.prototype.reset = function reset() {
     if (this._closed || !this._handle) return;
+    // PR32-R2-P1-2: Discard any paused pre-reset backpressure continuation cleanly.
+    const pendingCb = this._resumeCb;
+    this._resumeStep = null;
+    this._resumeCb = null;
     this._endedDecompress = false;
     this._bytesWritten = 0;
     native.zlibStreamReset(this._handle);
+    if (typeof pendingCb === 'function') {
+      pendingCb();
+    }
   };
 
   ZlibBase.prototype.close = function close(cb) {

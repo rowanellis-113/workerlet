@@ -811,6 +811,7 @@ class WorkerRuntime {
     void request_reclaim(RequestToken* token);
 
     bool reclaim_settle_window_open(const RequestToken* token) const;
+    bool is_job_pending_for_token(const RequestToken* token) const;
     bool defer_reclaim_while_live(RequestToken* token);
     void erase_response(ResponseMap::iterator it);
 

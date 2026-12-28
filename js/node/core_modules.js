@@ -27,6 +27,7 @@ export function initNodeCoreModules(P, native, globalsState) {
     native,
     globalsState.processModule.default,
     asyncHooksModule.AsyncResource,
+    globalsState.reportUncaughtCompatError,
   );
   if (globalsState.ProcessCtor && eventsModule.EventEmitter) {
     P.objectSetPrototypeOf(globalsState.ProcessCtor.prototype, eventsModule.EventEmitter.prototype);

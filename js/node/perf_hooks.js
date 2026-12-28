@@ -162,7 +162,7 @@ export function createPerfHooksModule(P, native, utilModule) {
         }
         const detOpt = P.getOpt(optionsOrName, 'detail');
         if (detOpt !== undefined) {
-          detail = detOpt;
+          detail = cloneDetail(detOpt);
         }
       }
       super(kInternalCtor, markName, 'mark', startTime, 0);
@@ -451,8 +451,8 @@ export function createPerfHooksModule(P, native, utilModule) {
 
   function cloneDetail(detail) {
     if (detail === undefined || detail === null) return null;
-    if (typeof globalThis.structuredClone === 'function') {
-      return globalThis.structuredClone(detail);
+    if (typeof P.structuredClone === 'function') {
+      return P.structuredClone(detail);
     }
     return detail;
   }
@@ -1213,6 +1213,24 @@ export function createPerfHooksModule(P, native, utilModule) {
       value: perfProps[k],
       writable: true,
       enumerable: true,
+      configurable: true,
+    });
+  }
+  // PR32-R2-P2-3: Align globalThis.Performance{Entry,Mark,Measure} with node:perf_hooks.
+  const globalPerfClasses = {
+    PerformanceEntry,
+    PerformanceMark,
+    PerformanceMeasure,
+    PerformanceResourceTiming,
+    PerformanceObserver,
+  };
+  const globalPerfKeys = objectKeys(globalPerfClasses);
+  for (let i = 0; i < globalPerfKeys.length; i++) {
+    const k = globalPerfKeys[i];
+    objectDefineProperty(globalThis, k, {
+      value: globalPerfClasses[k],
+      writable: true,
+      enumerable: false,
       configurable: true,
     });
   }

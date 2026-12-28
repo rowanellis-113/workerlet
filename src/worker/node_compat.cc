@@ -859,14 +859,7 @@ void WorkerNodeCompatState::shutdown(JSContext* ctx) {
     active_promise_hooks_by_generation_.clear();
     JS_FreeValue(active_ctx, promise_hook_js_cb_);
     promise_hook_js_cb_ = JS_UNDEFINED;
-    for (auto& kv : hook_tracker_by_gen_) {
-        JS_FreeValue(active_ctx, kv.second.last_init_promise);
-        JS_FreeValue(active_ctx, kv.second.last_resolve_promise);
-    }
     hook_tracker_by_gen_.clear();
-    for (auto& f : active_job_stack_) {
-        JS_FreeValue(active_ctx, f.promise);
-    }
     active_job_stack_.clear();
     ctx_ = nullptr;
 }
@@ -881,14 +874,7 @@ void WorkerNodeCompatState::clear_request_env(uint64_t token_generation) {
         }
         request_js_bag_by_generation_.erase(bag_it);
     }
-    auto ht_it = hook_tracker_by_gen_.find(token_generation);
-    if (ht_it != hook_tracker_by_gen_.end()) {
-        if (ctx_) {
-            JS_FreeValue(ctx_, ht_it->second.last_init_promise);
-            JS_FreeValue(ctx_, ht_it->second.last_resolve_promise);
-        }
-        hook_tracker_by_gen_.erase(ht_it);
-    }
+    hook_tracker_by_gen_.erase(token_generation);
     auto hook_it = active_promise_hooks_by_generation_.find(token_generation);
     if (hook_it != active_promise_hooks_by_generation_.end()) {
         const uint32_t count = hook_it->second;
@@ -902,7 +888,7 @@ void WorkerNodeCompatState::clear_request_env(uint64_t token_generation) {
 }
 
 WorkerNodeCompatState::PromiseJobEnvelope*
-WorkerNodeCompatState::capture_promise_job_envelope(JSContext* ctx, RequestToken* tok) {
+WorkerNodeCompatState::capture_promise_job_envelope(JSContext*, RequestToken* tok) {
     if (total_active_promise_hooks_ == 0) {
         return nullptr;
     }
@@ -915,34 +901,39 @@ WorkerNodeCompatState::capture_promise_job_envelope(JSContext* ctx, RequestToken
     if (in_non_promise_job_enqueue_ || suppress_promise_hooks_) {
         env->meta.is_promise = false;
         env->meta.emit_callbacks = false;
-        return env;
-    }
-    auto hit = active_promise_hooks_by_generation_.find(gen);
-    if (hit == active_promise_hooks_by_generation_.end() || hit->second == 0) {
-        env->meta.is_promise = false;
-        env->meta.emit_callbacks = false;
-        return env;
-    }
-    env->meta.is_promise = true;
-    auto tit = hook_tracker_by_gen_.find(gen);
-    if (tit != hook_tracker_by_gen_.end()) {
-        PerGenHookTracker& tr = tit->second;
-        if (tr.last_hook_was_init && !JS_IsUndefined(tr.last_init_promise)) {
-            env->meta.promise = JS_DupValue(ctx, tr.last_init_promise);
-            env->meta.emit_callbacks = tr.last_init_had_parent;
-        } else if (!JS_IsUndefined(tr.last_resolve_promise)) {
-            env->meta.promise = JS_DupValue(ctx, tr.last_resolve_promise);
-            env->meta.emit_callbacks = !(JS_IsObject(tr.last_init_promise) &&
-                                         JS_VALUE_GET_PTR(tr.last_init_promise) ==
-                                             JS_VALUE_GET_PTR(tr.last_resolve_promise) &&
-                                         !tr.last_init_had_parent);
-        } else {
-            env->meta.promise = JS_UNDEFINED;
-            env->meta.emit_callbacks = true;
-        }
+        env->meta.async_id = 0;
     } else {
-        env->meta.promise = JS_UNDEFINED;
-        env->meta.emit_callbacks = true;
+        auto hit = active_promise_hooks_by_generation_.find(gen);
+        if (hit == active_promise_hooks_by_generation_.end() || hit->second == 0) {
+            env->meta.is_promise = false;
+            env->meta.emit_callbacks = false;
+            env->meta.async_id = 0;
+        } else {
+            env->meta.is_promise = true;
+            auto tit = hook_tracker_by_gen_.find(gen);
+            if (tit != hook_tracker_by_gen_.end()) {
+                PerGenHookTracker& tr = tit->second;
+                if (tr.last_hook_was_init && tr.last_init_async_id != 0) {
+                    env->meta.async_id = tr.last_init_async_id;
+                    env->meta.emit_callbacks = tr.last_init_had_parent;
+                } else if (tr.last_resolve_async_id != 0) {
+                    env->meta.async_id = tr.last_resolve_async_id;
+                    env->meta.emit_callbacks =
+                        !(tr.last_init_promise_ptr != 0 &&
+                          tr.last_init_promise_ptr == tr.last_resolve_promise_ptr &&
+                          !tr.last_init_had_parent);
+                } else {
+                    env->meta.async_id = 0;
+                    env->meta.emit_callbacks = true;
+                }
+            } else {
+                env->meta.async_id = 0;
+                env->meta.emit_callbacks = true;
+            }
+        }
+    }
+    if (tok) {
+        live_envelopes_by_token_[tok].push_back(env);
     }
     return env;
 }
@@ -950,11 +941,39 @@ WorkerNodeCompatState::capture_promise_job_envelope(JSContext* ctx, RequestToken
 void WorkerNodeCompatState::release_promise_job_envelope(PromiseJobEnvelope* env) {
     if (!env)
         return;
-    if (ctx_ && !JS_IsUndefined(env->meta.promise)) {
-        JS_FreeValue(ctx_, env->meta.promise);
-        env->meta.promise = JS_UNDEFINED;
+    if (env->token) {
+        auto it = live_envelopes_by_token_.find(env->token);
+        if (it != live_envelopes_by_token_.end()) {
+            auto& vec = it->second;
+            for (size_t i = 0; i < vec.size(); ++i) {
+                if (vec[i] == env) {
+                    vec[i] = vec.back();
+                    vec.pop_back();
+                    break;
+                }
+            }
+            if (vec.empty()) {
+                live_envelopes_by_token_.erase(it);
+            }
+        }
     }
     delete env;
+}
+
+bool WorkerNodeCompatState::has_pending_tagged_job(JSRuntime* rt, const RequestToken* token) const {
+    if (!rt || !token)
+        return false;
+    auto it = live_envelopes_by_token_.find(token);
+    if (it == live_envelopes_by_token_.end())
+        return false;
+    for (PromiseJobEnvelope* env : it->second) {
+        void* tagged =
+            reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(env) | static_cast<uintptr_t>(1));
+        if (JS_IsJobPendingWithContext(rt, tagged)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void WorkerNodeCompatState::on_job_enter(JSContext* ctx, PromiseJobEnvelope* env) {
@@ -964,12 +983,12 @@ void WorkerNodeCompatState::on_job_enter(JSContext* ctx, PromiseJobEnvelope* env
     if (env) {
         frame.is_promise = env->meta.is_promise;
         frame.emit_callbacks = env->meta.emit_callbacks;
-        frame.promise = JS_DupValue(ctx, env->meta.promise);
+        frame.async_id = env->meta.async_id;
     } else {
         // Pre-hook job (captured when no hooks were active): treat as anonymous promise job.
         frame.is_promise = true;
         frame.emit_callbacks = true;
-        frame.promise = JS_UNDEFINED;
+        frame.async_id = 0;
     }
     JSRuntime* rt = JS_GetRuntime(ctx);
     if (!JS_IsHardUnwindActive(rt) && frame.is_promise && total_active_promise_hooks_ > 0 &&
@@ -982,7 +1001,7 @@ void WorkerNodeCompatState::on_job_enter(JSContext* ctx, PromiseJobEnvelope* env
             JSValue saved_exc = had_exc ? JS_GetException(ctx) : JS_UNDEFINED;
             JSValue argv[3] = {
                 JS_NewInt32(ctx, frame.emit_callbacks ? 4 : 6),
-                JS_DupValue(ctx, frame.promise),
+                JS_NewUint32(ctx, frame.async_id),
                 JS_UNDEFINED,
             };
             JSValue res = JS_Call(ctx, promise_hook_js_cb_, JS_UNDEFINED, 3, argv);
@@ -1027,7 +1046,7 @@ void WorkerNodeCompatState::on_job_leave(JSContext* ctx) {
             JSValue saved_exc = had_exc ? JS_GetException(ctx) : JS_UNDEFINED;
             JSValue argv[3] = {
                 JS_NewInt32(ctx, frame.emit_callbacks ? 5 : 7),
-                JS_DupValue(ctx, frame.promise),
+                JS_NewUint32(ctx, frame.async_id),
                 JS_UNDEFINED,
             };
             JSValue res = JS_Call(ctx, promise_hook_js_cb_, JS_UNDEFINED, 3, argv);
@@ -1051,7 +1070,6 @@ void WorkerNodeCompatState::on_job_leave(JSContext* ctx) {
             in_promise_hook_dispatch_ = false;
         }
     }
-    JS_FreeValue(ctx, frame.promise);
 }
 
 bool WorkerNodeCompatState::set_promise_hook_handler(JSContext* ctx, JSValueConst fn) {
@@ -1083,12 +1101,7 @@ void WorkerNodeCompatState::release_promise_hook(JSContext* ctx) {
     it->second -= 1;
     if (it->second == 0) {
         active_promise_hooks_by_generation_.erase(it);
-        auto ht_it = hook_tracker_by_gen_.find(gen);
-        if (ht_it != hook_tracker_by_gen_.end()) {
-            JS_FreeValue(ctx, ht_it->second.last_init_promise);
-            JS_FreeValue(ctx, ht_it->second.last_resolve_promise);
-            hook_tracker_by_gen_.erase(ht_it);
-        }
+        hook_tracker_by_gen_.erase(gen);
     }
     if (total_active_promise_hooks_ > 0) {
         total_active_promise_hooks_ -= 1;
@@ -1114,18 +1127,8 @@ void WorkerNodeCompatState::on_promise_hook(JSContext* ctx, JSPromiseHookType ty
     auto it = self->active_promise_hooks_by_generation_.find(gen);
     if (it == self->active_promise_hooks_by_generation_.end() || it->second == 0)
         return;
-    PerGenHookTracker& tr = self->hook_tracker_by_gen_[gen];
-    if (type == JS_PROMISE_HOOK_INIT) {
-        JS_FreeValue(ctx, tr.last_init_promise);
-        tr.last_init_promise = JS_DupValue(ctx, promise);
-        tr.last_init_had_parent = !JS_IsUndefined(parent_promise) && !JS_IsNull(parent_promise);
-        tr.last_hook_was_init = true;
-    } else if (type == JS_PROMISE_HOOK_RESOLVE) {
-        JS_FreeValue(ctx, tr.last_resolve_promise);
-        tr.last_resolve_promise = JS_DupValue(ctx, promise);
-        tr.last_hook_was_init = false;
-    } else if ((type == JS_PROMISE_HOOK_BEFORE || type == JS_PROMISE_HOOK_AFTER) &&
-               !self->active_job_stack_.empty()) {
+    if ((type == JS_PROMISE_HOOK_BEFORE || type == JS_PROMISE_HOOK_AFTER) &&
+        !self->active_job_stack_.empty()) {
         self->active_job_stack_.back().native_saw_before = true;
     }
     self->in_promise_hook_dispatch_ = true;
@@ -1142,13 +1145,31 @@ void WorkerNodeCompatState::on_promise_hook(JSContext* ctx, JSPromiseHookType ty
     JS_FreeValue(ctx, argv[0]);
     JS_FreeValue(ctx, argv[1]);
     JS_FreeValue(ctx, argv[2]);
+    uint32_t assigned_id = 0;
     if (JS_IsException(res)) {
         if (!JS_IsHardUnwindActive(rt)) {
             JSValue exc = JS_GetException(ctx);
             JS_FreeValue(ctx, exc);
         }
     } else {
+        if ((type == JS_PROMISE_HOOK_INIT || type == JS_PROMISE_HOOK_RESOLVE) && JS_IsNumber(res)) {
+            (void)JS_ToUint32(ctx, &assigned_id, res);
+        }
         JS_FreeValue(ctx, res);
+    }
+    if (type == JS_PROMISE_HOOK_INIT) {
+        PerGenHookTracker& tr = self->hook_tracker_by_gen_[gen];
+        tr.last_init_async_id = assigned_id;
+        tr.last_init_promise_ptr =
+            JS_IsObject(promise) ? reinterpret_cast<uintptr_t>(JS_VALUE_GET_PTR(promise)) : 0;
+        tr.last_init_had_parent = !JS_IsUndefined(parent_promise) && !JS_IsNull(parent_promise);
+        tr.last_hook_was_init = true;
+    } else if (type == JS_PROMISE_HOOK_RESOLVE) {
+        PerGenHookTracker& tr = self->hook_tracker_by_gen_[gen];
+        tr.last_resolve_async_id = assigned_id;
+        tr.last_resolve_promise_ptr =
+            JS_IsObject(promise) ? reinterpret_cast<uintptr_t>(JS_VALUE_GET_PTR(promise)) : 0;
+        tr.last_hook_was_init = false;
     }
     if (had_exc) {
         if (!JS_IsHardUnwindActive(rt)) {

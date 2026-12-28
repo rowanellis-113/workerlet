@@ -96,6 +96,7 @@ export function captureNodePrimordials() {
     URL: globalThis.URL,
     URLSearchParams: globalThis.URLSearchParams,
     URLPattern: globalThis.URLPattern,
+    structuredClone: globalThis.structuredClone,
     TextEncoder: globalThis.TextEncoder,
     TextDecoder: globalThis.TextDecoder,
     AbortController: globalThis.AbortController,

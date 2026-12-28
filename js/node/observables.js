@@ -29,10 +29,14 @@ export function createObservableModules(P, native, globalTimers) {
   const processObj = globalTimers.processModule ? globalTimers.processModule.default : null;
 
   function deferChannelError(err) {
-    // PR31-P0-3: use native.enqueueNextTick directly (PROTO-ISO-01), only deliver
-    // to same-request 'uncaughtException' listeners, and route unhandled errors to
-    // reportError() so settled/top-level scopes never kill the Worker via TJS_Stop.
+    // PR31-P0-3 & PR32-R2-P1-7: use native.enqueueNextTick directly (PROTO-ISO-01) and
+    // delegate to globals.js reportUncaughtCompatError so process.setUncaughtExceptionCaptureCallback
+    // and same-request 'uncaughtException' listeners both fire without killing the Worker.
     native.enqueueNextTick(() => {
+      if (typeof globalTimers.reportUncaughtCompatError === 'function') {
+        globalTimers.reportUncaughtCompatError(err);
+        return;
+      }
       if (processObj && processObj.emit('uncaughtException', err)) {
         return;
       }
@@ -63,6 +67,7 @@ export function createObservableModules(P, native, globalTimers) {
         hooks: [],
         promiseIds: new P.WeakMap(),
         promiseTriggers: new P.WeakMap(),
+        asyncTriggerById: new MapCtor(),
         destroyQueue: [],
         destroyScheduled: false,
       };
@@ -164,7 +169,9 @@ export function createObservableModules(P, native, globalTimers) {
             : currentExecutionAsyncId();
         P.weakMapSet(st.promiseIds, promise, id);
         P.weakMapSet(st.promiseTriggers, promise, triggerId);
+        mapSet(st.asyncTriggerById, id, triggerId);
         emitHookInit(st, id, 'PROMISE', triggerId, promise);
+        return id;
       } else if (type === 1) {
         // JS_PROMISE_HOOK_BEFORE
         let id = P.weakMapGet(st.promiseIds, promise);
@@ -174,6 +181,7 @@ export function createObservableModules(P, native, globalTimers) {
           triggerId = currentExecutionAsyncId();
           P.weakMapSet(st.promiseIds, promise, id);
           P.weakMapSet(st.promiseTriggers, promise, triggerId);
+          mapSet(st.asyncTriggerById, id, triggerId);
         }
         arrayPush(st.idStack, id);
         arrayPush(st.triggerStack, triggerId || 0);
@@ -200,33 +208,18 @@ export function createObservableModules(P, native, globalTimers) {
           P.weakMapSet(st.promiseIds, promise, id);
         }
         emitHookPromiseResolve(st, id);
+        return id;
       } else if (type === 4 || type === 6) {
-        // PROMISE_JOB_BEFORE (4 = emit callbacks, 6 = idStack only)
-        let id;
-        let triggerId = 0;
-        if (promise !== undefined && promise !== null) {
-          id = P.weakMapGet(st.promiseIds, promise);
-          triggerId = P.weakMapGet(st.promiseTriggers, promise) || 0;
-          if (id === undefined) {
-            id = st.nextAsyncId++;
-            triggerId = currentExecutionAsyncId();
-            P.weakMapSet(st.promiseIds, promise, id);
-            P.weakMapSet(st.promiseTriggers, promise, triggerId);
-          }
-        } else {
-          id = st.nextAsyncId++;
-          triggerId = currentExecutionAsyncId();
-        }
+        // PROMISE_JOB_BEFORE (4 = emit callbacks, 6 = idStack only; `promise` arg is POD asyncId)
+        const id = typeof promise === 'number' && promise > 0 ? promise : st.nextAsyncId++;
+        const triggerId = mapGet(st.asyncTriggerById, id) || currentExecutionAsyncId();
         arrayPush(st.idStack, id);
         arrayPush(st.triggerStack, triggerId);
-        arrayPush(st.resourceStack, promise !== undefined ? promise : {});
+        arrayPush(st.resourceStack, {});
         if (type === 4) emitHookBefore(st, id);
       } else if (type === 5 || type === 7) {
-        // PROMISE_JOB_AFTER (5 = emit callbacks, 7 = idStack only)
-        let id;
-        if (promise !== undefined && promise !== null) {
-          id = P.weakMapGet(st.promiseIds, promise);
-        }
+        // PROMISE_JOB_AFTER (5 = emit callbacks, 7 = idStack only; `promise` arg is POD asyncId)
+        let id = typeof promise === 'number' && promise > 0 ? promise : undefined;
         if (st.idStack.length > 1) {
           const topId = P.arrayPop(st.idStack);
           P.arrayPop(st.triggerStack);
@@ -253,7 +246,9 @@ export function createObservableModules(P, native, globalTimers) {
         return { id, triggerId };
       },
       before(id, triggerId, resource) {
-        const st = getHookState(false);
+        // PR32-R2-P1-7: Lazily allocate request hook state so executionAsyncResource()
+        // observes the active Timeout/Immediate even without createHook().enable().
+        const st = getHookState(true);
         if (!st) return;
         const effectiveId = id > 0 ? id : st.nextAsyncId++;
         arrayPush(st.idStack, effectiveId);
@@ -311,8 +306,9 @@ export function createObservableModules(P, native, globalTimers) {
         }
         const curGen = native.currentRequestGeneration();
         if (rec.enabled && rec.enabledGen === curGen) return hook;
-        native.acquirePromiseHook();
+        // PR32-R2-P2-1: Allocate JS hook state before acquiring native promise hook refcount.
         const st = getHookState(true);
+        native.acquirePromiseHook();
         rec.enabled = true;
         rec.enabledGen = curGen;
         arrayPush(st.hooks, rec);
@@ -584,36 +580,63 @@ export function createObservableModules(P, native, globalTimers) {
   };
   asyncHooksModule.default = asyncHooksModule;
 
-  // ---- node:diagnostics_channel (PR32-P1-8: per-RequestToken isolated registry) ----
+  // ---- node:diagnostics_channel (PR32-R2-P1-3: canonical Channel + per-RequestToken isolation) ----
+  // Top-level module evaluation registers base subscribers/stores on the canonical Channel so
+  // APM/logger hooks remain visible across all requests; in-request subscriptions live in
+  // native.getRequestBag().dcState (keyed by Channel) so cached Channel handles NEVER leak
+  // subscribers or stores across requests.
   const kMaxDiagnosticsChannels = 4096;
-  const topLevelChannelsRegistry = new MapCtor();
+  const canonicalChannels = new MapCtor();
 
-  function getChannelsRegistry(create) {
+  function getRequestDcEntry(ch, create) {
+    if (!native.isRequestActive()) return null;
     const bag = native.getRequestBag(create);
-    if (!bag) return create ? topLevelChannelsRegistry : null;
-    if (!bag.diagnosticsChannels) {
+    if (!bag) return null;
+    if (!bag.dcState) {
       if (!create) return null;
-      bag.diagnosticsChannels = new MapCtor();
+      bag.dcState = new MapCtor();
     }
-    return bag.diagnosticsChannels;
+    let entry = mapGet(bag.dcState, ch);
+    if (!entry) {
+      if (!create) return null;
+      entry = { subscribers: [], stores: [] };
+      mapSet(bag.dcState, ch, entry);
+    }
+    return entry;
   }
 
-  function evictInactiveChannelsIfFull(reg) {
-    if (P.mapSizeGet(reg) < kMaxDiagnosticsChannels) return;
-    P.mapForEach(reg, (ch, key) => {
-      if (!ch.hasSubscribers) mapDelete(reg, key);
+  function evictInactiveChannelsIfFull() {
+    if (P.mapSizeGet(canonicalChannels) < kMaxDiagnosticsChannels) return;
+    P.mapForEach(canonicalChannels, (ch, key) => {
+      if (!ch.hasSubscribers) mapDelete(canonicalChannels, key);
     });
+  }
+
+  function ensureChannelRegistered(ch) {
+    if (!mapHas(canonicalChannels, ch.name)) {
+      evictInactiveChannelsIfFull();
+      if (P.mapSizeGet(canonicalChannels) >= kMaxDiagnosticsChannels) {
+        throw createNodeError(
+          'ERR_OUT_OF_RANGE',
+          'diagnostics_channel registry capacity exceeded',
+          P.RangeError,
+        );
+      }
+      mapSet(canonicalChannels, ch.name, ch);
+    }
   }
 
   class Channel {
     constructor(name) {
       this.name = name;
-      this._subscribers = [];
-      this._stores = [];
+      this._baseSubscribers = [];
+      this._baseStores = [];
     }
 
     get hasSubscribers() {
-      return this._subscribers.length > 0 || this._stores.length > 0;
+      if (this._baseSubscribers.length > 0 || this._baseStores.length > 0) return true;
+      const req = getRequestDcEntry(this, false);
+      return Boolean(req && (req.subscribers.length > 0 || req.stores.length > 0));
     }
 
     subscribe(subscription) {
@@ -624,34 +647,42 @@ export function createObservableModules(P, native, globalTimers) {
           TypeErrorCtor,
         );
       }
-      const reg = getChannelsRegistry(true);
-      if (!mapHas(reg, this.name)) {
-        evictInactiveChannelsIfFull(reg);
-        if (P.mapSizeGet(reg) >= kMaxDiagnosticsChannels) {
-          throw createNodeError(
-            'ERR_OUT_OF_RANGE',
-            'diagnostics_channel registry capacity exceeded',
-            P.RangeError,
-          );
-        }
-        mapSet(reg, this.name, this);
+      ensureChannelRegistered(this);
+      if (native.isRequestActive()) {
+        arrayPush(getRequestDcEntry(this, true).subscribers, subscription);
+      } else {
+        arrayPush(this._baseSubscribers, subscription);
       }
-      arrayPush(this._subscribers, subscription);
     }
 
     unsubscribe(subscription) {
-      const idx = arrayIndexOf(this._subscribers, subscription);
+      if (native.isRequestActive()) {
+        const req = getRequestDcEntry(this, false);
+        if (!req) return false;
+        const idx = arrayIndexOf(req.subscribers, subscription);
+        if (idx === -1) return false;
+        arraySplice(req.subscribers, idx, 1);
+        return true;
+      }
+      const idx = arrayIndexOf(this._baseSubscribers, subscription);
       if (idx === -1) return false;
-      arraySplice(this._subscribers, idx, 1);
-      const reg = getChannelsRegistry(false);
-      if (!this.hasSubscribers && reg && mapGet(reg, this.name) === this) {
-        mapDelete(reg, this.name);
+      arraySplice(this._baseSubscribers, idx, 1);
+      if (!this.hasSubscribers && mapGet(canonicalChannels, this.name) === this) {
+        mapDelete(canonicalChannels, this.name);
       }
       return true;
     }
 
     publish(message) {
-      const subs = arraySlice(this._subscribers);
+      const req = getRequestDcEntry(this, false);
+      const baseSubs = this._baseSubscribers;
+      const reqSubs = req ? req.subscribers : null;
+      if (baseSubs.length === 0 && (!reqSubs || reqSubs.length === 0)) return;
+      const subs = [];
+      for (let i = 0; i < baseSubs.length; i++) arrayPush(subs, baseSubs[i]);
+      if (reqSubs) {
+        for (let i = 0; i < reqSubs.length; i++) arrayPush(subs, reqSubs[i]);
+      }
       for (let i = 0; i < subs.length; i++) {
         try {
           subs[i](message, this.name);
@@ -662,28 +693,31 @@ export function createObservableModules(P, native, globalTimers) {
     }
 
     bindStore(store, transform) {
-      const reg = getChannelsRegistry(true);
-      if (!mapHas(reg, this.name)) {
-        evictInactiveChannelsIfFull(reg);
-        if (P.mapSizeGet(reg) >= kMaxDiagnosticsChannels) {
-          throw createNodeError(
-            'ERR_OUT_OF_RANGE',
-            'diagnostics_channel registry capacity exceeded',
-            P.RangeError,
-          );
-        }
-        mapSet(reg, this.name, this);
+      ensureChannelRegistered(this);
+      if (native.isRequestActive()) {
+        arrayPush(getRequestDcEntry(this, true).stores, { store, transform });
+      } else {
+        arrayPush(this._baseStores, { store, transform });
       }
-      arrayPush(this._stores, { store, transform });
     }
 
     unbindStore(store) {
-      for (let i = 0; i < this._stores.length; i++) {
-        if (this._stores[i].store === store) {
-          arraySplice(this._stores, i, 1);
-          const reg = getChannelsRegistry(false);
-          if (!this.hasSubscribers && reg && mapGet(reg, this.name) === this) {
-            mapDelete(reg, this.name);
+      if (native.isRequestActive()) {
+        const req = getRequestDcEntry(this, false);
+        if (!req) return false;
+        for (let i = 0; i < req.stores.length; i++) {
+          if (req.stores[i].store === store) {
+            arraySplice(req.stores, i, 1);
+            return true;
+          }
+        }
+        return false;
+      }
+      for (let i = 0; i < this._baseStores.length; i++) {
+        if (this._baseStores[i].store === store) {
+          arraySplice(this._baseStores, i, 1);
+          if (!this.hasSubscribers && mapGet(canonicalChannels, this.name) === this) {
+            mapDelete(canonicalChannels, this.name);
           }
           return true;
         }
@@ -692,7 +726,12 @@ export function createObservableModules(P, native, globalTimers) {
     }
 
     runStores(context, fn, thisArg, ...args) {
-      const stores = arraySlice(this._stores);
+      const req = getRequestDcEntry(this, false);
+      const stores = [];
+      for (let i = 0; i < this._baseStores.length; i++) arrayPush(stores, this._baseStores[i]);
+      if (req) {
+        for (let i = 0; i < req.stores.length; i++) arrayPush(stores, req.stores[i]);
+      }
       let idx = 0;
       const next = () => {
         if (idx >= stores.length) {
@@ -719,11 +758,10 @@ export function createObservableModules(P, native, globalTimers) {
     if (typeof name !== 'string' && typeof name !== 'symbol') {
       throw invalidArgType('name', 'string or symbol', name);
     }
-    const reg = getChannelsRegistry(true);
-    let ch = mapGet(reg, name);
+    let ch = mapGet(canonicalChannels, name);
     if (!ch) {
-      evictInactiveChannelsIfFull(reg);
-      if (P.mapSizeGet(reg) >= kMaxDiagnosticsChannels) {
+      evictInactiveChannelsIfFull();
+      if (P.mapSizeGet(canonicalChannels) >= kMaxDiagnosticsChannels) {
         throw createNodeError(
           'ERR_OUT_OF_RANGE',
           'diagnostics_channel registry capacity exceeded',
@@ -731,14 +769,13 @@ export function createObservableModules(P, native, globalTimers) {
         );
       }
       ch = new Channel(name);
-      mapSet(reg, name, ch);
+      mapSet(canonicalChannels, name, ch);
     }
     return ch;
   }
 
   function hasSubscribers(name) {
-    const reg = getChannelsRegistry(false);
-    const ch = reg ? mapGet(reg, name) : undefined;
+    const ch = mapGet(canonicalChannels, name);
     return ch ? ch.hasSubscribers : false;
   }
 
@@ -747,8 +784,7 @@ export function createObservableModules(P, native, globalTimers) {
   }
 
   function unsubscribe(name, onMessage) {
-    const reg = getChannelsRegistry(false);
-    const ch = reg ? mapGet(reg, name) : undefined;
+    const ch = mapGet(canonicalChannels, name);
     return ch ? ch.unsubscribe(onMessage) : false;
   }
 

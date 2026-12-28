@@ -155,6 +155,8 @@ JSValue throw_coded_error(JSContext* ctx, const char* code, const char* msg, boo
         err = JS_GetException(ctx);
     } else {
         err = JS_NewError(ctx);
+        if (JS_IsException(err))
+            return JS_EXCEPTION;
         if (JS_IsObject(err)) {
             JS_DefinePropertyValueStr(ctx, err, "message", JS_NewString(ctx, msg),
                                       JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
@@ -536,9 +538,10 @@ struct ZlibStreamState {
                                              "Failed to initialize Zstd decompressor");
                 return false;
             }
-            // Cap sliding window allocation to 8 MiB (2^23) by default to prevent
-            // 128 MiB-1 GiB header window bombs before output quota checks run.
-            constexpr int32_t kMaxZstdWindowLog = 23;
+            // PR32-R2-P1-1: Cap Zstd decoder windowLog at 27 (ZSTD_WINDOWLOG_LIMIT_DEFAULT,
+            // 128 MiB) so levels 20-22 self-round-trip within QuickJS js_heap_limit while
+            // rejecting 256 MiB - 2 GiB large-window header bombs.
+            constexpr int32_t kMaxZstdWindowLog = 27;
             (void)ZSTD_DCtx_setParameter(zstd_dctx, ZSTD_d_windowLogMax, kMaxZstdWindowLog);
             for (size_t i = 0; i < params_count; ++i) {
                 if (params_buf[i].key == ZSTD_d_windowLogMax &&
@@ -666,6 +669,17 @@ struct ZlibStreamState {
         JSValue err = JS_UNDEFINED;
         QjsByteBuffer output(rt);
         uint8_t chunk[kChunkBytes];
+        // PR32-R2-P0-4: Always clear zstrm I/O pointers on every exit path so subsequent
+        // deflateParams() never writes through a dangling stack buffer pointer.
+        struct ZStreamIoResetGuard {
+            z_stream* s;
+            ~ZStreamIoResetGuard() {
+                s->next_in = Z_NULL;
+                s->avail_in = 0;
+                s->next_out = Z_NULL;
+                s->avail_out = 0;
+            }
+        } io_guard{&zstrm};
 
         if (z_is_deflate) {
             if (stream_ended)
@@ -1232,14 +1246,42 @@ JSValue js_zlib_stream_params(JSContext* ctx, JSValueConst, int argc, JSValueCon
     if (!st->closed && st->z_init && st->z_is_deflate) {
         st->level = level;
         st->strategy = strategy;
-        const int rc = deflateParams(&st->zstrm, level, strategy);
-        if (rc != Z_OK && rc != Z_BUF_ERROR) {
+        QjsByteBuffer output(st->rt);
+        uint8_t chunk[kChunkBytes];
+        struct ZStreamIoResetGuard {
+            z_stream* s;
+            ~ZStreamIoResetGuard() {
+                s->next_in = Z_NULL;
+                s->avail_in = 0;
+                s->next_out = Z_NULL;
+                s->avail_out = 0;
+            }
+        } io_guard{&st->zstrm};
+        JSValue err = JS_UNDEFINED;
+        while (true) {
+            st->zstrm.next_in = Z_NULL;
+            st->zstrm.avail_in = 0;
+            st->zstrm.next_out = chunk;
+            st->zstrm.avail_out = static_cast<uInt>(sizeof(chunk));
+            const int rc = deflateParams(&st->zstrm, level, strategy);
+            const size_t produced = sizeof(chunk) - st->zstrm.avail_out;
+            if (!st->append_quota_checked(output, chunk, produced, ctx, &err))
+                return err;
+            if (rc == Z_OK)
+                break;
+            if (rc == Z_BUF_ERROR) {
+                if (produced > 0)
+                    continue;
+                break;
+            }
             return throw_coded_error(ctx, zlib_err_code_str(rc),
                                      st->zstrm.msg ? st->zstrm.msg : "deflateParams failed", false,
                                      rc, true);
         }
+        return st->make_result(ctx, output, st->stream_ended);
     }
-    return JS_UNDEFINED;
+    QjsByteBuffer empty(st->rt);
+    return st->make_result(ctx, empty, st->stream_ended);
 }
 
 JSValue js_zlib_stream_reset(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {

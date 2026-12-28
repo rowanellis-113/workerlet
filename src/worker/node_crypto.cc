@@ -2113,6 +2113,17 @@ bool derive_okp_public_from_private(KeyFamily fam, const std::vector<uint8_t>& p
     }
     if ((fam == KeyFamily::kX25519 && priv.size() == 32u) ||
         (fam == KeyFamily::kX448 && priv.size() == 56u)) {
+        // PR32-R2-P1-5: Clamp a temporary copy per RFC 7748 before passing to mbedtls_ecp_mul
+        // so unclamped PKCS#8 / JWK private keys are accepted while preserving raw seed in okp_priv.
+        std::vector<uint8_t> clamped(priv);
+        ZeroizeGuard clamped_guard(clamped.data(), clamped.size());
+        if (fam == KeyFamily::kX25519) {
+            clamped[0] &= 248u;
+            clamped[31] = static_cast<uint8_t>((clamped[31] & 127u) | 64u);
+        } else {
+            clamped[0] &= 252u;
+            clamped[55] |= 128u;
+        }
         const mbedtls_ecp_group_id gid =
             (fam == KeyFamily::kX25519) ? MBEDTLS_ECP_DP_CURVE25519 : MBEDTLS_ECP_DP_CURVE448;
         mbedtls_ecp_group grp;
@@ -2122,7 +2133,7 @@ bool derive_okp_public_from_private(KeyFamily fam, const std::vector<uint8_t>& p
         mbedtls_mpi_init(&d);
         mbedtls_ecp_point_init(&Q);
         bool ok = (mbedtls_ecp_group_load(&grp, gid) == 0) &&
-                  (mbedtls_mpi_read_binary_le(&d, priv.data(), priv.size()) == 0) &&
+                  (mbedtls_mpi_read_binary_le(&d, clamped.data(), clamped.size()) == 0) &&
                   (mbedtls_ecp_mul(&grp, &Q, &d, &grp.G, mbedtls_os_rng, nullptr) == 0);
         if (ok) {
             pub_out->assign(priv.size(), 0u);
@@ -2135,6 +2146,264 @@ bool derive_okp_public_from_private(KeyFamily fam, const std::vector<uint8_t>& p
         return ok;
     }
     return false;
+}
+
+const char* oid_to_pss_hash_name(const unsigned char* oid, size_t len) {
+    static constexpr uint8_t kSha1[] = {0x2b, 0x0e, 0x03, 0x02, 0x1a};
+    static constexpr uint8_t kSha256[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01};
+    static constexpr uint8_t kSha384[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02};
+    static constexpr uint8_t kSha512[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03};
+    static constexpr uint8_t kSha224[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x04};
+    if (len == sizeof(kSha1) && std::memcmp(oid, kSha1, len) == 0)
+        return "sha1";
+    if (len == sizeof(kSha256) && std::memcmp(oid, kSha256, len) == 0)
+        return "sha256";
+    if (len == sizeof(kSha384) && std::memcmp(oid, kSha384, len) == 0)
+        return "sha384";
+    if (len == sizeof(kSha512) && std::memcmp(oid, kSha512, len) == 0)
+        return "sha512";
+    if (len == sizeof(kSha224) && std::memcmp(oid, kSha224, len) == 0)
+        return "sha224";
+    return nullptr;
+}
+
+void parse_rsa_pss_alg_params(const unsigned char* p, const unsigned char* end,
+                              RsaPssKeyParams* out) {
+    if (!out || p >= end)
+        return;
+    unsigned char* cur = const_cast<unsigned char*>(p);
+    size_t seq_len = 0;
+    if (mbedtls_asn1_get_tag(&cur, end, &seq_len,
+                             MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) != 0) {
+        return;
+    }
+    const unsigned char* seq_end = cur + seq_len;
+    if (seq_len == 0)
+        return;
+    out->has_params = true;
+    out->hash_algo = "sha1";
+    out->mgf1_algo = "sha1";
+    out->salt_len = 20;
+    while (cur < seq_end) {
+        const unsigned char tag = *cur;
+        size_t flen = 0;
+        if (mbedtls_asn1_get_tag(&cur, seq_end, &flen, tag) != 0)
+            break;
+        unsigned char* fp = cur;
+        const unsigned char* fend = cur + flen;
+        if (tag == (MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_ASN1_CONSTRUCTED | 0)) {
+            size_t alen = 0;
+            if (mbedtls_asn1_get_tag(&fp, fend, &alen,
+                                     MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) == 0) {
+                size_t olen = 0;
+                if (mbedtls_asn1_get_tag(&fp, fp + alen, &olen, MBEDTLS_ASN1_OID) == 0) {
+                    if (const char* hn = oid_to_pss_hash_name(fp, olen))
+                        out->hash_algo = hn;
+                }
+            }
+        } else if (tag == (MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_ASN1_CONSTRUCTED | 1)) {
+            size_t alen = 0;
+            if (mbedtls_asn1_get_tag(&fp, fend, &alen,
+                                     MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) == 0) {
+                const unsigned char* aend = fp + alen;
+                size_t olen = 0;
+                if (mbedtls_asn1_get_tag(&fp, aend, &olen, MBEDTLS_ASN1_OID) == 0) {
+                    fp += olen;
+                    size_t hseq = 0;
+                    if (mbedtls_asn1_get_tag(&fp, aend, &hseq,
+                                             MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) ==
+                        0) {
+                        size_t holen = 0;
+                        if (mbedtls_asn1_get_tag(&fp, fp + hseq, &holen, MBEDTLS_ASN1_OID) == 0) {
+                            if (const char* hn = oid_to_pss_hash_name(fp, holen))
+                                out->mgf1_algo = hn;
+                        }
+                    }
+                }
+            }
+        } else if (tag == (MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_ASN1_CONSTRUCTED | 2)) {
+            int sl = 20;
+            if (mbedtls_asn1_get_int(&fp, fend, &sl) == 0 && sl >= 0) {
+                out->salt_len = sl;
+            }
+        }
+        cur = const_cast<unsigned char*>(fend);
+    }
+}
+
+bool parse_rsa_pss_der(const uint8_t* der, size_t der_len, bool want_private,
+                       NativeKeyObject* out) {
+    static constexpr uint8_t kOidRsaPss[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a};
+    unsigned char* p = const_cast<unsigned char*>(der);
+    const unsigned char* end = der + der_len;
+    size_t seq_len = 0;
+    if (mbedtls_asn1_get_tag(&p, end, &seq_len, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) !=
+            0 ||
+        p + seq_len != end) {
+        return false;
+    }
+    // Check whether PKCS#8 (starts with INTEGER version) or SPKI (starts with AlgorithmIdentifier).
+    if (p < end && *p == MBEDTLS_ASN1_INTEGER) {
+        int ver = -1;
+        if (mbedtls_asn1_get_int(&p, end, &ver) != 0 || (ver != 0 && ver != 1))
+            return false;
+        size_t alg_len = 0;
+        if (mbedtls_asn1_get_tag(&p, end, &alg_len,
+                                 MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) != 0)
+            return false;
+        const unsigned char* alg_end = p + alg_len;
+        size_t oid_len = 0;
+        if (mbedtls_asn1_get_tag(&p, alg_end, &oid_len, MBEDTLS_ASN1_OID) != 0 ||
+            oid_len != sizeof(kOidRsaPss) || std::memcmp(p, kOidRsaPss, oid_len) != 0) {
+            return false;
+        }
+        p += oid_len;
+        RsaPssKeyParams pss;
+        parse_rsa_pss_alg_params(p, alg_end, &pss);
+        p = const_cast<unsigned char*>(alg_end);
+        size_t oct_len = 0;
+        if (mbedtls_asn1_get_tag(&p, end, &oct_len, MBEDTLS_ASN1_OCTET_STRING) != 0)
+            return false;
+        NativeKeyObject tmp;
+        if (mbedtls_pk_parse_key(&tmp.pk, p, oct_len, nullptr, 0, mbedtls_os_rng, nullptr) != 0)
+            return false;
+        tmp.pk_init = true;
+        tmp.family = KeyFamily::kMbedPk;
+        tmp.kind = KeyKind::kPrivate;
+        tmp.is_rsa_pss = true;
+        tmp.pss_params = pss;
+        if (want_private) {
+            if (mbedtls_pk_parse_key(&out->pk, p, oct_len, nullptr, 0, mbedtls_os_rng, nullptr) !=
+                0) {
+                return false;
+            }
+            out->pk_init = true;
+            out->family = KeyFamily::kMbedPk;
+            out->kind = KeyKind::kPrivate;
+            out->is_rsa_pss = true;
+            out->pss_params = pss;
+            return true;
+        }
+        uint8_t pub_der[4096]{};
+        const int n = mbedtls_pk_write_pubkey_der(&tmp.pk, pub_der, sizeof(pub_der));
+        if (n <= 0 || mbedtls_pk_parse_public_key(&out->pk, pub_der + sizeof(pub_der) - n,
+                                                  static_cast<size_t>(n)) != 0) {
+            return false;
+        }
+        out->pk_init = true;
+        out->family = KeyFamily::kMbedPk;
+        out->kind = KeyKind::kPublic;
+        out->is_rsa_pss = true;
+        out->pss_params = pss;
+        return true;
+    }
+    if (want_private)
+        return false;
+    size_t alg_len = 0;
+    if (mbedtls_asn1_get_tag(&p, end, &alg_len, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) !=
+        0)
+        return false;
+    const unsigned char* alg_end = p + alg_len;
+    size_t oid_len = 0;
+    if (mbedtls_asn1_get_tag(&p, alg_end, &oid_len, MBEDTLS_ASN1_OID) != 0 ||
+        oid_len != sizeof(kOidRsaPss) || std::memcmp(p, kOidRsaPss, oid_len) != 0) {
+        return false;
+    }
+    p += oid_len;
+    RsaPssKeyParams pss;
+    parse_rsa_pss_alg_params(p, alg_end, &pss);
+    p = const_cast<unsigned char*>(alg_end);
+    size_t bit_len = 0;
+    if (mbedtls_asn1_get_tag(&p, end, &bit_len, MBEDTLS_ASN1_BIT_STRING) != 0 || bit_len < 2 ||
+        p[0] != 0 || p + bit_len != end) {
+        return false;
+    }
+    if (mbedtls_pk_parse_public_key(&out->pk, p + 1, bit_len - 1) != 0)
+        return false;
+    out->pk_init = true;
+    out->family = KeyFamily::kMbedPk;
+    out->kind = KeyKind::kPublic;
+    out->is_rsa_pss = true;
+    out->pss_params = pss;
+    return true;
+}
+
+bool parse_dh_der(const uint8_t* der, size_t der_len, bool want_private, NativeKeyObject* out) {
+    static constexpr uint8_t kOidDh[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x03, 0x01};
+    unsigned char* p = const_cast<unsigned char*>(der);
+    const unsigned char* end = der + der_len;
+    size_t seq_len = 0;
+    if (mbedtls_asn1_get_tag(&p, end, &seq_len, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) !=
+            0 ||
+        p + seq_len != end) {
+        return false;
+    }
+    bool is_pkcs8 = false;
+    if (p < end && *p == MBEDTLS_ASN1_INTEGER) {
+        int ver = -1;
+        if (mbedtls_asn1_get_int(&p, end, &ver) != 0 || (ver != 0 && ver != 1))
+            return false;
+        is_pkcs8 = true;
+    }
+    if (want_private && !is_pkcs8)
+        return false;
+    size_t alg_len = 0;
+    if (mbedtls_asn1_get_tag(&p, end, &alg_len, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) !=
+        0)
+        return false;
+    const unsigned char* alg_end = p + alg_len;
+    size_t oid_len = 0;
+    if (mbedtls_asn1_get_tag(&p, alg_end, &oid_len, MBEDTLS_ASN1_OID) != 0 ||
+        oid_len != sizeof(kOidDh) || std::memcmp(p, kOidDh, oid_len) != 0) {
+        return false;
+    }
+    p += oid_len;
+    size_t param_len = 0;
+    if (mbedtls_asn1_get_tag(&p, alg_end, &param_len,
+                             MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) != 0)
+        return false;
+    const unsigned char* param_end = p + param_len;
+    if (mbedtls_asn1_get_mpi(&p, param_end, &out->dh_p) != 0 ||
+        mbedtls_asn1_get_mpi(&p, param_end, &out->dh_g) != 0) {
+        return false;
+    }
+    if (mbedtls_mpi_bitlen(&out->dh_p) > kMaxAsymmetricModulusBits)
+        return false;
+    p = const_cast<unsigned char*>(alg_end);
+    if (is_pkcs8) {
+        size_t oct_len = 0;
+        if (mbedtls_asn1_get_tag(&p, end, &oct_len, MBEDTLS_ASN1_OCTET_STRING) != 0)
+            return false;
+        unsigned char* xp = p;
+        const unsigned char* xend = p + oct_len;
+        if (mbedtls_asn1_get_mpi(&xp, xend, &out->dh_x) != 0)
+            return false;
+        if (mbedtls_mpi_exp_mod(&out->dh_y, &out->dh_g, &out->dh_x, &out->dh_p, nullptr) != 0)
+            return false;
+        out->family = KeyFamily::kDh;
+        out->dh_init = true;
+        if (want_private) {
+            out->kind = KeyKind::kPrivate;
+        } else {
+            mbedtls_mpi_free(&out->dh_x);
+            mbedtls_mpi_init(&out->dh_x);
+            out->kind = KeyKind::kPublic;
+        }
+        return true;
+    }
+    size_t bit_len = 0;
+    if (mbedtls_asn1_get_tag(&p, end, &bit_len, MBEDTLS_ASN1_BIT_STRING) != 0 || bit_len < 2 ||
+        p[0] != 0 || p + bit_len != end) {
+        return false;
+    }
+    unsigned char* yp = p + 1;
+    const unsigned char* yend = p + bit_len;
+    if (mbedtls_asn1_get_mpi(&yp, yend, &out->dh_y) != 0)
+        return false;
+    out->family = KeyFamily::kDh;
+    out->kind = KeyKind::kPublic;
+    out->dh_init = true;
+    return true;
 }
 
 // ---- KeyObject (declared in node_crypto_internal.h) ----
@@ -2166,13 +2435,32 @@ bool clone_as_public_only(const NativeKeyObject& src, NativeKeyObject* dst) {
         return false;
     dst->kind = KeyKind::kPublic;
     dst->family = src.family;
+    dst->is_rsa_pss = src.is_rsa_pss;
+    dst->pss_params = src.pss_params;
     if (src.family == KeyFamily::kEd25519) {
         std::memcpy(dst->ed_pk, src.ed_pk, 32);
         dst->ed_has_sk = false;
         return true;
     }
+    if (src.family == KeyFamily::kEd448 || src.family == KeyFamily::kX25519 ||
+        src.family == KeyFamily::kX448) {
+        if (!src.okp_pub.empty()) {
+            dst->okp_pub = src.okp_pub;
+            return true;
+        }
+        return derive_okp_public_from_private(src.family, src.okp_priv, &dst->okp_pub);
+    }
+    if (src.family == KeyFamily::kDh && src.dh_init) {
+        if (mbedtls_mpi_copy(&dst->dh_p, &src.dh_p) != 0 ||
+            mbedtls_mpi_copy(&dst->dh_g, &src.dh_g) != 0 ||
+            mbedtls_mpi_copy(&dst->dh_y, &src.dh_y) != 0) {
+            return false;
+        }
+        dst->dh_init = true;
+        return true;
+    }
     if (src.family == KeyFamily::kMbedPk && src.pk_init) {
-        uint8_t der[4096];
+        uint8_t der[4096]{};
         const int n = mbedtls_pk_write_pubkey_der(&src.pk, der, sizeof(der));
         if (n <= 0)
             return false;
@@ -2518,13 +2806,32 @@ bool parse_key_input_into(JSContext* ctx, JSValueConst key_input, bool want_priv
             }
             out->kind = KeyKind::kPrivate;
             out->family = k->family;
+            out->is_rsa_pss = k->is_rsa_pss;
+            out->pss_params = k->pss_params;
             if (k->family == KeyFamily::kEd25519) {
                 std::memcpy(out->ed_pk, k->ed_pk, 32);
                 std::memcpy(out->ed_sk, k->ed_sk, 64);
                 out->ed_has_sk = true;
                 return true;
             }
-            uint8_t der[4096];
+            if (k->family == KeyFamily::kEd448 || k->family == KeyFamily::kX25519 ||
+                k->family == KeyFamily::kX448) {
+                out->okp_pub = k->okp_pub;
+                out->okp_priv = k->okp_priv;
+                return true;
+            }
+            if (k->family == KeyFamily::kDh && k->dh_init && k->kind == KeyKind::kPrivate) {
+                if (mbedtls_mpi_copy(&out->dh_p, &k->dh_p) != 0 ||
+                    mbedtls_mpi_copy(&out->dh_g, &k->dh_g) != 0 ||
+                    mbedtls_mpi_copy(&out->dh_y, &k->dh_y) != 0 ||
+                    mbedtls_mpi_copy(&out->dh_x, &k->dh_x) != 0) {
+                    *err_msg = "Failed to clone DH private key";
+                    return false;
+                }
+                out->dh_init = true;
+                return true;
+            }
+            uint8_t der[4096]{};
             const int n = mbedtls_pk_write_key_der(&k->pk, der, sizeof(der));
             if (n <= 0) {
                 *err_msg = "Failed to clone private key";
@@ -2669,6 +2976,12 @@ bool parse_key_input_into(JSContext* ctx, JSValueConst key_input, bool want_priv
             } else {
                 out->okp_pub = std::move(okp_bytes);
             }
+            return true;
+        }
+        if (parse_rsa_pss_der(ed_der.data(), ed_der.size(), want_private, out)) {
+            return true;
+        }
+        if (parse_dh_der(ed_der.data(), ed_der.size(), want_private, out)) {
             return true;
         }
     }

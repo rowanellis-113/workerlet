@@ -2614,6 +2614,211 @@ void test_pr32_adversarial_security_and_parity_contracts(const char* worker_path
             "PR32-P0-6 worker crashed/exited on Brotli/Zstd OOM: " + obody);
 }
 
+void test_pr32_r2_adversarial_regressions(const char* worker_path) {
+    // Covers PR32-R2-P0-2..P0-4, P1-1..P1-7, P2-1..P2-4.
+    const char* src = R"JS(
+        import async_hooks from 'node:async_hooks';
+        import crypto from 'node:crypto';
+        import dc from 'node:diagnostics_channel';
+        import { EventEmitter } from 'node:events';
+        import os from 'node:os';
+        import path from 'node:path';
+        import perfHooks from 'node:perf_hooks';
+        import url from 'node:url';
+        import zlib from 'node:zlib';
+
+        // PR32-R2-P1-3: top-level subscription & cached top-level Channel handle.
+        let topDcHits = 0;
+        dc.subscribe('r2-top', () => { topDcHits++; });
+        const cachedCh = dc.channel('r2-cached');
+
+        export default {
+            async fetch(request) {
+                const u = new URL(request.url);
+                const out = {};
+
+                if (u.pathname === '/reqA') {
+                    // PR32-R2-P0-2 & P0-3: Cyclic unsettled Promise while async_hooks is enabled
+                    // must NOT poison the Worker or SIGABRT on JS_FreeRuntime teardown.
+                    const h = async_hooks.createHook({ init() {}, before() {}, after() {} });
+                    h.enable();
+                    let cyc;
+                    cyc = new Promise(() => {});
+                    cyc.then(() => cyc);
+                    // Also settle an intra-request Promise to exercise promise_scope_matches.
+                    const resolved = await new Promise((r) => setTimeout(() => r(42), 5));
+                    out.hookPromiseResolved = resolved === 42;
+                    h.disable();
+
+                    // PR32-R2-P0-4: deflateParams after write must NOT write to dangling stack pointer.
+                    out.deflateParams = await new Promise((resolve, reject) => {
+                        const d = zlib.createDeflate({ level: 6 });
+                        const chunks = [];
+                        d.on('data', (c) => chunks.push(c));
+                        d.on('error', reject);
+                        d.on('end', () => {
+                            const inflated = zlib.inflateSync(Buffer.concat(chunks)).toString('utf8');
+                            resolve(inflated === 'hello world more data');
+                        });
+                        d.write(Buffer.from('hello world'));
+                        d.params(1, zlib.constants.Z_DEFAULT_STRATEGY, () => {
+                            d.write(Buffer.from(' more data'));
+                            d.end();
+                        });
+                    });
+
+                    // PR32-R2-P1-1: Zstd level 20 self-round-trip within heap quota.
+                    const z20 = zlib.zstdCompressSync(Buffer.from('hello zstd level 20'), {
+                        params: { [zlib.constants.ZSTD_c_compressionLevel]: 20 },
+                    });
+                    out.zstdL20 = zlib.zstdDecompressSync(z20).toString('utf8') === 'hello zstd level 20';
+
+                    // PR32-R2-P1-3: Top-level dc.subscribe works; cached Channel in-request sub stays isolated.
+                    dc.channel('r2-top').publish({ from: 'A' });
+                    out.topDcHitsA = topDcHits;
+                    let reqAHits = 0;
+                    cachedCh.subscribe(() => { reqAHits++; });
+                    cachedCh.publish({ from: 'A' });
+                    out.cachedHitsA = reqAHits;
+
+                    // PR32-R2-P1-5: Unclamped RFC 7748 X25519 PKCS#8 import + KeyObject clone + RSA-PSS/DH round-trip.
+                    // Unclamped 32-byte scalar (0xff...ff has low/high bits unclamped).
+                    const x25519Pkcs8 = Buffer.concat([
+                        Buffer.from('302e020100300506032b656e04220420', 'hex'),
+                        Buffer.alloc(32, 0xff),
+                    ]);
+                    const xPriv = crypto.createPrivateKey({ key: x25519Pkcs8, format: 'der', type: 'pkcs8' });
+                    const xPub = crypto.createPublicKey(xPriv);
+                    const xPriv2 = crypto.createPrivateKey(xPriv);
+                    out.x25519Unclamped =
+                        xPriv.asymmetricKeyType === 'x25519' &&
+                        xPub.asymmetricKeyType === 'x25519' &&
+                        xPriv2.asymmetricKeyType === 'x25519';
+
+                    const pssPair = crypto.generateKeyPairSync('rsa-pss', {
+                        modulusLength: 1024,
+                        hashAlgorithm: 'sha256',
+                        mgf1HashAlgorithm: 'sha256',
+                        saltLength: 32,
+                    });
+                    const pssPubRe = crypto.createPublicKey(
+                        pssPair.publicKey.export({ type: 'spki', format: 'pem' }),
+                    );
+                    const pssPrivRe = crypto.createPrivateKey(
+                        pssPair.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+                    );
+                    out.rsaPssRoundTrip =
+                        pssPubRe.asymmetricKeyType === 'rsa-pss' &&
+                        pssPrivRe.asymmetricKeyType === 'rsa-pss' &&
+                        pssPubRe.asymmetricKeyDetails.hashAlgorithm === 'sha256';
+
+                    const dhPair = crypto.generateKeyPairSync('dh', { group: 'modp1' });
+                    const dhPubRe = crypto.createPublicKey(
+                        dhPair.publicKey.export({ type: 'spki', format: 'pem' }),
+                    );
+                    const dhPrivRe = crypto.createPrivateKey(
+                        dhPair.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+                    );
+                    const dhPubFromPriv = crypto.createPublicKey(dhPrivRe);
+                    out.dhRoundTrip =
+                        dhPubRe.asymmetricKeyType === 'dh' &&
+                        dhPrivRe.asymmetricKeyType === 'dh' &&
+                        dhPubFromPriv.asymmetricKeyType === 'dh';
+
+                    // PR32-R2-P1-6: CVE-2025-27210 vector #71 (\\?\COM1:) + CON.: + UNC + NTFS ADS.
+                    out.pathWin32Vec71 =
+                        path.win32.normalize('\\\\?\\COM1:.\\..\\..\\foo2.js') === '\\\\?\\COM1:\\foo2.js' &&
+                        path.win32.normalize('CON.:..\\bar') === '.\\CON.:..\\bar' &&
+                        path.win32.normalize('COM\u00b9:.\\..\\..\\foo') === '.\\COM\u00b9:..\\..\\foo' &&
+                        path.win32.normalize('file:stream') === 'file:stream';
+
+                    // PR32-R2-P1-7: os + url.parse + captureCallback + hookless executionAsyncResource.
+                    out.osOk =
+                        typeof os.machine() === 'string' &&
+                        os.version() === 'workerlet' &&
+                        os.release() === '0.0.0' &&
+                        os.availableParallelism() === 1 &&
+                        os.tmpdir() === '/tmp' &&
+                        os.endianness() === 'LE' &&
+                        os.EOL === '\n';
+
+                    let urlTypeErr = false;
+                    try { url.parse(123); } catch (e) { urlTypeErr = e.code === 'ERR_INVALID_ARG_TYPE'; }
+                    let urlUriErr = false;
+                    try { url.parse('http://%E0%A4%A@fail'); } catch (e) {
+                        urlUriErr = e instanceof URIError && e.code === undefined;
+                    }
+                    let urlNulErr = false;
+                    try { url.parse('http://[127.0.0.1\x00c8763]:8000/'); } catch (e) {
+                        urlNulErr = e.code === 'ERR_INVALID_URL';
+                    }
+                    out.urlParseOk = urlTypeErr && urlUriErr && urlNulErr;
+
+                    const captured = [];
+                    process.setUncaughtExceptionCaptureCallback((e) => captured.push(e.message));
+                    const errCh = dc.channel('r2-err');
+                    errCh.subscribe(() => { throw new Error('dc-boom'); });
+                    errCh.publish({});
+                    const ee = new EventEmitter({ captureRejections: true });
+                    ee.on('go', async () => { throw new Error('ee-boom'); });
+                    ee[Symbol.for('nodejs.rejection')] = () => { throw new Error('ee-cap-boom'); };
+                    ee.emit('go');
+                    await new Promise((r) => setTimeout(r, 10));
+                    process.setUncaughtExceptionCaptureCallback(null);
+                    out.captureCbOk =
+                        captured.includes('dc-boom') && captured.includes('ee-cap-boom');
+
+                    out.hooklessRes = await new Promise((resolve) => {
+                        let t;
+                        t = setTimeout(() => {
+                            resolve(async_hooks.executionAsyncResource() === t);
+                        }, 1);
+                    });
+
+                    // PR32-R2-P2-2 & P2-3: setMaxListeners validation + PerformanceMark detail clone & global sync.
+                    let maxLRangeErr = false;
+                    try { process.setMaxListeners(-1); } catch (e) { maxLRangeErr = e.code === 'ERR_OUT_OF_RANGE'; }
+                    const det = { nested: 1 };
+                    const pm = new perfHooks.PerformanceMark('m1', { detail: det });
+                    det.nested = 2;
+                    out.p2Ok =
+                        maxLRangeErr &&
+                        globalThis.PerformanceMark === perfHooks.PerformanceMark &&
+                        pm.detail.nested === 1;
+
+                    return new Response(JSON.stringify(out));
+                }
+
+                // Request B: verify top-level dc subscriber still fires AND Request A cachedCh subscriber did NOT leak!
+                dc.channel('r2-top').publish({ from: 'B' });
+                out.topDcHitsB = topDcHits;
+                out.cachedHasSubsB = cachedCh.hasSubscribers;
+                return new Response(JSON.stringify(out));
+            },
+        };
+    )JS";
+    WorkerSession sess;
+    spawn_worker(worker_path, src,
+                 WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT, false,
+                 {}, &sess);
+    require(sess.ready, "PR32 R2 worker failed READY: " + sess.error);
+    auto [stA, bodyA] = sess.send_request(1, "GET", "http://local/reqA");
+    require(stA == 200, "PR32 R2 reqA failed: " + bodyA);
+    for (const char* key :
+         {"\"hookPromiseResolved\":true", "\"deflateParams\":true", "\"zstdL20\":true",
+          "\"topDcHitsA\":1", "\"cachedHitsA\":1", "\"x25519Unclamped\":true",
+          "\"rsaPssRoundTrip\":true", "\"dhRoundTrip\":true", "\"pathWin32Vec71\":true",
+          "\"osOk\":true", "\"urlParseOk\":true", "\"captureCbOk\":true", "\"hooklessRes\":true",
+          "\"p2Ok\":true"}) {
+        require(bodyA.find(key) != std::string::npos,
+                std::string("PR32 R2 reqA missing ") + key + " in " + bodyA);
+    }
+    auto [stB, bodyB] = sess.send_request(2, "GET", "http://local/reqB");
+    require(stB == 200 && bodyB.find("\"topDcHitsB\":2") != std::string::npos &&
+                bodyB.find("\"cachedHasSubsB\":false") != std::string::npos,
+            "PR32 R2 reqB diagnostics_channel isolation failed: " + bodyB);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2636,6 +2841,7 @@ int main(int argc, char** argv) {
     test_bytecode_bare_and_node_prefix_singleton(worker_path);
     test_pr31_zlib_stream_timers_and_isolation_contracts(worker_path);
     test_pr32_adversarial_security_and_parity_contracts(worker_path);
+    test_pr32_r2_adversarial_regressions(worker_path);
     std::cout << "PASS" << std::endl;
     return 0;
 }

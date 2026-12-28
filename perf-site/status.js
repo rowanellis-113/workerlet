@@ -5,16 +5,28 @@ window.WORKERLET_SITE_STATUS = {
     "baseCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
     "branch": "main",
     "buildInputChanges": {
+      "cmake/GeneratePackageArtifacts.cmake": {
+        "currentGitObject": "83dfbed6cdcb192afc1625ba14e4236e985ae89b",
+        "qualifiedGitObject": "67b50d44af602567ed8b158827af7ec34150a0e8"
+      },
+      "cmake/ValidatePackageMetadata.cmake": {
+        "currentGitObject": "9dcb025f6e424c78ddcb3b8458639fcd9214a27e",
+        "qualifiedGitObject": "611ac4b846988fa157ccbb36e01948b8000549eb"
+      },
       "cmake/build_tests.cmake": {
         "currentGitObject": "d0fd9eef5a07c0d4cfbc0f27fdaa56adf1eea0f4",
         "qualifiedGitObject": "b72729f4ebaa4d686c1f11370f086edf034fa2e0"
       },
       "cmake/build_worker.cmake": {
-        "currentGitObject": "dcdc3ef3f7819d75f1d6c975a895da65b9e37c8f",
+        "currentGitObject": "08783927a7e0cfa0eaaaba0e0210ece9bd60bda7",
         "qualifiedGitObject": "0789813ac66f4fb6adf8aca334f94bd7da2abe65"
+      },
+      "cmake/workerlet-package.cmake": {
+        "currentGitObject": "3ff58a8557b025e67bebca024319f7abef050fea",
+        "qualifiedGitObject": "8c0789cd43124906538cb48c3f25b05afa9610f7"
       }
     },
-    "changeScope": "Achieve 100% upstream nodejs/node v24.14.0 test/parallel compatibility across all 20 isolate-applicable modules (552 pass, 7 runtimeSkip, 5 sandboxLimitSkip, 0 expectedFail, 0 excludedVacuous): port Node.js v24.14.0 MIT streams/webstreams adapters with structuredClone stream transfer and PROTO-ISO-01 own-property guards; align assert, buffer, path, string_decoder, url, util, console, diagnostics_channel, events, os, process, timers, tty, and perf_hooks; implement per-request async_hooks.createHook via quickjs-turbo JS_SetPromiseHook (HOOK-ISO-01) with C-trampoline scoped runners; expand mbedcrypto node:crypto (RSA/EC/Ed25519/Ed448/X25519/X448/HKDF/scrypt/SHAKE); vendor pure-C zlib 1.3.1 (Z_PREFIX), brotli 1.1.0, and single-threaded zstd 1.5.7 routed through QuickJS heap quotas (ZLIB-QUOTA-01); and retain v0.7.2 WebSocket tail and RequestToken reclamation fixes.",
+    "changeScope": "Achieve 100% upstream nodejs/node v24.14.0 test/parallel compatibility across all 20 isolate-applicable modules (555 pass, 5 runtimeSkip, 4 sandboxLimitSkip, 0 expectedFail, 0 excludedVacuous): port Node.js v24.14.0 MIT streams/webstreams adapters with structuredClone stream transfer and PROTO-ISO-01 own-property guards; align assert, buffer, path, string_decoder, url, util, console, diagnostics_channel, events, os, process, timers, tty, and perf_hooks; implement per-request async_hooks.createHook via quickjs-turbo JS_SetPromiseHook (HOOK-ISO-01) with C-trampoline scoped runners; expand mbedcrypto node:crypto (RSA/EC/Ed25519/Ed448/X25519/X448/HKDF/scrypt/SHAKE); vendor pure-C zlib 1.3.1 (Z_PREFIX), brotli 1.1.0, and single-threaded zstd 1.5.7 routed through QuickJS heap quotas (ZLIB-QUOTA-01); and retain v0.7.2 WebSocket tail and RequestToken reclamation fixes.",
     "headerSHA256": "b01cecec8841e1c792af4c9643ee7629276dcd12c9c789fa433f2576d3792171",
     "inputManifest": "docs/data/runtime-source-manifest.json",
     "kind": "runtime-feature-successor",
@@ -22,11 +34,11 @@ window.WORKERLET_SITE_STATUS = {
     "releaseQualificationInherited": false,
     "runtimeInputChanges": {
       "js/bootstrap.js": {
-        "currentGitObject": "77cdd0e72c915996f92eefd445f351e9e102b51f",
+        "currentGitObject": "e69ab705340042a3fcf1a5686e6b70887c544850",
         "qualifiedGitObject": "88136b5628a9b454200193506cc2c688a15f50ae"
       },
       "js/dom-exception.js": {
-        "currentGitObject": "6d27d26d15e34ab49b27552b992a7ad645b3858e",
+        "currentGitObject": "3548a68ad90b3d93ee8822aa897de0206bcb76f2",
         "qualifiedGitObject": "ccf0d8886ac04dab1b799c7ba8f45a40cee58cd0"
       },
       "js/node/assert_decoder.js": {
@@ -34,11 +46,11 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "4739ec217b1c8d4b87d650ce0a5814f4684f09cc"
       },
       "js/node/buffer.js": {
-        "currentGitObject": "081a9d5a9eb6593922c3b339e5fb1aef8ff6c9bf",
+        "currentGitObject": "cbfdcfbb4cb54429819332a8398688465b406380",
         "qualifiedGitObject": "0d03e2396a5011cc936441da014395f7b9dc4c30"
       },
       "js/node/console.js": {
-        "currentGitObject": "82af845426e62e0294ad78ecc33e8fdc3d220fd0",
+        "currentGitObject": "c3c8d68552a28d047ea0fb6add8f86745b718abe",
         "qualifiedGitObject": null
       },
       "js/node/core_modules.js": {
@@ -46,7 +58,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "1d696c6540223e0e7efe5915cd80174ecfec5b5a"
       },
       "js/node/crypto.js": {
-        "currentGitObject": "8ec542ff84ecccd077a8c7452a6a02d97ee13482",
+        "currentGitObject": "d82d7b77573905283e0bae6e6fa33d02ef9effa4",
         "qualifiedGitObject": "92558180a52abd5a10ae7c2e63267229e94a9f87"
       },
       "js/node/events.js": {
@@ -54,27 +66,27 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "94333f65c33cd304fbf5caa40a0d32cb925fc97f"
       },
       "js/node/globals.js": {
-        "currentGitObject": "6c93b6792fc519d6d4ad9c721cc1b47bce2ccb21",
+        "currentGitObject": "52cb2bd197a851baf7bb6bad85595d2623565ecc",
         "qualifiedGitObject": "048bb43c5541e5e7aeba693330baa28d34d59748"
       },
       "js/node/misc_modules.js": {
-        "currentGitObject": "6ebb39f4e26ffde904cecfe3bdf4ad8c40f47bbb",
+        "currentGitObject": "84c7a0b7d8d6cc2690436292a504feaa773c286d",
         "qualifiedGitObject": "a821f0cd9715cc013f5552745c37b5ea7ca0c50d"
       },
       "js/node/observables.js": {
-        "currentGitObject": "a144ea972991919d90e5cb6992cebc9903a0f63e",
+        "currentGitObject": "7f09aaa0b96c720b3a49e8932b58f18b91c06823",
         "qualifiedGitObject": "448b113889548e771518712f0d3c5fafa21a211c"
       },
       "js/node/path.js": {
-        "currentGitObject": "1aab167058cda03499669cdafcea6ad038312570",
+        "currentGitObject": "5c165551c37655f748082543efd243e611de9ec9",
         "qualifiedGitObject": "bbedaa0d523eac41d10df30e1b858a7677e5784f"
       },
       "js/node/perf_hooks.js": {
-        "currentGitObject": "6ddcece718ab773c8e78f212952edb80d25156b0",
+        "currentGitObject": "20d6e83b2aa4626f02ba556cb45ea0b047bd5bdc",
         "qualifiedGitObject": null
       },
       "js/node/primordials.js": {
-        "currentGitObject": "8824a5357bf5c14fe48168d0c0733f15e8dc8b86",
+        "currentGitObject": "a1c5710a623eae465dc214b0a5e3d207779149cc",
         "qualifiedGitObject": "26782361794423255ffd1ae47c83c371ff135dc3"
       },
       "js/node/stream.js": {
@@ -82,11 +94,11 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "cece1bf2bf2903ec777742b89fb22d9b5baf7681"
       },
       "js/node/streams/internal_shim.js": {
-        "currentGitObject": "487af34456c4bc9ec7120bbde3ccd8782e17a6de",
+        "currentGitObject": "8f620cfbbd087f0165dbaf4ffc6b11760e9fb2a4",
         "qualifiedGitObject": null
       },
       "js/node/streams/node_core.js": {
-        "currentGitObject": "6fe37bdbad5fb55585e2d3e4b251c15ca4d0598b",
+        "currentGitObject": "c6af5bd4ee0d36001991e957d37910bb65a8c82b",
         "qualifiedGitObject": null
       },
       "js/node/streams/primordials_adapter.js": {
@@ -102,15 +114,15 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "8490edbd2bbac7151f1d17a56bbba57eaba92096"
       },
       "js/node/url_whatwg_node.js": {
-        "currentGitObject": "bfff7ce81bfd8d374d8926b877e9e176a6ca6d6a",
+        "currentGitObject": "fd9208cb7f2ba43712bfc325a99b3995162968a1",
         "qualifiedGitObject": null
       },
       "js/node/util.js": {
-        "currentGitObject": "60452a18405f2c11ca94d9fee30da4b1f2b57ffa",
+        "currentGitObject": "bf043c214e8bb50cb22e1d03eb644b94903fbfe4",
         "qualifiedGitObject": "077a20eaf97cbf78ddb92efe365cb4bdbc94053a"
       },
       "js/node/zlib.js": {
-        "currentGitObject": "a45bb1eda8af74e4d8d2d8dd58b75737f3f2b852",
+        "currentGitObject": "16a565f33f260e446966ed1b413ec2e521407bbc",
         "qualifiedGitObject": "d5618058ae6abf3ef9ef04661a438d76add0c5f8"
       },
       "src/common/win32_compat.h": {
@@ -146,15 +158,15 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "4cbb14bd9c5dd17ce19a88be53a2a249767d311c"
       },
       "src/worker/node_compat.cc": {
-        "currentGitObject": "3e6369fd76cc31dca5bcdd2dcb318ba80cc0ae55",
+        "currentGitObject": "41ea2e2c16caed440e19bf26883907b419a95443",
         "qualifiedGitObject": "a6dfaada7839e45e053cee02c1d7e81a4c2a8aa0"
       },
       "src/worker/node_compat.h": {
-        "currentGitObject": "69a3df5ec2903bd22e5efdd81986d88bf5343440",
+        "currentGitObject": "c247a3651b3ae0cd09249b0a247145d2ee0f4444",
         "qualifiedGitObject": "c7e9722e3feb54024152242861339546a9dcf3b5"
       },
       "src/worker/node_crypto.cc": {
-        "currentGitObject": "dc306b34e8d9c6a8234e10354266309be5f5b563",
+        "currentGitObject": "64662d2f9f4464cbc1f18319e01403dce64f6ab2",
         "qualifiedGitObject": "91e47aab642aba5f8e32174c18d9b50e0713ace8"
       },
       "src/worker/node_crypto.h": {
@@ -162,15 +174,15 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "64f51e95c937f99354f4a5a17f0090450b9f3f04"
       },
       "src/worker/node_crypto_internal.h": {
-        "currentGitObject": "37a2010c1c885ad8b991c2b53b9b92035697b8f3",
+        "currentGitObject": "ade7ef1ec2219ba63f5e0ae24a8de85b23c588c2",
         "qualifiedGitObject": null
       },
       "src/worker/node_crypto_keygen.cc": {
-        "currentGitObject": "bf781abf3b6fc86cfebc9c49e58d0b4ede57e1ef",
+        "currentGitObject": "7ca0460b831591f0c33dddca523272a38802122a",
         "qualifiedGitObject": null
       },
       "src/worker/node_zlib.cc": {
-        "currentGitObject": "ee9887a47447fc788913ad610a10af7dac1ffb15",
+        "currentGitObject": "fce7b5e5fdd55ef9b97c6f0757fb5ac821d2b711",
         "qualifiedGitObject": "062d94919b68c693b0856a0af9acdbe1250b4e01"
       },
       "src/worker/worker_binding_rpc.cc": {
@@ -178,7 +190,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "f81cbd7ffe79722e1bcb4e5d7d25ac6bf16a5c9c"
       },
       "src/worker/worker_lifecycle_reclaim.cc": {
-        "currentGitObject": "6dd316a9260dc57399871b3eb9e9fd7eb7da25b7",
+        "currentGitObject": "cc982d55e03bf1c8e2dab25e5dbe769fbc1f922c",
         "qualifiedGitObject": "e1d344e589d28903eb81db75b961881cf5214be1"
       },
       "src/worker/worker_main.cc": {
@@ -186,7 +198,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "f1c4a7277da5f6012dc8b45fd0650628e64eacc4"
       },
       "src/worker/worker_runtime.cc": {
-        "currentGitObject": "639b4e18954f6897fdec742ab80b18324cdbdd68",
+        "currentGitObject": "8579b75c7feda3a679ad531a8ed9540749da882e",
         "qualifiedGitObject": "a11c1452527f4501566991d4e68dcc2fb47632b0"
       },
       "src/worker/worker_runtime_internal.h": {
@@ -194,13 +206,17 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "e7336a0377804789c2933fa54a8e36f940bb0e67"
       },
       "src/worker/worker_stream_pump.cc": {
-        "currentGitObject": "2f46bf7aa3a95e619d855cdb626b4b024a156110",
+        "currentGitObject": "b2cbf7552b00f0a4e8e6a76dcdda579c16347460",
         "qualifiedGitObject": "7931141df3b9e814e2a5b81e3592b2021b3ae977"
       }
     },
     "vendorPatchChanges": {
       "vendor/brotli/LICENSE": {
         "currentGitObject": "33b7cdd2dbaeddce1e35aa1a13f63d71154dc42f",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/VENDOR.txt": {
+        "currentGitObject": "47c0ad0d4b4887649b9d6d79ffbc98845e14a3e7",
         "qualifiedGitObject": null
       },
       "vendor/brotli/c/common/constants.c": {
@@ -571,6 +587,10 @@ window.WORKERLET_SITE_STATUS = {
         "currentGitObject": "ab8ee6f71428c3e4646b12b64ad387cde33462e5",
         "qualifiedGitObject": null
       },
+      "vendor/zlib/VENDOR.txt": {
+        "currentGitObject": "8ec312406f1b0a1d3eea8beb5cc5705b6da642d4",
+        "qualifiedGitObject": null
+      },
       "vendor/zlib/adler32.c": {
         "currentGitObject": "04b81d29bad1691878648d7ae1680726abd905e4",
         "qualifiedGitObject": null
@@ -644,7 +664,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": null
       },
       "vendor/zlib/zconf.h": {
-        "currentGitObject": "62adc8d8431f2f9149ae0b1583915e21a28dd8b5",
+        "currentGitObject": "af741a70d74b27d0258507757f0eed1d1933e47e",
         "qualifiedGitObject": null
       },
       "vendor/zlib/zlib.h": {
@@ -663,8 +683,12 @@ window.WORKERLET_SITE_STATUS = {
         "currentGitObject": "75800288cc243f164b9d130f125e2ffae28f8e39",
         "qualifiedGitObject": null
       },
+      "vendor/zstd/VENDOR.txt": {
+        "currentGitObject": "0c3f9f0482a15bb795fa5823087c27aa07ca94fe",
+        "qualifiedGitObject": null
+      },
       "vendor/zstd/lib/common/allocations.h": {
-        "currentGitObject": "5e8995501090fd631c0773e2c5ec233e7acc05e6",
+        "currentGitObject": "0b7576a5da91f6bda60c9708b5aa9301b37e95b7",
         "qualifiedGitObject": null
       },
       "vendor/zstd/lib/common/bits.h": {
@@ -1346,7 +1370,7 @@ window.WORKERLET_SITE_STATUS = {
     "version": "0.7.2"
   },
   "schema": 1,
-  "sourceChangeScope": "Achieve 100% upstream nodejs/node v24.14.0 test/parallel compatibility across all 20 isolate-applicable modules (552 pass, 7 runtimeSkip, 5 sandboxLimitSkip, 0 expectedFail, 0 excludedVacuous): port Node.js v24.14.0 MIT streams/webstreams adapters with structuredClone stream transfer and PROTO-ISO-01 own-property guards; align assert, buffer, path, string_decoder, url, util, console, diagnostics_channel, events, os, process, timers, tty, and perf_hooks; implement per-request async_hooks.createHook via quickjs-turbo JS_SetPromiseHook (HOOK-ISO-01) with C-trampoline scoped runners; expand mbedcrypto node:crypto (RSA/EC/Ed25519/Ed448/X25519/X448/HKDF/scrypt/SHAKE); vendor pure-C zlib 1.3.1 (Z_PREFIX), brotli 1.1.0, and single-threaded zstd 1.5.7 routed through QuickJS heap quotas (ZLIB-QUOTA-01); and retain v0.7.2 WebSocket tail and RequestToken reclamation fixes.",
+  "sourceChangeScope": "Achieve 100% upstream nodejs/node v24.14.0 test/parallel compatibility across all 20 isolate-applicable modules (555 pass, 5 runtimeSkip, 4 sandboxLimitSkip, 0 expectedFail, 0 excludedVacuous): port Node.js v24.14.0 MIT streams/webstreams adapters with structuredClone stream transfer and PROTO-ISO-01 own-property guards; align assert, buffer, path, string_decoder, url, util, console, diagnostics_channel, events, os, process, timers, tty, and perf_hooks; implement per-request async_hooks.createHook via quickjs-turbo JS_SetPromiseHook (HOOK-ISO-01) with C-trampoline scoped runners; expand mbedcrypto node:crypto (RSA/EC/Ed25519/Ed448/X25519/X448/HKDF/scrypt/SHAKE); vendor pure-C zlib 1.3.1 (Z_PREFIX), brotli 1.1.0, and single-threaded zstd 1.5.7 routed through QuickJS heap quotas (ZLIB-QUOTA-01); and retain v0.7.2 WebSocket tail and RequestToken reclamation fixes.",
   "stable": {
     "assets": [
       {

@@ -43,6 +43,11 @@ int WorkerRuntime::interrupt_handler(JSContext*, void* opaque) {
         return 0;
     }
     if (self->interrupted_request_id_ != 0) {
+        if (self->current_token_ &&
+            self->interrupted_request_id_ == self->current_token_->request_id &&
+            self->ctx_ != nullptr && !JS_IsHardUnwindActive(JS_GetRuntime(self->ctx_))) {
+            return 1;
+        }
         return 0;
     }
     RequestToken* token = self->current_token_;
@@ -193,11 +198,35 @@ int WorkerRuntime::job_capture_hook(JSContext*, void* opaque, void** out_job_con
     return 0;
 }
 
+namespace {
+inline bool is_tagged_job_envelope(void* p) {
+    return (reinterpret_cast<uintptr_t>(p) & static_cast<uintptr_t>(1)) != 0;
+}
+inline WorkerNodeCompatState::PromiseJobEnvelope* untag_job_envelope(void* p) {
+    return reinterpret_cast<WorkerNodeCompatState::PromiseJobEnvelope*>(
+        reinterpret_cast<uintptr_t>(p) & ~static_cast<uintptr_t>(1));
+}
+inline void* tag_job_envelope(WorkerNodeCompatState::PromiseJobEnvelope* env) {
+    return reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(env) | static_cast<uintptr_t>(1));
+}
+inline RequestToken* unwrap_job_token(void* job_context) {
+    if (!job_context)
+        return nullptr;
+    if (is_tagged_job_envelope(job_context))
+        return untag_job_envelope(job_context)->token;
+    return static_cast<RequestToken*>(job_context);
+}
+} // namespace
+
 int WorkerRuntime::promise_job_capture_hook(JSContext* ctx, void* opaque, void** out_job_context) {
     const int rc = job_capture_hook(ctx, opaque, out_job_context);
     WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
-    if (rc == 0 && self && self->node_compat_) {
-        self->node_compat_->on_job_capture(ctx);
+    if (rc == 0 && self && self->node_compat_ && self->node_compat_->has_active_promise_hooks()) {
+        RequestToken* tok = static_cast<RequestToken*>(*out_job_context);
+        auto* env = self->node_compat_->capture_promise_job_envelope(ctx, tok);
+        if (env) {
+            *out_job_context = tag_job_envelope(env);
+        }
     }
     return rc;
 }
@@ -227,10 +256,12 @@ void* WorkerRuntime::job_enter_hook(JSContext*, void* job_context, void* opaque)
 }
 
 void* WorkerRuntime::promise_job_enter_hook(JSContext* ctx, void* job_context, void* opaque) {
-    void* previous = job_enter_hook(ctx, job_context, opaque);
+    WorkerNodeCompatState::PromiseJobEnvelope* env =
+        is_tagged_job_envelope(job_context) ? untag_job_envelope(job_context) : nullptr;
+    void* previous = job_enter_hook(ctx, env ? env->token : job_context, opaque);
     WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
     if (self && self->node_compat_) {
-        self->node_compat_->on_job_enter(ctx);
+        self->node_compat_->on_job_enter(ctx, env);
     }
     return previous;
 }
@@ -252,7 +283,18 @@ void WorkerRuntime::promise_job_leave_hook(JSContext* ctx, void* previous_contex
 
 void WorkerRuntime::job_release_hook(void* job_context, void* opaque) {
     WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
-    RequestToken* token = static_cast<RequestToken*>(job_context);
+    RequestToken* token = nullptr;
+    if (is_tagged_job_envelope(job_context)) {
+        auto* env = untag_job_envelope(job_context);
+        token = env->token;
+        if (self && self->node_compat_) {
+            self->node_compat_->release_promise_job_envelope(env);
+        } else {
+            delete env;
+        }
+    } else {
+        token = static_cast<RequestToken*>(job_context);
+    }
     if (self && token != NULL) {
         token->job_refs -= 1;
         self->release_token(token);
@@ -366,7 +408,7 @@ uint64_t WorkerRuntime::connection_execution_deadline() const {
 }
 
 bool WorkerRuntime::connection_job_can_run(JSContext*, void* context, void* opaque) {
-    const RequestToken* token = static_cast<RequestToken*>(context);
+    const RequestToken* token = unwrap_job_token(context);
     if (!token)
         return true;
     if (token->hard_terminated || token->connection_jobs_revoked)

@@ -26,9 +26,12 @@ bytecode. With Node support enabled, the runtime loads built-ins from
 read-only bytecode as needed. Imports and `process.getBuiltinModule()`
 share module instances.
 
-The Worker uses the existing mbedcrypto and Ed25519 implementations, C
-implementations of scrypt and BLAKE2, and the operating system random
-number generator. It has no OpenSSL dependency.
+The Worker uses vendored mbedcrypto and Ed25519, pure-C implementations of
+scrypt, BLAKE2, RFC 8032 Ed448, FIPS 202 SHAKE128/256, and RFC 3394/5649
+AES-KW, pure-C compression libraries (`zlib 1.3.1` with `Z_PREFIX`/`Z_SOLO`,
+`brotli 1.1.0` with `BROTLI_ENCODER_CLEANUP_ON_OOM=1`, and single-threaded
+`zstd 1.5.7`), and the operating system random number generator. It has no
+OpenSSL dependency.
 
 ## Request isolation
 
@@ -68,18 +71,38 @@ after building the test target.
   numeric `globalThis.setTimeout` IDs even under `nodejs_compat`, workerlet
   returns `Timeout` objects with numeric `Symbol.toPrimitive` coercion so both
   Node `.unref()`/`.refresh()` callers and `clearTimeout(+id)` callers succeed.
-- **Streaming compression (`ZLIB-STREAM-01`).** `node:zlib` streams (`Gzip`,
-  `Gunzip`, `Deflate`, `Inflate`, `DeflateRaw`, `InflateRaw`, `Unzip`) hold a
-  stateful miniz `mz_stream` handle billed to QuickJS `js_heap_limit`. They
-  support incremental `Z_NO_FLUSH` through `Z_FINISH` flushes, cumulative
-  `maxOutputLength` enforcement, allocation-free `.reset()`, and idempotent
-  `.close()` cleanup before GC. `Z_BLOCK`, Brotli, Zstd, and preset
-  dictionaries fail closed with `ERR_ZLIB_UNSUPPORTED`.
-- **Per-request mutable defaults.** `buffer.INSPECT_MAX_BYTES` and
-  `stream.setDefaultHighWaterMark()` write into a per-`RequestToken` override
-  table cleared when the request ends, preventing cross-request leakage.
-  `process.on('uncaughtException' | 'unhandledRejection')` listeners are tagged
-  by `RequestToken` generation and never fire across concurrent requests.
+- **Streaming compression (`ZLIB-STREAM-01` & `ZLIB-QUOTA-01`).** `node:zlib`
+  streams (`Gzip`, `Gunzip`, `Deflate`, `Inflate`, `DeflateRaw`, `InflateRaw`,
+  `Unzip`, `BrotliCompress`, `BrotliDecompress`, `ZstdCompress`,
+  `ZstdDecompress`) use vendored pure-C `zlib 1.3.1` (`Z_PREFIX`, `Z_SOLO`),
+  `brotli 1.1.0` (`BROTLI_ENCODER_CLEANUP_ON_OOM=1`), and single-threaded
+  `zstd 1.5.7` with 100% of codec and buffer allocations routed through QuickJS
+  `js_malloc_rt`/`js_free_rt`. Streams enforce chunk-bounded backpressure
+  (`chunkSize` per step, pausing when `Readable` hits `highWaterMark`),
+  incremental `Z_NO_FLUSH` through `Z_BLOCK`/`Z_FINISH` flushes, preset
+  dictionaries, Zstd window-log caps (`<= 23`, 8 MiB) and Brotli large-window
+  rejection, cumulative `maxOutputLength` (`ERR_BUFFER_TOO_LARGE`), `.reset()`,
+  and idempotent `.close()` cleanup before GC.
+- **Async hooks (`HOOK-ISO-01`).** `async_hooks.createHook()` binds to
+  `quickjs-turbo`'s native `JS_SetPromiseHook` and per-job context envelopes
+  with zero overhead when disabled. Hooks are isolated per `RequestToken`
+  generation, preserve pending JS exceptions and CPU-timeout hard unwinds
+  (`WORKERLET-D001`), and automatically uninstall when a request ends.
+  `AsyncResource` instances pin their originating `RequestToken` generation so
+  cross-request calls cannot leak another request's `AsyncLocalStorage` store.
+- **Per-request mutable defaults.** `buffer.INSPECT_MAX_BYTES`,
+  `stream.setDefaultHighWaterMark()`, `EventEmitter.defaultMaxListeners`,
+  `EventEmitter.captureRejections`, `util.inspect.defaultOptions`,
+  `diagnostics_channel` registries, `globalThis.console` timers/counters/groups,
+  `process` EventEmitter listeners (including `prependListener`, `rawListeners`,
+  `eventNames`, `setMaxListeners`, and `setUncaughtExceptionCaptureCallback`),
+  and `process.stdin`/`stdout`/`stderr` listeners are all isolated in
+  per-`RequestToken` C++-reclaimed bags or override slots cleared when the
+  request ends.
+- **Windows path safety (`CVE-2025-27210`).** `path.win32.normalize`, `join`,
+  and `resolve` guard Windows reserved device names (`CON`, `PRN`, `AUX`,
+  `NUL`, `COM1..9`, `COM¹..³`, `LPT1..9`, `LPT¹..³`, `CONIN$`, `CONOUT$`)
+  against directory traversal across all host platforms.
 
 ### Cryptographic operations (`CRYPTO-SEC-01`)
 
@@ -119,7 +142,7 @@ returns `undefined`.
 | --- | --- |
 | Compatibility dates | Use `nodejs_compat` across all accepted dates. workerlet has no separate `nodejs_compat_v2` switch. |
 | `node:net` | Keep IP validation. Replace socket use with an authorized transport such as Fetch for HTTP. |
-| `node:crypto` | Load existing keys for signing and verification. Check each operation. Key-pair generation, DH/ECDH and `X509Certificate` are unavailable. |
+| `node:crypto` | Supports hashing/HMAC/SHAKE/BLAKE2, symmetric ciphers (`aes-*-cbc/ctr/ecb/gcm`, `aes128/192/256` aliases, `chacha20-poly1305`, RFC 3394/5649 AES-KW/KWP), KDFs (`pbkdf2`, `scrypt`, `hkdf`), `KeyObject` PEM/DER/JWK import/export, `generateKeyPair`/`Sync` (`rsa`, `rsa-pss`, `ec`, `ed25519`, `ed448`, `x25519`, `x448`, `dh` up to 4096-bit modulus ceiling), and `DiffieHellman`/`ECDH`. `X509Certificate` and `Certificate` remain unavailable (`ERR_UNSUPPORTED_OPERATION`). |
 | `FetchEvent.passThroughOnException()` | Return an explicit response on failure. workerlet has no implicit upstream origin. |
 | `process.env` and `AsyncLocalStorage` | Move writes and `enterWith()` into request scope. Top-level environment reads are allowed. |
 | Global timers (`setTimeout` / `setInterval`) | Under `nodejs_compat`, `globalThis.setTimeout` and `setInterval` return Node `Timeout` handles with `.unref()`, `.ref()`, `.refresh()`, and numeric `[Symbol.toPrimitive]` coercion (while pure-Web workers retain numeric WHATWG IDs). Unrefed timers do not hold a request open past response completion. |

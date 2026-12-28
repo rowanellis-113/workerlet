@@ -353,20 +353,7 @@ export function createStreamInternalShims(P, native, globalsState, primordials) 
   }
 
   // ---- internal/buffer ----
-  class FastBuffer extends P.Uint8Array {
-    constructor(bufferOrLength, byteOffset, length) {
-      super(bufferOrLength, byteOffset, length);
-    }
-  }
-  objectSetPrototypeOf(FastBuffer.prototype, Buffer.prototype);
-  objectSetPrototypeOf(FastBuffer, Buffer);
-  objectDefineProperty(Buffer, SymbolCtor.species, {
-    __proto__: null,
-    value: FastBuffer,
-    configurable: true,
-    enumerable: false,
-    writable: true,
-  });
+  const FastBuffer = Buffer[SymbolCtor.species] || Buffer;
 
   // ---- internal/streams/state (per-RequestToken CompatOverrides slots 1..2) ----
   const SLOT_HWM_BYTES = 1;
@@ -375,11 +362,14 @@ export function createStreamInternalShims(P, native, globalsState, primordials) 
   const DEFAULT_HWM_OBJECT = 16;
 
   function highWaterMarkFrom(options, isDuplex, duplexKey) {
-    return options.highWaterMark != null
-      ? options.highWaterMark
-      : isDuplex
-        ? options[duplexKey]
-        : null;
+    if (!options) return null;
+    if (P.objectHasOwn(options, 'highWaterMark') && options.highWaterMark != null) {
+      return options.highWaterMark;
+    }
+    if (isDuplex && P.objectHasOwn(options, duplexKey)) {
+      return options[duplexKey];
+    }
+    return null;
   }
 
   function getDefaultHighWaterMark(objectMode) {

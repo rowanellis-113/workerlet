@@ -7,6 +7,7 @@
 
 #include "worker/node_crypto.h"
 #include "worker/node_crypto_internal.h"
+#include "worker/worker_runtime_internal.h"
 
 extern "C" {
 #include "ed25519.h"
@@ -17,6 +18,7 @@ void tjs_call_timer_handler_ctx(JSContext* ctx, void* ctx_data, JSValue func, in
 bool tjs_top_level_timer_denied(JSContext* ctx);
 }
 
+#include <mbedtls/aes.h>
 #include <mbedtls/asn1.h>
 #include <mbedtls/asn1write.h>
 #include <mbedtls/base64.h>
@@ -906,9 +908,15 @@ JSValue js_hash_digest(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
         if (h->xof_out_len == 0) {
             return make_ab(ctx, nullptr, 0);
         }
-        std::vector<uint8_t> out(h->xof_out_len);
-        shake_final(&h->shake, out.data(), out.size());
-        return make_ab(ctx, out.data(), out.size());
+        JSRuntime* rt = JS_GetRuntime(ctx);
+        uint8_t* out_buf = static_cast<uint8_t*>(js_malloc_rt(rt, h->xof_out_len));
+        if (!out_buf) {
+            return JS_ThrowOutOfMemory(ctx);
+        }
+        shake_final(&h->shake, out_buf, h->xof_out_len);
+        JSValue ab = make_ab(ctx, out_buf, h->xof_out_len);
+        js_free_rt(rt, out_buf);
+        return ab;
     }
     uint8_t out[64];
     if (h->spec.kind == HashAlgoKind::kMbedMd) {
@@ -1133,12 +1141,13 @@ JSValue js_hmac_digest(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
     return make_ab(ctx, out, h->spec.digest_len);
 }
 
-// ---- Symmetric Ciphers (AES-CBC/CTR/ECB, AES-GCM, ChaCha20-Poly1305) ----
+// ---- Symmetric Ciphers (AES-CBC/CTR/ECB, AES-GCM, ChaCha20-Poly1305, AES-KW/KWP) ----
 enum class CipherKind {
     kInvalid = 0,
     kMbedBlockOrStream,
     kAesGcm,
     kChaChaPoly,
+    kAesKw,
 };
 
 struct CipherSpec {
@@ -1148,19 +1157,21 @@ struct CipherSpec {
     size_t iv_len; // For AES-GCM: 0 means variable >= 1
     bool is_ecb;
     bool is_cbc;
+    bool is_kwp;
     CipherSpec()
         : kind(CipherKind::kInvalid), mbed_type(MBEDTLS_CIPHER_NONE), key_len(0), iv_len(0),
-          is_ecb(false), is_cbc(false) {}
-    CipherSpec(CipherKind k, mbedtls_cipher_type_t m, size_t kl, size_t il, bool ecb, bool cbc)
-        : kind(k), mbed_type(m), key_len(kl), iv_len(il), is_ecb(ecb), is_cbc(cbc) {}
+          is_ecb(false), is_cbc(false), is_kwp(false) {}
+    CipherSpec(CipherKind k, mbedtls_cipher_type_t m, size_t kl, size_t il, bool ecb, bool cbc,
+               bool kwp = false)
+        : kind(k), mbed_type(m), key_len(kl), iv_len(il), is_ecb(ecb), is_cbc(cbc), is_kwp(kwp) {}
 };
 
 CipherSpec lookup_cipher_spec(const std::string& name) {
-    if (name == "aes-128-cbc")
+    if (name == "aes-128-cbc" || name == "aes128")
         return {CipherKind::kMbedBlockOrStream, MBEDTLS_CIPHER_AES_128_CBC, 16, 16, false, true};
-    if (name == "aes-192-cbc")
+    if (name == "aes-192-cbc" || name == "aes192")
         return {CipherKind::kMbedBlockOrStream, MBEDTLS_CIPHER_AES_192_CBC, 24, 16, false, true};
-    if (name == "aes-256-cbc")
+    if (name == "aes-256-cbc" || name == "aes256")
         return {CipherKind::kMbedBlockOrStream, MBEDTLS_CIPHER_AES_256_CBC, 32, 16, false, true};
     if (name == "aes-128-ctr")
         return {CipherKind::kMbedBlockOrStream, MBEDTLS_CIPHER_AES_128_CTR, 16, 16, false, false};
@@ -1182,7 +1193,160 @@ CipherSpec lookup_cipher_spec(const std::string& name) {
         return {CipherKind::kAesGcm, MBEDTLS_CIPHER_NONE, 32, 0, false, false};
     if (name == "chacha20-poly1305")
         return {CipherKind::kChaChaPoly, MBEDTLS_CIPHER_NONE, 32, 12, false, false};
+    if (name == "id-aes128-wrap" || name == "aes128-wrap")
+        return {CipherKind::kAesKw, MBEDTLS_CIPHER_NONE, 16, 8, false, false, false};
+    if (name == "id-aes192-wrap" || name == "aes192-wrap")
+        return {CipherKind::kAesKw, MBEDTLS_CIPHER_NONE, 24, 8, false, false, false};
+    if (name == "id-aes256-wrap" || name == "aes256-wrap")
+        return {CipherKind::kAesKw, MBEDTLS_CIPHER_NONE, 32, 8, false, false, false};
+    if (name == "id-aes128-wrap-pad" || name == "aes128-wrap-pad")
+        return {CipherKind::kAesKw, MBEDTLS_CIPHER_NONE, 16, 4, false, false, true};
+    if (name == "id-aes192-wrap-pad" || name == "aes192-wrap-pad")
+        return {CipherKind::kAesKw, MBEDTLS_CIPHER_NONE, 24, 4, false, false, true};
+    if (name == "id-aes256-wrap-pad" || name == "aes256-wrap-pad")
+        return {CipherKind::kAesKw, MBEDTLS_CIPHER_NONE, 32, 4, false, false, true};
     return {};
+}
+
+// RFC 3394 (KW) & RFC 5649 (KWP) over mbedtls_aes_context
+bool aes_kw_wrap_impl(const uint8_t* kek, size_t kek_len, const uint8_t* iv, size_t iv_len,
+                      bool is_kwp, const uint8_t* in, size_t in_len, std::vector<uint8_t>* out) {
+    static constexpr uint8_t kDefaultKwIv[8] = {0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6};
+    static constexpr uint8_t kDefaultKwpIv[4] = {0xa6, 0x59, 0x59, 0xa6};
+    uint8_t A[8]{};
+    std::vector<uint8_t> padded;
+    if (is_kwp) {
+        if (in_len == 0 || in_len > (1u << 24))
+            return false;
+        const uint8_t* p4 = (iv && iv_len == 4) ? iv : kDefaultKwpIv;
+        std::memcpy(A, p4, 4);
+        const uint32_t mli = static_cast<uint32_t>(in_len);
+        A[4] = static_cast<uint8_t>((mli >> 24) & 0xffu);
+        A[5] = static_cast<uint8_t>((mli >> 16) & 0xffu);
+        A[6] = static_cast<uint8_t>((mli >> 8) & 0xffu);
+        A[7] = static_cast<uint8_t>(mli & 0xffu);
+        const size_t pad_len = (8u - (in_len % 8u)) % 8u;
+        padded.assign(in, in + in_len);
+        padded.insert(padded.end(), pad_len, 0u);
+    } else {
+        if (in_len < 16u || (in_len % 8u) != 0)
+            return false;
+        const uint8_t* p8 = (iv && iv_len == 8) ? iv : kDefaultKwIv;
+        std::memcpy(A, p8, 8);
+        padded.assign(in, in + in_len);
+    }
+    mbedtls_aes_context aes;
+    mbedtls_aes_init(&aes);
+    if (mbedtls_aes_setkey_enc(&aes, kek, static_cast<unsigned int>(kek_len * 8u)) != 0) {
+        mbedtls_aes_free(&aes);
+        return false;
+    }
+    const size_t n = padded.size() / 8u;
+    out->assign(8u + padded.size(), 0u);
+    if (is_kwp && n == 1u) {
+        uint8_t blk[16];
+        std::memcpy(blk, A, 8);
+        std::memcpy(blk + 8, padded.data(), 8);
+        const int rc = mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_ENCRYPT, blk, out->data());
+        mbedtls_aes_free(&aes);
+        mbedtls_platform_zeroize(blk, sizeof(blk));
+        return rc == 0;
+    }
+    std::memcpy(out->data() + 8u, padded.data(), padded.size());
+    uint8_t blk[16], enc[16];
+    for (uint64_t j = 0; j < 6u; ++j) {
+        for (size_t i = 1u; i <= n; ++i) {
+            std::memcpy(blk, A, 8);
+            std::memcpy(blk + 8, out->data() + i * 8u, 8);
+            if (mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_ENCRYPT, blk, enc) != 0) {
+                mbedtls_aes_free(&aes);
+                return false;
+            }
+            const uint64_t t = n * j + i;
+            for (int b = 0; b < 8; ++b) {
+                A[b] = enc[b] ^ static_cast<uint8_t>((t >> (56 - b * 8)) & 0xffu);
+            }
+            std::memcpy(out->data() + i * 8u, enc + 8, 8);
+        }
+    }
+    std::memcpy(out->data(), A, 8);
+    mbedtls_aes_free(&aes);
+    mbedtls_platform_zeroize(blk, sizeof(blk));
+    mbedtls_platform_zeroize(enc, sizeof(enc));
+    return true;
+}
+
+bool aes_kw_unwrap_impl(const uint8_t* kek, size_t kek_len, const uint8_t* iv, size_t iv_len,
+                        bool is_kwp, const uint8_t* in, size_t in_len, std::vector<uint8_t>* out) {
+    static constexpr uint8_t kDefaultKwIv[8] = {0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6};
+    static constexpr uint8_t kDefaultKwpIv[4] = {0xa6, 0x59, 0x59, 0xa6};
+    if ((in_len % 8u) != 0 || (is_kwp ? in_len < 16u : in_len < 24u))
+        return false;
+    mbedtls_aes_context aes;
+    mbedtls_aes_init(&aes);
+    if (mbedtls_aes_setkey_dec(&aes, kek, static_cast<unsigned int>(kek_len * 8u)) != 0) {
+        mbedtls_aes_free(&aes);
+        return false;
+    }
+    const size_t n = (in_len / 8u) - 1u;
+    uint8_t A[8];
+    std::vector<uint8_t> R(n * 8u);
+    if (is_kwp && n == 1u) {
+        uint8_t dec[16];
+        if (mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_DECRYPT, in, dec) != 0) {
+            mbedtls_aes_free(&aes);
+            return false;
+        }
+        std::memcpy(A, dec, 8);
+        std::memcpy(R.data(), dec + 8, 8);
+        mbedtls_platform_zeroize(dec, sizeof(dec));
+    } else {
+        std::memcpy(A, in, 8);
+        std::memcpy(R.data(), in + 8, n * 8u);
+        uint8_t blk[16], dec[16];
+        for (int j = 5; j >= 0; --j) {
+            for (size_t i = n; i >= 1u; --i) {
+                const uint64_t t = n * static_cast<uint64_t>(j) + i;
+                for (int b = 0; b < 8; ++b) {
+                    blk[b] = A[b] ^ static_cast<uint8_t>((t >> (56 - b * 8)) & 0xffu);
+                }
+                std::memcpy(blk + 8, R.data() + (i - 1u) * 8u, 8);
+                if (mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_DECRYPT, blk, dec) != 0) {
+                    mbedtls_aes_free(&aes);
+                    return false;
+                }
+                std::memcpy(A, dec, 8);
+                std::memcpy(R.data() + (i - 1u) * 8u, dec + 8, 8);
+            }
+        }
+        mbedtls_platform_zeroize(blk, sizeof(blk));
+        mbedtls_platform_zeroize(dec, sizeof(dec));
+    }
+    mbedtls_aes_free(&aes);
+    if (is_kwp) {
+        const uint8_t* exp4 = (iv && iv_len == 4) ? iv : kDefaultKwpIv;
+        if (ct_memcmp_const_time(A, exp4, 4) != 0)
+            return false;
+        const uint32_t mli = (static_cast<uint32_t>(A[4]) << 24) |
+                             (static_cast<uint32_t>(A[5]) << 16) |
+                             (static_cast<uint32_t>(A[6]) << 8) | static_cast<uint32_t>(A[7]);
+        const size_t max_len = n * 8u;
+        const size_t min_len = max_len >= 8u ? (max_len - 7u) : 1u;
+        if (mli < min_len || mli > max_len)
+            return false;
+        uint8_t pad_or = 0;
+        for (size_t i = mli; i < max_len; ++i)
+            pad_or |= R[i];
+        if (pad_or != 0)
+            return false;
+        out->assign(R.begin(), R.begin() + static_cast<ptrdiff_t>(mli));
+        return true;
+    }
+    const uint8_t* exp8 = (iv && iv_len == 8) ? iv : kDefaultKwIv;
+    if (ct_memcmp_const_time(A, exp8, 8) != 0)
+        return false;
+    *out = std::move(R);
+    return true;
 }
 
 bool is_valid_gcm_tag_length(uint32_t len) {
@@ -1199,8 +1363,10 @@ struct NativeCipher {
     bool auth_tag_len_explicit = false;
     bool has_auth_tag = false;
     uint8_t auth_tag[16]{};
-    // ECB padding buffer (mbedtls ECB operates 16 bytes at a time)
+    // ECB / AES-KW buffer
     std::vector<uint8_t> ecb_buf;
+    std::vector<uint8_t> kw_key;
+    std::vector<uint8_t> kw_iv;
     mbedtls_cipher_context_t cipher_ctx;
     bool cipher_init = false;
     mbedtls_gcm_context gcm_ctx;
@@ -1223,6 +1389,10 @@ struct NativeCipher {
         mbedtls_platform_zeroize(auth_tag, sizeof(auth_tag));
         if (!ecb_buf.empty())
             mbedtls_platform_zeroize(ecb_buf.data(), ecb_buf.size());
+        if (!kw_key.empty())
+            mbedtls_platform_zeroize(kw_key.data(), kw_key.size());
+        if (!kw_iv.empty())
+            mbedtls_platform_zeroize(kw_iv.data(), kw_iv.size());
     }
 };
 
@@ -1324,6 +1494,14 @@ JSValue js_cipher_create(JSContext* ctx, JSValueConst, int argc, JSValueConst* a
                                      "Failed to initialize ChaCha20-Poly1305");
         }
         c->chacha_init = true;
+    } else if (spec.kind == CipherKind::kAesKw) {
+        if (iv_len != 0 && iv_len != spec.iv_len) {
+            delete c;
+            return throw_coded(ctx, "ERR_CRYPTO_INVALID_IV", "Invalid initialization vector", true);
+        }
+        c->kw_key.assign(key, key + key_len);
+        if (iv && iv_len > 0)
+            c->kw_iv.assign(iv, iv + iv_len);
     } else {
         if (spec.is_ecb) {
             if (iv_len != 0) {
@@ -1494,6 +1672,24 @@ JSValue js_cipher_update(JSContext* ctx, JSValueConst, int argc, JSValueConst* a
         }
         return make_ab(ctx, out.data(), out.size());
     }
+    if (c->spec.kind == CipherKind::kAesKw) {
+        if (in_len > 16u * 1024u * 1024u) {
+            return throw_coded(ctx, "ERR_OUT_OF_RANGE", "AES-KW input exceeds limit", true);
+        }
+        std::vector<uint8_t> out;
+        const bool ok = c->encrypt
+                            ? aes_kw_wrap_impl(c->kw_key.data(), c->kw_key.size(),
+                                               c->kw_iv.empty() ? nullptr : c->kw_iv.data(),
+                                               c->kw_iv.size(), c->spec.is_kwp, in, in_len, &out)
+                            : aes_kw_unwrap_impl(c->kw_key.data(), c->kw_key.size(),
+                                                 c->kw_iv.empty() ? nullptr : c->kw_iv.data(),
+                                                 c->kw_iv.size(), c->spec.is_kwp, in, in_len, &out);
+        if (!ok) {
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                     c->encrypt ? "AES-KW wrap failed" : "AES-KW unwrap failed");
+        }
+        return make_ab(ctx, out.data(), out.size());
+    }
     if (c->spec.is_ecb) {
         // Buffer ECB blocks so multi-block update + PKCS#7 padding match Node.js
         c->ecb_buf.insert(c->ecb_buf.end(), in, in + in_len);
@@ -1580,6 +1776,10 @@ JSValue js_cipher_final(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
                                          "Unsupported state or unable to authenticate data");
             }
         }
+        return make_ab(ctx, nullptr, 0);
+    }
+
+    if (c->spec.kind == CipherKind::kAesKw) {
         return make_ab(ctx, nullptr, 0);
     }
 
@@ -1719,11 +1919,7 @@ bool b64url_decode(const std::string& in, std::vector<uint8_t>* out) {
     return true;
 }
 
-// ---- Ed25519 DER / PEM helpers (RFC 8410) ----
-static constexpr uint8_t kEd25519SpkiPrefix[12] = {0x30, 0x2a, 0x30, 0x05, 0x06, 0x03,
-                                                   0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
-static constexpr uint8_t kEd25519Pkcs8Prefix[16] = {0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
-                                                    0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20};
+// ---- PEM / RFC 8410 OKP DER helpers ----
 
 bool decode_pem_block(const uint8_t* data, size_t len, const char* begin_marker,
                       const char* end_marker, std::vector<uint8_t>* der_out) {
@@ -1781,45 +1977,88 @@ std::string encode_pem_block(const uint8_t* der, size_t len, const char* label) 
     return pem;
 }
 
-bool parse_ed25519_spki_der(const uint8_t* der, size_t len, uint8_t pk_out[32]) {
-    if (len == 44 && std::memcmp(der, kEd25519SpkiPrefix, 12) == 0) {
-        std::memcpy(pk_out, der + 12, 32);
-        return true;
-    }
-    return false;
-}
-
-bool parse_ed25519_pkcs8_der(const uint8_t* der, size_t len, uint8_t seed_out[32]) {
-    // Fast path: standard v1 RFC 8410 PKCS#8 (48 bytes)
-    if (len == 48 && std::memcmp(der, kEd25519Pkcs8Prefix, 16) == 0) {
-        std::memcpy(seed_out, der + 16, 32);
-        return true;
-    }
-    // General ASN.1 parse for v1/v2 PKCS#8 with OID 1.3.101.112 (RA-P2-2 strict DER)
+bool parse_okp_spki_der(const uint8_t* der, size_t len, KeyFamily* fam_out,
+                        std::vector<uint8_t>* pub_out) {
     unsigned char* p = const_cast<unsigned char*>(der);
     const unsigned char* end = der + len;
     size_t seq_len = 0;
     if (mbedtls_asn1_get_tag(&p, end, &seq_len, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) !=
             0 ||
-        p + seq_len != end) {
+        p + seq_len != end)
+        return false;
+    size_t alg_len = 0;
+    if (mbedtls_asn1_get_tag(&p, end, &alg_len, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) !=
+        0)
+        return false;
+    unsigned char* alg_end = p + alg_len;
+    size_t oid_len = 0;
+    if (mbedtls_asn1_get_tag(&p, alg_end, &oid_len, MBEDTLS_ASN1_OID) != 0 || oid_len != 3 ||
+        p[0] != 0x2bu || p[1] != 0x65u || p + oid_len != alg_end)
+        return false;
+    const uint8_t last = p[2];
+    size_t expected_len = 0;
+    if (last == 0x6eu) {
+        *fam_out = KeyFamily::kX25519;
+        expected_len = 32u;
+    } else if (last == 0x6fu) {
+        *fam_out = KeyFamily::kX448;
+        expected_len = 56u;
+    } else if (last == 0x70u) {
+        *fam_out = KeyFamily::kEd25519;
+        expected_len = 32u;
+    } else if (last == 0x71u) {
+        *fam_out = KeyFamily::kEd448;
+        expected_len = 57u;
+    } else {
         return false;
     }
+    p = alg_end;
+    mbedtls_asn1_bitstring bs{};
+    if (mbedtls_asn1_get_bitstring(&p, end, &bs) != 0 || p != end || bs.unused_bits != 0 ||
+        bs.len != expected_len)
+        return false;
+    pub_out->assign(bs.p, bs.p + bs.len);
+    return true;
+}
+
+bool parse_okp_pkcs8_der(const uint8_t* der, size_t len, KeyFamily* fam_out,
+                         std::vector<uint8_t>* priv_out) {
+    unsigned char* p = const_cast<unsigned char*>(der);
+    const unsigned char* end = der + len;
+    size_t seq_len = 0;
+    if (mbedtls_asn1_get_tag(&p, end, &seq_len, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) !=
+            0 ||
+        p + seq_len != end)
+        return false;
     int version = 0;
     if (mbedtls_asn1_get_int(&p, end, &version) != 0 || (version != 0 && version != 1))
         return false;
     size_t alg_len = 0;
     if (mbedtls_asn1_get_tag(&p, end, &alg_len, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) !=
-        0) {
+        0)
         return false;
-    }
     unsigned char* alg_end = p + alg_len;
     size_t oid_len = 0;
-    if (mbedtls_asn1_get_tag(&p, alg_end, &oid_len, MBEDTLS_ASN1_OID) != 0)
+    if (mbedtls_asn1_get_tag(&p, alg_end, &oid_len, MBEDTLS_ASN1_OID) != 0 || oid_len != 3 ||
+        p[0] != 0x2bu || p[1] != 0x65u || p + oid_len != alg_end)
         return false;
-    static constexpr uint8_t kOidEd25519[3] = {0x2b, 0x65, 0x70};
-    // RFC 8410 §3: AlgorithmIdentifier.parameters MUST be absent for Ed25519.
-    if (oid_len != 3 || std::memcmp(p, kOidEd25519, 3) != 0 || p + oid_len != alg_end)
+    const uint8_t last = p[2];
+    size_t expected_len = 0;
+    if (last == 0x6eu) {
+        *fam_out = KeyFamily::kX25519;
+        expected_len = 32u;
+    } else if (last == 0x6fu) {
+        *fam_out = KeyFamily::kX448;
+        expected_len = 56u;
+    } else if (last == 0x70u) {
+        *fam_out = KeyFamily::kEd25519;
+        expected_len = 32u;
+    } else if (last == 0x71u) {
+        *fam_out = KeyFamily::kEd448;
+        expected_len = 57u;
+    } else {
         return false;
+    }
     p = alg_end;
     size_t oct_len = 0;
     if (mbedtls_asn1_get_tag(&p, end, &oct_len, MBEDTLS_ASN1_OCTET_STRING) != 0)
@@ -1828,13 +2067,11 @@ bool parse_ed25519_pkcs8_der(const uint8_t* der, size_t len, uint8_t seed_out[32
     const unsigned char* inner_end = p + oct_len;
     size_t seed_len = 0;
     if (mbedtls_asn1_get_tag(&inner, inner_end, &seed_len, MBEDTLS_ASN1_OCTET_STRING) != 0 ||
-        seed_len != 32 || inner + seed_len != inner_end) {
+        seed_len != expected_len || inner + seed_len != inner_end)
         return false;
-    }
     p = const_cast<unsigned char*>(inner_end);
     if (p != end) {
         if (version == 0) {
-            // Optional [0] attributes only.
             size_t attr_len = 0;
             if (mbedtls_asn1_get_tag(&p, end, &attr_len,
                                      MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_ASN1_CONSTRUCTED |
@@ -1843,7 +2080,6 @@ bool parse_ed25519_pkcs8_der(const uint8_t* der, size_t len, uint8_t seed_out[32
                 return false;
             }
         } else {
-            // v2 allows optional [0] attributes and optional [1] publicKey BIT STRING.
             if (p < end && *p == (MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_ASN1_CONSTRUCTED | 0)) {
                 size_t attr_len = 0;
                 if (mbedtls_asn1_get_tag(&p, end, &attr_len,
@@ -1857,7 +2093,7 @@ bool parse_ed25519_pkcs8_der(const uint8_t* der, size_t len, uint8_t seed_out[32
                 size_t pub_len = 0;
                 if (mbedtls_asn1_get_tag(&p, end, &pub_len, MBEDTLS_ASN1_CONTEXT_SPECIFIC | 1) !=
                         0 ||
-                    pub_len != 33 || p[0] != 0) {
+                    pub_len != expected_len + 1 || p[0] != 0) {
                     return false;
                 }
                 p += pub_len;
@@ -1866,8 +2102,39 @@ bool parse_ed25519_pkcs8_der(const uint8_t* der, size_t len, uint8_t seed_out[32
                 return false;
         }
     }
-    std::memcpy(seed_out, inner, 32);
+    priv_out->assign(inner, inner + seed_len);
     return true;
+}
+
+bool derive_okp_public_from_private(KeyFamily fam, const std::vector<uint8_t>& priv,
+                                    std::vector<uint8_t>* pub_out) {
+    if (fam == KeyFamily::kEd448 && priv.size() == 57u) {
+        return crypto_generate_ed448_pub(priv.data(), pub_out);
+    }
+    if ((fam == KeyFamily::kX25519 && priv.size() == 32u) ||
+        (fam == KeyFamily::kX448 && priv.size() == 56u)) {
+        const mbedtls_ecp_group_id gid =
+            (fam == KeyFamily::kX25519) ? MBEDTLS_ECP_DP_CURVE25519 : MBEDTLS_ECP_DP_CURVE448;
+        mbedtls_ecp_group grp;
+        mbedtls_mpi d;
+        mbedtls_ecp_point Q;
+        mbedtls_ecp_group_init(&grp);
+        mbedtls_mpi_init(&d);
+        mbedtls_ecp_point_init(&Q);
+        bool ok = (mbedtls_ecp_group_load(&grp, gid) == 0) &&
+                  (mbedtls_mpi_read_binary_le(&d, priv.data(), priv.size()) == 0) &&
+                  (mbedtls_ecp_mul(&grp, &Q, &d, &grp.G, mbedtls_os_rng, nullptr) == 0);
+        if (ok) {
+            pub_out->assign(priv.size(), 0u);
+            ok = (mbedtls_mpi_write_binary_le(&Q.MBEDTLS_PRIVATE(X), pub_out->data(),
+                                              pub_out->size()) == 0);
+        }
+        mbedtls_ecp_point_free(&Q);
+        mbedtls_mpi_free(&d);
+        mbedtls_ecp_group_free(&grp);
+        return ok;
+    }
+    return false;
 }
 
 // ---- KeyObject (declared in node_crypto_internal.h) ----
@@ -1951,11 +2218,88 @@ bool parse_jwk_key(JSContext* ctx, JSValueConst jwk_obj, bool want_private, Nati
     }
     if (kty == "OKP") {
         std::string crv, x_str, d_str;
-        if (!get_jwk_str_field(ctx, jwk_obj, "crv", &crv) || crv != "Ed25519") {
+        if (!get_jwk_str_field(ctx, jwk_obj, "crv", &crv)) {
+            *err_msg = "OKP JWK missing crv";
+            return false;
+        }
+        KeyFamily fam = KeyFamily::kEd25519;
+        size_t expected_len = 32u;
+        if (crv == "Ed25519") {
+            fam = KeyFamily::kEd25519;
+            expected_len = 32u;
+        } else if (crv == "Ed448") {
+            fam = KeyFamily::kEd448;
+            expected_len = 57u;
+        } else if (crv == "X25519") {
+            fam = KeyFamily::kX25519;
+            expected_len = 32u;
+        } else if (crv == "X448") {
+            fam = KeyFamily::kX448;
+            expected_len = 56u;
+        } else {
             *err_msg = "Unsupported OKP JWK curve";
             return false;
         }
-        out->family = KeyFamily::kEd25519;
+        out->family = fam;
+        if (fam != KeyFamily::kEd25519) {
+            if (want_private) {
+                if (!get_jwk_str_field(ctx, jwk_obj, "d", &d_str)) {
+                    *err_msg = "OKP private JWK missing d";
+                    return false;
+                }
+                std::vector<uint8_t> priv_b;
+                if (!b64url_decode(d_str, &priv_b) || priv_b.size() != expected_len) {
+                    if (!priv_b.empty())
+                        mbedtls_platform_zeroize(priv_b.data(), priv_b.size());
+                    *err_msg = "Invalid OKP JWK d";
+                    return false;
+                }
+                std::vector<uint8_t> derived_pub;
+                if (!derive_okp_public_from_private(fam, priv_b, &derived_pub)) {
+                    mbedtls_platform_zeroize(priv_b.data(), priv_b.size());
+                    *err_msg = "Failed to derive OKP public key";
+                    return false;
+                }
+                if (get_jwk_str_field(ctx, jwk_obj, "x", &x_str)) {
+                    std::vector<uint8_t> pk;
+                    if (!b64url_decode(x_str, &pk) || pk.size() != expected_len ||
+                        ct_memcmp_const_time(pk.data(), derived_pub.data(), expected_len) != 0) {
+                        mbedtls_platform_zeroize(priv_b.data(), priv_b.size());
+                        *err_msg = "OKP private JWK x does not match d";
+                        return false;
+                    }
+                }
+                out->kind = KeyKind::kPrivate;
+                out->okp_priv = std::move(priv_b);
+                out->okp_pub = std::move(derived_pub);
+                return true;
+            }
+            if (get_jwk_str_field(ctx, jwk_obj, "x", &x_str)) {
+                std::vector<uint8_t> pk;
+                if (!b64url_decode(x_str, &pk) || pk.size() != expected_len) {
+                    *err_msg = "Invalid OKP JWK x";
+                    return false;
+                }
+                out->kind = KeyKind::kPublic;
+                out->okp_pub = std::move(pk);
+                return true;
+            }
+            if (get_jwk_str_field(ctx, jwk_obj, "d", &d_str)) {
+                std::vector<uint8_t> priv_b;
+                if (!b64url_decode(d_str, &priv_b) || priv_b.size() != expected_len ||
+                    !derive_okp_public_from_private(fam, priv_b, &out->okp_pub)) {
+                    if (!priv_b.empty())
+                        mbedtls_platform_zeroize(priv_b.data(), priv_b.size());
+                    *err_msg = "Invalid OKP JWK d";
+                    return false;
+                }
+                mbedtls_platform_zeroize(priv_b.data(), priv_b.size());
+                out->kind = KeyKind::kPublic;
+                return true;
+            }
+            *err_msg = "OKP JWK missing x";
+            return false;
+        }
         if (want_private) {
             if (!get_jwk_str_field(ctx, jwk_obj, "d", &d_str)) {
                 *err_msg = "Ed25519 private JWK missing d";
@@ -2282,29 +2626,49 @@ bool parse_key_input_into(JSContext* ctx, JSValueConst key_input, bool want_priv
         }
     }
     if (has_ed_der) {
-        uint8_t seed[32];
-        if (parse_ed25519_pkcs8_der(ed_der.data(), ed_der.size(), seed)) {
-            out->family = KeyFamily::kEd25519;
+        KeyFamily okp_fam = KeyFamily::kEd25519;
+        std::vector<uint8_t> okp_bytes;
+        if (parse_okp_pkcs8_der(ed_der.data(), ed_der.size(), &okp_fam, &okp_bytes)) {
+            ZeroizeGuard okp_guard(okp_bytes.data(), okp_bytes.size());
+            out->family = okp_fam;
+            if (okp_fam == KeyFamily::kEd25519) {
+                if (want_private) {
+                    out->kind = KeyKind::kPrivate;
+                    crypto_sign_ed25519_seed_keypair(out->ed_pk, out->ed_sk, okp_bytes.data());
+                    out->ed_has_sk = true;
+                } else {
+                    uint8_t tmp_sk[64];
+                    crypto_sign_ed25519_seed_keypair(out->ed_pk, tmp_sk, okp_bytes.data());
+                    mbedtls_platform_zeroize(tmp_sk, sizeof(tmp_sk));
+                    out->kind = KeyKind::kPublic;
+                    out->ed_has_sk = false;
+                }
+                return true;
+            }
+            std::vector<uint8_t> derived_pub;
+            if (!derive_okp_public_from_private(okp_fam, okp_bytes, &derived_pub)) {
+                *err_msg = "Failed to derive OKP public key";
+                return false;
+            }
+            out->okp_pub = std::move(derived_pub);
             if (want_private) {
                 out->kind = KeyKind::kPrivate;
-                crypto_sign_ed25519_seed_keypair(out->ed_pk, out->ed_sk, seed);
-                out->ed_has_sk = true;
+                out->okp_priv.assign(okp_bytes.begin(), okp_bytes.end());
             } else {
-                uint8_t tmp_sk[64];
-                crypto_sign_ed25519_seed_keypair(out->ed_pk, tmp_sk, seed);
-                mbedtls_platform_zeroize(tmp_sk, sizeof(tmp_sk));
                 out->kind = KeyKind::kPublic;
-                out->ed_has_sk = false;
             }
-            mbedtls_platform_zeroize(seed, sizeof(seed));
             return true;
         }
-        uint8_t pk[32];
-        if (!want_private && parse_ed25519_spki_der(ed_der.data(), ed_der.size(), pk)) {
-            out->family = KeyFamily::kEd25519;
+        if (!want_private &&
+            parse_okp_spki_der(ed_der.data(), ed_der.size(), &okp_fam, &okp_bytes)) {
+            out->family = okp_fam;
             out->kind = KeyKind::kPublic;
-            std::memcpy(out->ed_pk, pk, 32);
-            out->ed_has_sk = false;
+            if (okp_fam == KeyFamily::kEd25519) {
+                std::memcpy(out->ed_pk, okp_bytes.data(), 32);
+                out->ed_has_sk = false;
+            } else {
+                out->okp_pub = std::move(okp_bytes);
+            }
             return true;
         }
     }
@@ -2357,13 +2721,23 @@ JSValue js_create_secret_key(JSContext* ctx, JSValueConst, int argc, JSValueCons
     if (!read_bytes_view(ctx, argv[0], &data, &len)) {
         return JS_ThrowTypeError(ctx, "secret key must be a byte view");
     }
+    if (len > 64u * 1024u) {
+        return throw_coded(ctx, "ERR_OUT_OF_RANGE", "secret key length exceeds 64 KiB ceiling",
+                           true);
+    }
     auto* k = new (std::nothrow) NativeKeyObject();
     if (!k)
         return JS_ThrowOutOfMemory(ctx);
     k->kind = KeyKind::kSecret;
     k->family = KeyFamily::kSecretBytes;
-    if (len > 0 && data)
-        k->secret.assign(data, data + len);
+    if (len > 0 && data) {
+        try {
+            k->secret.assign(data, data + len);
+        } catch (const std::bad_alloc&) {
+            delete k;
+            return JS_ThrowOutOfMemory(ctx);
+        }
+    }
     JSValue obj = JS_NewObjectClass(ctx, g_key_class_id);
     if (JS_IsException(obj)) {
         delete k;
@@ -2687,7 +3061,7 @@ bool build_rsa_pss_alg_id(const RsaPssKeyParams& params, std::vector<uint8_t>* o
             return mbedtls_asn1_write_raw_buffer(p, start, kSha512, sizeof(kSha512));
         return -1;
     };
-    uint8_t buf[256];
+    uint8_t buf[256]{};
     uint8_t* p = buf + sizeof(buf);
     size_t seq_len = 0;
     if (params.salt_len >= 0 && params.salt_len != 20) {
@@ -3150,7 +3524,7 @@ JSValue export_key_object_impl(JSContext* ctx, const NativeKeyObject& k, JSValue
                 return throw_coded(ctx, "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS",
                                    "OKP public key export requires type 'spki'");
             }
-            uint8_t der[128];
+            uint8_t der[128]{};
             uint8_t* p = der + sizeof(der);
             size_t total = 0;
             int r = mbedtls_asn1_write_bitstring(&p, der, pub_ptr, pub_len * 8);
@@ -3179,7 +3553,7 @@ JSValue export_key_object_impl(JSContext* ctx, const NativeKeyObject& k, JSValue
             return throw_coded(ctx, "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS",
                                "OKP private key export requires type 'pkcs8'");
         }
-        uint8_t der[160];
+        uint8_t der[160]{};
         ZeroizeGuard der_guard(der, sizeof(der));
         uint8_t* p = der + sizeof(der);
         size_t inner = 0;
@@ -3231,6 +3605,134 @@ JSValue export_key_object_impl(JSContext* ctx, const NativeKeyObject& k, JSValue
         return JS_NewStringLen(ctx, pem.data(), pem.size());
     }
 
+    if (k.family == KeyFamily::kDh) {
+        static constexpr uint8_t kOidDhKeyAgreement[] = {0x06, 0x09, 0x2a, 0x86, 0x48, 0x86,
+                                                         0xf7, 0x0d, 0x01, 0x03, 0x01};
+        if (k.kind == KeyKind::kPublic) {
+            if (!key_type.empty() && key_type != "spki") {
+                return throw_coded(ctx, "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS",
+                                   "DH public key export requires type 'spki'");
+            }
+            uint8_t der[4096]{};
+            uint8_t* p = der + sizeof(der);
+            size_t total = 0;
+            uint8_t y_buf[1024]{};
+            uint8_t* yp = y_buf + sizeof(y_buf);
+            const int y_len = mbedtls_asn1_write_mpi(&yp, y_buf, &k.dh_y);
+            if (y_len <= 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+            int r = mbedtls_asn1_write_bitstring(&p, der, yp, static_cast<size_t>(y_len) * 8u);
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+            total += static_cast<size_t>(r);
+            size_t param_len = 0;
+            r = mbedtls_asn1_write_mpi(&p, der, &k.dh_g);
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+            param_len += static_cast<size_t>(r);
+            r = mbedtls_asn1_write_mpi(&p, der, &k.dh_p);
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+            param_len += static_cast<size_t>(r);
+            r = mbedtls_asn1_write_len(&p, der, param_len);
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+            param_len += static_cast<size_t>(r);
+            r = mbedtls_asn1_write_tag(&p, der, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+            param_len += static_cast<size_t>(r);
+            r = mbedtls_asn1_write_raw_buffer(&p, der, kOidDhKeyAgreement,
+                                              sizeof(kOidDhKeyAgreement));
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+            size_t alg_len = param_len + static_cast<size_t>(r);
+            r = mbedtls_asn1_write_len(&p, der, alg_len);
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+            alg_len += static_cast<size_t>(r);
+            r = mbedtls_asn1_write_tag(&p, der, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+            total += alg_len + static_cast<size_t>(r);
+            r = mbedtls_asn1_write_len(&p, der, total);
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+            total += static_cast<size_t>(r);
+            r = mbedtls_asn1_write_tag(&p, der, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+            total += static_cast<size_t>(r);
+            if (want_der)
+                return make_ab(ctx, p, total);
+            const std::string pem = encode_pem_block(p, total, "PUBLIC KEY");
+            return JS_NewStringLen(ctx, pem.data(), pem.size());
+        }
+        if (!key_type.empty() && key_type != "pkcs8") {
+            return throw_coded(ctx, "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS",
+                               "DH private key export requires type 'pkcs8'");
+        }
+        uint8_t der[4096]{};
+        ZeroizeGuard der_guard(der, sizeof(der));
+        uint8_t* p = der + sizeof(der);
+        size_t total = 0;
+        uint8_t x_buf[1024]{};
+        ZeroizeGuard x_guard(x_buf, sizeof(x_buf));
+        uint8_t* xp = x_buf + sizeof(x_buf);
+        const int x_len = mbedtls_asn1_write_mpi(&xp, x_buf, &k.dh_x);
+        if (x_len <= 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+        int r = mbedtls_asn1_write_octet_string(&p, der, xp, static_cast<size_t>(x_len));
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+        total += static_cast<size_t>(r);
+        size_t param_len = 0;
+        r = mbedtls_asn1_write_mpi(&p, der, &k.dh_g);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+        param_len += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_mpi(&p, der, &k.dh_p);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+        param_len += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_len(&p, der, param_len);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+        param_len += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_tag(&p, der, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+        param_len += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_raw_buffer(&p, der, kOidDhKeyAgreement, sizeof(kOidDhKeyAgreement));
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+        size_t alg_len = param_len + static_cast<size_t>(r);
+        r = mbedtls_asn1_write_len(&p, der, alg_len);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+        alg_len += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_tag(&p, der, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+        total += alg_len + static_cast<size_t>(r);
+        r = mbedtls_asn1_write_int(&p, der, 0);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+        total += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_len(&p, der, total);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+        total += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_tag(&p, der, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "DH export failed");
+        total += static_cast<size_t>(r);
+        if (want_der)
+            return make_ab(ctx, p, total);
+        const std::string pem = encode_pem_block(p, total, "PRIVATE KEY");
+        return JS_NewStringLen(ctx, pem.data(), pem.size());
+    }
+
     const mbedtls_pk_type_t pk_type = mbedtls_pk_get_type(&k.pk);
     const bool is_rsa = (pk_type == MBEDTLS_PK_RSA || pk_type == MBEDTLS_PK_RSASSA_PSS);
     const bool is_ec = (pk_type == MBEDTLS_PK_ECKEY || pk_type == MBEDTLS_PK_ECDSA);
@@ -3240,7 +3742,7 @@ JSValue export_key_object_impl(JSContext* ctx, const NativeKeyObject& k, JSValue
             key_type = "spki";
         if (key_type == "spki") {
             if (is_rsa && k.is_rsa_pss) {
-                uint8_t pk_der[4096];
+                uint8_t pk_der[4096]{};
                 unsigned char* pk_p = pk_der + sizeof(pk_der);
                 const int pk_n = mbedtls_pk_write_pubkey(&pk_p, pk_der, &k.pk);
                 if (pk_n <= 0) {
@@ -3283,7 +3785,7 @@ JSValue export_key_object_impl(JSContext* ctx, const NativeKeyObject& k, JSValue
                 return JS_NewStringLen(ctx, pem.data(), pem.size());
             }
             if (want_der) {
-                uint8_t der[4096];
+                uint8_t der[4096]{};
                 const int n = mbedtls_pk_write_pubkey_der(&k.pk, der, sizeof(der));
                 if (n <= 0) {
                     return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
@@ -3299,7 +3801,7 @@ JSValue export_key_object_impl(JSContext* ctx, const NativeKeyObject& k, JSValue
             return JS_NewString(ctx, reinterpret_cast<const char*>(pem));
         }
         if (key_type == "pkcs1" && is_rsa) {
-            uint8_t der[4096];
+            uint8_t der[4096]{};
             unsigned char* p = der + sizeof(der);
             const int n = mbedtls_pk_write_pubkey(&p, der, &k.pk);
             if (n <= 0) {
@@ -3326,7 +3828,7 @@ JSValue export_key_object_impl(JSContext* ctx, const NativeKeyObject& k, JSValue
                            "Incompatible private key export type");
     }
 
-    uint8_t raw_der[4096];
+    uint8_t raw_der[4096]{};
     ZeroizeGuard raw_guard(raw_der, sizeof(raw_der));
     const int n = mbedtls_pk_write_key_der(&k.pk, raw_der, sizeof(raw_der));
     if (n <= 0) {
@@ -3430,7 +3932,7 @@ bool ecdsa_p1363_to_der(const uint8_t* raw, size_t raw_len, size_t expected_coor
         mbedtls_mpi_free(&s);
         return false;
     }
-    unsigned char buf[MBEDTLS_ECDSA_MAX_LEN];
+    unsigned char buf[MBEDTLS_ECDSA_MAX_LEN]{};
     unsigned char* p = buf + sizeof(buf);
     int len = 0;
     int ret = mbedtls_asn1_write_mpi(&p, buf, &s);
@@ -3725,11 +4227,19 @@ JSValue js_random_bytes(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
     }
     if (size == 0)
         return make_ab(ctx, nullptr, 0);
-    std::vector<uint8_t> buf(size);
-    if (!os_random_bytes(buf.data(), buf.size())) {
+    JSRuntime* rt = JS_GetRuntime(ctx);
+    uint8_t* buf = static_cast<uint8_t*>(js_malloc_rt(rt, size));
+    if (!buf) {
+        return JS_ThrowOutOfMemory(ctx);
+    }
+    if (!os_random_bytes(buf, size)) {
+        js_free_rt(rt, buf);
         return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "CSPRNG failed");
     }
-    return make_ab(ctx, buf.data(), buf.size());
+    JSValue ab = make_ab(ctx, buf, size);
+    mbedtls_platform_zeroize(buf, size);
+    js_free_rt(rt, buf);
+    return ab;
 }
 
 JSValue js_random_int(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
@@ -4190,6 +4700,12 @@ void async_kdf_after_cb(uv_work_t* req, int status) {
                                        job->error.empty() ? "KDF cancelled" : job->error.c_str());
         } else {
             argv[1] = make_ab(ctx, job->out.data(), job->out.size());
+            if (JS_IsException(argv[1])) {
+                JS_FreeValue(ctx, JS_GetException(ctx));
+                argv[0] = make_coded_error(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                           "Out of memory allocating KDF output");
+                argv[1] = JS_UNDEFINED;
+            }
         }
         // NC-P1-2: Use tjs_call_timer_handler_ctx so catchable exceptions thrown inside a user
         // KDF callback route through scoped_timer_exception instead of stopping the entire Worker.
@@ -4252,7 +4768,8 @@ JSValue js_pbkdf2_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
     if (spec.kind == HashAlgoKind::kInvalid)
         return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest");
 
-    const uint64_t reserved = 4096ULL;
+    const uint64_t reserved = 4096ULL + static_cast<uint64_t>(pass_len) +
+                              static_cast<uint64_t>(salt_len) + static_cast<uint64_t>(keylen);
     auto* job = new (std::nothrow) AsyncKdfWork();
     if (!job)
         return JS_ThrowOutOfMemory(ctx);
@@ -4326,7 +4843,8 @@ JSValue js_scrypt_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
     job->kind = AsyncKdfKind::kScrypt;
     job->ctx = ctx;
     job->quota = b->quota;
-    job->reserved_bytes = needed;
+    job->reserved_bytes = needed + static_cast<uint64_t>(pass_len) +
+                          static_cast<uint64_t>(salt_len) + static_cast<uint64_t>(keylen);
     job->callback = JS_DupValue(ctx, argv[7]);
     job->als_snapshot = JS_GetAsyncLocalSnapshot(ctx);
     if (tjs_capture_ctx(ctx, &job->ctx_data) < 0) {
@@ -4390,7 +4908,9 @@ JSValue js_hkdf_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
         JS_ToUint32(ctx, &keylen, argv[4]) < 0 || keylen > NodeCryptoQuotaState::kMaxKdfKeylen) {
         return throw_coded(ctx, "ERR_OUT_OF_RANGE", "invalid hkdf arguments", true);
     }
-    const uint64_t reserved = 4096ULL;
+    const uint64_t reserved = 4096ULL + static_cast<uint64_t>(ikm_len) +
+                              static_cast<uint64_t>(salt_len) + static_cast<uint64_t>(info_len) +
+                              static_cast<uint64_t>(keylen);
     auto* job = new (std::nothrow) AsyncKdfWork();
     if (!job)
         return JS_ThrowOutOfMemory(ctx);
@@ -4441,9 +4961,31 @@ JSValue js_get_hashes(JSContext* ctx, JSValueConst, int, JSValueConst*) {
 
 JSValue js_get_ciphers(JSContext* ctx, JSValueConst, int, JSValueConst*) {
     static constexpr const char* kCiphers[] = {
-        "aes-128-cbc", "aes-192-cbc", "aes-256-cbc",       "aes-128-ctr", "aes-192-ctr",
-        "aes-256-ctr", "aes-128-ecb", "aes-192-ecb",       "aes-256-ecb", "aes-128-gcm",
-        "aes-192-gcm", "aes-256-gcm", "chacha20-poly1305",
+        "aes128",
+        "aes192",
+        "aes256",
+        "aes-128-cbc",
+        "aes-192-cbc",
+        "aes-256-cbc",
+        "aes-128-ctr",
+        "aes-192-ctr",
+        "aes-256-ctr",
+        "aes-128-ecb",
+        "aes-192-ecb",
+        "aes-256-ecb",
+        "aes-128-gcm",
+        "aes-192-gcm",
+        "aes-256-gcm",
+        "chacha20-poly1305",
+        "aes128-wrap",
+        "aes192-wrap",
+        "aes256-wrap",
+        "id-aes128-wrap",
+        "id-aes192-wrap",
+        "id-aes256-wrap",
+        "id-aes128-wrap-pad",
+        "id-aes192-wrap-pad",
+        "id-aes256-wrap-pad",
     };
     JSValue arr = JS_NewArray(ctx);
     uint32_t i = 0;
@@ -4472,6 +5014,23 @@ void ensure_class_registered(JSRuntime* rt, JSClassID* id, const char* name,
 bool crypto_os_random_bytes(uint8_t* out, size_t len) { return os_random_bytes(out, len); }
 int crypto_mbedtls_os_rng(void* rng_state, unsigned char* output, size_t len) {
     return mbedtls_os_rng(rng_state, output, len);
+}
+int crypto_interruptible_os_rng(void* rng_state, unsigned char* output, size_t len) {
+    if (rng_state != nullptr) {
+        const auto* stop = static_cast<const std::atomic<bool>*>(rng_state);
+        if (stop->load(std::memory_order_acquire)) {
+            return -0x003c; // MBEDTLS_ERR_ENTROPY_SOURCE_FAILED
+        }
+    } else {
+        WorkerRuntime* w = WorkerRuntime::current_instance();
+        if (w) {
+            const RequestToken* tok = w->active_token();
+            if (tok && tok->deadline_ns != 0 && uv_hrtime() >= tok->deadline_ns) {
+                return -0x003c;
+            }
+        }
+    }
+    return mbedtls_os_rng(nullptr, output, len);
 }
 JSValue crypto_throw_coded(JSContext* ctx, const char* code, const char* msg, bool range) {
     return throw_coded(ctx, code, msg, range);

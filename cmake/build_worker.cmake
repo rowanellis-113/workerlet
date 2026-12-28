@@ -438,15 +438,12 @@ if(WORKERLET_BUILD_WORKER)
     # All runtime allocations route through QuickJS js_malloc_rt / js_free_rt.
     add_library(workerlet_compression STATIC
         vendor/zlib/adler32.c
-        vendor/zlib/compress.c
         vendor/zlib/crc32.c
         vendor/zlib/deflate.c
-        vendor/zlib/infback.c
         vendor/zlib/inffast.c
         vendor/zlib/inflate.c
         vendor/zlib/inftrees.c
         vendor/zlib/trees.c
-        vendor/zlib/uncompr.c
         vendor/zlib/zutil.c
         vendor/brotli/c/common/constants.c
         vendor/brotli/c/common/context.c
@@ -514,8 +511,10 @@ if(WORKERLET_BUILD_WORKER)
     target_compile_definitions(workerlet_compression
         PUBLIC
             Z_PREFIX=1
+            Z_SOLO=1
             ZSTD_STATIC_LINKING_ONLY=1
         PRIVATE
+            BROTLI_ENCODER_CLEANUP_ON_OOM=1
             ZSTD_DISABLE_ASM=1
             ZSTD_LEGACY_SUPPORT=0
             XXH_NAMESPACE=ZSTD_
@@ -576,7 +575,10 @@ if(WORKERLET_BUILD_WORKER)
             "${WORKERLET_TXIKI_OVERLAY}/deps/miniz"
             "${WORKERLET_TXIKI_OVERLAY}/deps/mbedtls/include"
     )
-    target_link_libraries(workerlet_worker_core PUBLIC tjs workerlet_compression workerlet_sanitizers)
+    target_link_libraries(workerlet_worker_core
+        PUBLIC tjs workerlet_sanitizers
+        PRIVATE workerlet_compression
+    )
     if(WIN32)
         target_link_libraries(workerlet_worker_core PUBLIC advapi32 bcrypt)
     endif()

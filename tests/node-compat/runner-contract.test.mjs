@@ -69,18 +69,28 @@ test('manifest.json schema and disjoint classification sets', () => {
 
   assert.equal(typeof manifest.corpusFileDigests, 'object');
   assert.match(manifest.corpusFileDigests.LICENSE, /^[0-9a-f]{64}$/);
+  const expectedDigestKeys = new Set(['LICENSE']);
   for (const file of seen) {
     assert.ok(
       MODULE_PREFIX_RULES.some(([, re]) => re.test(file)),
       `classified file does not match any supported module prefix: ${file}`,
     );
     const key = `test/parallel/${file}`;
+    expectedDigestKeys.add(key);
     assert.match(
       manifest.corpusFileDigests[key] || '',
       /^[0-9a-f]{64}$/,
       `missing or invalid SHA-256 digest in corpusFileDigests for ${key}`,
     );
   }
+  const extraDigestKeys = Object.keys(manifest.corpusFileDigests).filter(
+    (k) => !expectedDigestKeys.has(k),
+  );
+  assert.deepEqual(
+    extraDigestKeys,
+    [],
+    `orphaned entries in manifest.corpusFileDigests: ${extraDigestKeys.join(', ')}`,
+  );
   assert.deepEqual(
     [...manifest.supportedModules].sort(),
     [...SUPPORTED_MODULES].sort(),

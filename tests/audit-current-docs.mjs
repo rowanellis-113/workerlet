@@ -625,8 +625,11 @@ assert.equal(currentStatus.checkout.kind, 'runtime-feature-successor');
 assert.equal(currentStatus.checkout.branch, 'main');
 assert.equal(currentStatus.checkout.baseCommit, currentStatus.stable.sourceCommit);
 assert.deepEqual(Object.keys(currentStatus.checkout.buildInputChanges).sort(), [
+  'cmake/GeneratePackageArtifacts.cmake',
+  'cmake/ValidatePackageMetadata.cmake',
   'cmake/build_tests.cmake',
   'cmake/build_worker.cmake',
+  'cmake/workerlet-package.cmake',
 ]);
 assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(), [
   'js/bootstrap.js',
@@ -675,7 +678,7 @@ assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(),
   'src/worker/worker_stream_pump.cc',
 ]);
 const vendorPatchKeys = Object.keys(currentStatus.checkout.vendorPatchChanges).sort();
-assert.equal(vendorPatchKeys.length, 179);
+assert.equal(vendorPatchKeys.length, 182);
 assert.ok(
   vendorPatchKeys.every((key) => /^vendor\/(brotli|zlib|zstd)\//.test(key)),
   'vendorPatchChanges must be limited to vendored compression libraries (zlib/brotli/zstd)',

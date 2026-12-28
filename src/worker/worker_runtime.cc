@@ -3227,7 +3227,7 @@ JSModuleDef* WorkerRuntime::module_load(JSContext* ctx, const char* name, void*,
     if (g_worker && g_worker->config_.nodejs_compat_enabled && g_worker->node_compat_ && name &&
         std::strncmp(name, "node:", 5) == 0) {
         JSModuleDef* mod = g_worker->node_compat_->load_esm_module(ctx, name);
-        if (!mod) {
+        if (!mod && !JS_HasException(ctx)) {
             JS_ThrowReferenceError(ctx, "ERR_UNSUPPORTED_NODE_MODULE: %s", name);
         }
         return mod;

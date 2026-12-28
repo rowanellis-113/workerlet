@@ -1752,7 +1752,10 @@ export const NODE_STREAM_FACTORIES = {
       // Crypto is kind of old and crusty.  Historically, its default string
       // encoding is 'binary' so we have to make this configurable.
       // Everything else in the universe uses 'utf8', though.
-      const defaultEncoding = options?.defaultEncoding;
+      const defaultEncoding =
+        options && primordials.ObjectHasOwn(options, 'defaultEncoding')
+          ? options.defaultEncoding
+          : undefined;
       if (defaultEncoding == null || defaultEncoding === 'utf8' || defaultEncoding === 'utf-8') {
         this[kState] |= kDefaultUTF8Encoding;
       } else if (Buffer.isEncoding(defaultEncoding)) {
@@ -3573,7 +3576,10 @@ export const NODE_STREAM_FACTORIES = {
       // Crypto is kind of old and crusty.  Historically, its default string
       // encoding is 'binary' so we have to make this configurable.
       // Everything else in the universe uses 'utf8', though.
-      const defaultEncoding = options ? options.defaultEncoding : null;
+      const defaultEncoding =
+        options && primordials.ObjectHasOwn(options, 'defaultEncoding')
+          ? options.defaultEncoding
+          : null;
       if (defaultEncoding == null || defaultEncoding === 'utf8' || defaultEncoding === 'utf-8') {
         this[kState] |= kDefaultUTF8Encoding;
       } else if (Buffer.isEncoding(defaultEncoding)) {
@@ -7143,11 +7149,15 @@ export const NODE_STREAM_FACTORIES = {
         // that happen to emit an error event again after finished is called.
         streamReadable.on('error', () => {});
         if (error) return controller.error(error);
-        // Was already canceled
+        // Was already canceled or closed
         if (wasCanceled) {
           return;
         }
+        wasCanceled = true;
         controller.close();
+        if (isBYOB) {
+          controller.byobRequest?.respond(0);
+        }
       });
 
       streamReadable.on('data', onData);
@@ -7159,11 +7169,12 @@ export const NODE_STREAM_FACTORIES = {
             controller = c;
             if (isBYOB) {
               streamReadable.once('end', () => {
+                if (wasCanceled) return;
+                wasCanceled = true;
                 // close the controller
                 controller.close();
                 // And unlock the last BYOB read request
                 controller.byobRequest?.respond(0);
-                wasCanceled = true;
               });
             }
           },

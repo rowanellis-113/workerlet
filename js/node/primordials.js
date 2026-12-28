@@ -95,6 +95,7 @@ export function captureNodePrimordials() {
     // Web platform globals captured before user code executes
     URL: globalThis.URL,
     URLSearchParams: globalThis.URLSearchParams,
+    URLPattern: globalThis.URLPattern,
     TextEncoder: globalThis.TextEncoder,
     TextDecoder: globalThis.TextDecoder,
     AbortController: globalThis.AbortController,

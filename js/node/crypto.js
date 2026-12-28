@@ -56,17 +56,12 @@ export function initNodeCryptoModule(P, native, globalsState) {
   }
 
   function invokeAsyncCallback(fn, a, b, c, argc) {
-    const proc = globalThis.process;
     const invoke = () => {
       if (argc === 1) fn(a);
       else if (argc === 2) fn(a, b);
       else fn(a, b, c);
     };
-    if (proc && typeof proc.nextTick === 'function') {
-      proc.nextTick(invoke);
-    } else {
-      native.enqueueNextTick(invoke);
-    }
+    native.enqueueNextTick(invoke);
   }
 
   function wrapArrayBuffer(ab) {
@@ -1091,7 +1086,46 @@ export function initNodeCryptoModule(P, native, globalsState) {
     { name: 'aes-128-ocb', nid: 958, blockSize: 16, ivLength: 12, keyLength: 16, mode: 'ocb' },
     { name: 'aes-192-ocb', nid: 959, blockSize: 16, ivLength: 12, keyLength: 24, mode: 'ocb' },
     { name: 'aes-256-ocb', nid: 960, blockSize: 16, ivLength: 12, keyLength: 32, mode: 'ocb' },
+    { name: 'id-aes128-wrap', nid: 788, blockSize: 8, ivLength: 8, keyLength: 16, mode: 'wrap' },
+    { name: 'id-aes192-wrap', nid: 789, blockSize: 8, ivLength: 8, keyLength: 24, mode: 'wrap' },
+    { name: 'id-aes256-wrap', nid: 790, blockSize: 8, ivLength: 8, keyLength: 32, mode: 'wrap' },
+    {
+      name: 'id-aes128-wrap-pad',
+      nid: 897,
+      blockSize: 8,
+      ivLength: 4,
+      keyLength: 16,
+      mode: 'wrap',
+    },
+    {
+      name: 'id-aes192-wrap-pad',
+      nid: 900,
+      blockSize: 8,
+      ivLength: 4,
+      keyLength: 24,
+      mode: 'wrap',
+    },
+    {
+      name: 'id-aes256-wrap-pad',
+      nid: 903,
+      blockSize: 8,
+      ivLength: 4,
+      keyLength: 32,
+      mode: 'wrap',
+    },
   ];
+  const CIPHER_INFO_ALIASES = {
+    __proto__: null,
+    aes128: 'aes-128-cbc',
+    aes192: 'aes-192-cbc',
+    aes256: 'aes-256-cbc',
+    'aes128-wrap': 'id-aes128-wrap',
+    'aes192-wrap': 'id-aes192-wrap',
+    'aes256-wrap': 'id-aes256-wrap',
+    'aes128-wrap-pad': 'id-aes128-wrap-pad',
+    'aes192-wrap-pad': 'id-aes192-wrap-pad',
+    'aes256-wrap-pad': 'id-aes256-wrap-pad',
+  };
 
   function getCipherInfo(nameOrNid, options) {
     if (typeof nameOrNid !== 'string' && typeof nameOrNid !== 'number') {
@@ -1123,7 +1157,8 @@ export function initNodeCryptoModule(P, native, globalsState) {
         }
       }
     } else {
-      const low = P.stringToLowerCase(nameOrNid);
+      const rawLow = P.stringToLowerCase(nameOrNid);
+      const low = CIPHER_INFO_ALIASES[rawLow] || rawLow;
       for (let i = 0; i < CIPHER_INFO_LIST.length; i++) {
         if (CIPHER_INFO_LIST[i].name === low) {
           found = CIPHER_INFO_LIST[i];
@@ -1216,6 +1251,7 @@ export function initNodeCryptoModule(P, native, globalsState) {
 
   // ---- generateKeyPair / generateKeyPairSync ----
   const PSS_HASH_LENS = {
+    __proto__: null,
     sha1: 20,
     'sha-1': 20,
     sha224: 28,
@@ -1390,13 +1426,30 @@ export function initNodeCryptoModule(P, native, globalsState) {
 
   // ---- DiffieHellman & DiffieHellmanGroup ----
   function intToBigEndianBytes(n) {
-    const arr = [];
-    let v = n;
-    while (v > 0) {
-      arr.unshift(v & 0xff);
-      v = P.mathFloor(v / 256);
+    if (typeof n !== 'number' || !P.numberIsFinite(n) || !P.numberIsInteger(n)) {
+      if (P.numberIsNaN(n)) {
+        throw createNodeError('ERR_INVALID_ARG_VALUE', 'Invalid DH generator', TypeErrorCtor);
+      }
+      throw createNodeError(
+        'ERR_OUT_OF_RANGE',
+        `The value of "generator" is out of range. It must be an integer. Received ${n}`,
+        RangeErrorCtor,
+      );
     }
-    return new Uint8ArrayCtor(arr.length > 0 ? arr : [2]);
+    if (n <= 0 || n > 2147483647) {
+      throw createNodeError(
+        'ERR_OUT_OF_RANGE',
+        `The value of "generator" is out of range. It must be >= 1 and <= 2147483647. Received ${n}`,
+        RangeErrorCtor,
+      );
+    }
+    const len = n > 0xffffff ? 4 : n > 0xffff ? 3 : n > 0xff ? 2 : 1;
+    const out = new Uint8ArrayCtor(len);
+    for (let i = len - 1, v = n; i >= 0; i--) {
+      out[i] = v & 0xff;
+      v = v >>> 8;
+    }
+    return out;
   }
 
   function encodeDhOutput(ab, encoding) {

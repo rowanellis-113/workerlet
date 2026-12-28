@@ -1733,6 +1733,22 @@ export function createBufferModule(P, native) {
     return true;
   }
 
+  // PR32-P2-4: Align Buffer[Symbol.species] deterministically at buffer initialization.
+  class FastBuffer extends Uint8ArrayCtor {
+    constructor(bufferOrLength, byteOffset, length) {
+      super(bufferOrLength, byteOffset, length);
+    }
+  }
+  objectSetPrototypeOf(FastBuffer.prototype, Buffer.prototype);
+  objectSetPrototypeOf(FastBuffer, Buffer);
+  objectDefineProperty(Buffer, P.symSpecies, {
+    __proto__: null,
+    value: FastBuffer,
+    configurable: true,
+    enumerable: false,
+    writable: true,
+  });
+
   const constants = objectFreeze({
     MAX_LENGTH: kMaxLength,
     MAX_STRING_LENGTH: kStringMaxLength,

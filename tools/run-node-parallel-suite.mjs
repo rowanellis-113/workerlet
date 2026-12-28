@@ -1225,8 +1225,10 @@ async function runSingleTest({
       code: null,
       message: 'Worker stderr reported poisoning, token leak, assertion, or sanitizer error',
       stack: (fatalStderrSnippet || stderrTail).slice(-600),
+      stderrTail: stderrTail.slice(-1200),
     };
   }
+  outcome.stderrTail = stderrTail.slice(-1200);
   return outcome;
 }
 
@@ -1576,15 +1578,15 @@ async function main() {
     const skipFailures = results.filter(
       (r) => expectedSkipSet.has(r.filename) && r.status !== 'skip',
     );
-    // Multi-GiB tests under expectedSandboxLimitSkip must fail closed cleanly under
-    // js_heap_limit/range/quota checks without poisoning, crashing, or sanitizer errors.
+    // Multi-GiB / deep-stack tests under expectedSandboxLimitSkip must fail closed cleanly
+    // under js_heap_limit / js_stack_size / range / quota checks without poisoning, crashing,
+    // or unexpectedly passing/skipping.
     const sandboxLimitFailures = results.filter((r) => {
       if (!(r.filename in expectedSandboxLimitMap)) return false;
       if (r.name === 'WorkerRuntimeError') return true;
-      if (r.status === 'pass') return false;
-      if (r.status === 'skip') return false;
-      const msg = `${r.name || ''} ${r.code || ''} ${r.message || ''}`;
-      return !/ERR_OUT_OF_RANGE|RangeError|out of memory|worker request error|ERR_ZLIB_UNSUPPORTED|ERR_MEMORY_ALLOCATION_FAILED|ERR_BUFFER_TOO_LARGE/i.test(
+      if (r.status === 'pass' || r.status === 'skip') return true;
+      const msg = `${r.name || ''} ${r.code || ''} ${r.message || ''} ${r.stderrTail || ''}`;
+      return !/ERR_OUT_OF_RANGE|RangeError|out of memory|Maximum call stack|ERR_MEMORY_ALLOCATION_FAILED|ERR_BUFFER_TOO_LARGE/i.test(
         msg,
       );
     });

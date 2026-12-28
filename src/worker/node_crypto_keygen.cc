@@ -335,6 +335,11 @@ JSValue js_dh_create_prime(JSContext* ctx, JSValueConst, int argc, JSValueConst*
         !crypto_read_bytes_view(ctx, argv[1], &gb, &glen) || plen == 0 || glen == 0) {
         return JS_ThrowTypeError(ctx, "prime and generator must be non-empty byte views");
     }
+    if (plen > kMaxAsymmetricModulusBits / 8u) {
+        return crypto_throw_coded(ctx, "ERR_OUT_OF_RANGE",
+                                  "DH prime exceeds maximum supported modulus size (4096 bits)",
+                                  true);
+    }
     auto* dh = new (std::nothrow) NativeDH();
     if (!dh)
         return JS_ThrowOutOfMemory(ctx);
@@ -358,7 +363,7 @@ JSValue js_dh_create_length(JSContext* ctx, JSValueConst, int argc, JSValueConst
     if (argc < 2)
         return JS_ThrowTypeError(ctx, "primeLength and generator required");
     uint32_t bits = 0;
-    if (JS_ToUint32(ctx, &bits, argv[0]) < 0 || bits < 8 || bits > 8192) {
+    if (JS_ToUint32(ctx, &bits, argv[0]) < 0 || bits < 8 || bits > kMaxAsymmetricModulusBits) {
         return crypto_throw_coded(ctx, "ERR_OUT_OF_RANGE", "primeLength out of range", true);
     }
     const uint8_t* gb = nullptr;
@@ -370,7 +375,7 @@ JSValue js_dh_create_length(JSContext* ctx, JSValueConst, int argc, JSValueConst
     if (!dh)
         return JS_ThrowOutOfMemory(ctx);
     if (mbedtls_mpi_read_binary(&dh->G, gb, glen) != 0 ||
-        mbedtls_mpi_gen_prime(&dh->P, bits, 0, crypto_mbedtls_os_rng, nullptr) != 0) {
+        mbedtls_mpi_gen_prime(&dh->P, bits, 0, crypto_interruptible_os_rng, nullptr) != 0) {
         delete dh;
         return crypto_throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
                                         "Failed to generate DH prime");
@@ -1022,15 +1027,12 @@ void ed448_double(Ed448Point* R, const Ed448Point* P1, const mbedtls_mpi* p) {
     mbedtls_mpi_free(&T1);
 }
 
-bool generate_ed448_keypair(std::vector<uint8_t>* pub_out, std::vector<uint8_t>* priv_out) {
-    priv_out->resize(57);
-    if (!crypto_os_random_bytes(priv_out->data(), 57))
-        return false;
+bool derive_ed448_pub_from_seed(const uint8_t* seed, std::vector<uint8_t>* pub_out) {
     uint8_t h[114];
     ZeroizeGuard h_guard(h, sizeof(h));
     ShakeState st;
     shake_init(&st, 136); // SHAKE256
-    shake_update(&st, priv_out->data(), 57);
+    shake_update(&st, seed, 57);
     shake_final(&st, h, 114);
     h[0] &= 0xfcu;
     h[55] |= 0x80u;
@@ -1042,7 +1044,7 @@ bool generate_ed448_keypair(std::vector<uint8_t>* pub_out, std::vector<uint8_t>*
     mbedtls_mpi_init(&zinv);
     mbedtls_mpi_init(&x);
     mbedtls_mpi_init(&y);
-    Ed448Point B, Q, T;
+    Ed448Point B, Q, T, A;
     const char* kP = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffe"
                      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
     const char* kBx = "4f1970c66bed0ded221d15a622bf36da9e146570470f1767ea6de324"
@@ -1061,12 +1063,13 @@ bool generate_ed448_keypair(std::vector<uint8_t>* pub_out, std::vector<uint8_t>*
             mbedtls_mpi_copy(&Q.X, &T.X);
             mbedtls_mpi_copy(&Q.Y, &T.Y);
             mbedtls_mpi_copy(&Q.Z, &T.Z);
-            if ((h[bit / 8] >> (bit % 8)) & 1u) {
-                ed448_add(&T, &Q, &B, &p, &d);
-                mbedtls_mpi_copy(&Q.X, &T.X);
-                mbedtls_mpi_copy(&Q.Y, &T.Y);
-                mbedtls_mpi_copy(&Q.Z, &T.Z);
-            }
+            // PR32-P2-5: constant-time add-and-select (no secret-dependent branch).
+            ed448_add(&A, &Q, &B, &p, &d);
+            const unsigned char bit_val =
+                static_cast<unsigned char>((h[bit / 8] >> (bit % 8)) & 1u);
+            mbedtls_mpi_safe_cond_assign(&Q.X, &A.X, bit_val);
+            mbedtls_mpi_safe_cond_assign(&Q.Y, &A.Y, bit_val);
+            mbedtls_mpi_safe_cond_assign(&Q.Z, &A.Z, bit_val);
         }
         ok = (mbedtls_mpi_inv_mod(&zinv, &Q.Z, &p) == 0);
         if (ok) {
@@ -1089,6 +1092,13 @@ bool generate_ed448_keypair(std::vector<uint8_t>* pub_out, std::vector<uint8_t>*
     return ok;
 }
 
+bool generate_ed448_keypair(std::vector<uint8_t>* pub_out, std::vector<uint8_t>* priv_out) {
+    priv_out->resize(57);
+    if (!crypto_os_random_bytes(priv_out->data(), 57))
+        return false;
+    return derive_ed448_pub_from_seed(priv_out->data(), pub_out);
+}
+
 // ---- KeyPair Generation Spec & Worker ----
 struct KeygenRequest {
     std::string type;
@@ -1104,7 +1114,8 @@ struct KeygenRequest {
 
 bool run_keygen(const KeygenRequest& req, std::unique_ptr<NativeKeyObject>* pub_out,
                 std::unique_ptr<NativeKeyObject>* priv_out, std::string* err_code,
-                std::string* err_msg) {
+                std::string* err_msg, const std::atomic<bool>* shutting_down = nullptr) {
+    void* rng_ctx = const_cast<std::atomic<bool>*>(shutting_down);
     auto pub = std::unique_ptr<NativeKeyObject>(new (std::nothrow) NativeKeyObject());
     auto priv = std::unique_ptr<NativeKeyObject>(new (std::nothrow) NativeKeyObject());
     if (!pub || !priv) {
@@ -1134,10 +1145,15 @@ bool run_keygen(const KeygenRequest& req, std::unique_ptr<NativeKeyObject>* pub_
 
         mbedtls_rsa_context* rsa_priv = mbedtls_pk_rsa(priv->pk);
         bool rsa_ok = false;
+        if (req.modulus_length > kMaxAsymmetricModulusBits) {
+            *err_code = "ERR_OUT_OF_RANGE";
+            *err_msg = "RSA modulusLength exceeds maximum supported ceiling (4096 bits)";
+            return false;
+        }
         if (req.modulus_length >= MBEDTLS_RSA_GEN_KEY_MIN_BITS) {
-            rsa_ok =
-                (mbedtls_rsa_gen_key(rsa_priv, crypto_mbedtls_os_rng, nullptr, req.modulus_length,
-                                     static_cast<int>(req.public_exponent)) == 0);
+            rsa_ok = (mbedtls_rsa_gen_key(rsa_priv, crypto_interruptible_os_rng, rng_ctx,
+                                          req.modulus_length,
+                                          static_cast<int>(req.public_exponent)) == 0);
         } else if (req.modulus_length >= 256 && (req.modulus_length % 2) == 0 &&
                    req.public_exponent >= 3 && (req.public_exponent & 1u) != 0) {
             // mbedtls_rsa_gen_key enforces a 1024-bit floor; generate smaller test moduli
@@ -1154,10 +1170,10 @@ bool run_keygen(const KeygenRequest& req, std::unique_ptr<NativeKeyObject>* pub_
             mbedtls_mpi_init(&D);
             if (mbedtls_mpi_lset(&E, static_cast<mbedtls_mpi_sint>(req.public_exponent)) == 0) {
                 for (int attempt = 0; attempt < 64 && !rsa_ok; ++attempt) {
-                    if (mbedtls_mpi_gen_prime(&P, req.modulus_length >> 1, 0, crypto_mbedtls_os_rng,
-                                              nullptr) != 0 ||
-                        mbedtls_mpi_gen_prime(&Q, req.modulus_length >> 1, 0, crypto_mbedtls_os_rng,
-                                              nullptr) != 0) {
+                    if (mbedtls_mpi_gen_prime(&P, req.modulus_length >> 1, 0,
+                                              crypto_interruptible_os_rng, rng_ctx) != 0 ||
+                        mbedtls_mpi_gen_prime(&Q, req.modulus_length >> 1, 0,
+                                              crypto_interruptible_os_rng, rng_ctx) != 0) {
                         break;
                     }
                     if (mbedtls_mpi_cmp_mpi(&P, &Q) == 0)
@@ -1342,9 +1358,9 @@ bool run_keygen(const KeygenRequest& req, std::unique_ptr<NativeKeyObject>* pub_
                   0) &&
                  (mbedtls_mpi_lset(&priv->dh_g, static_cast<mbedtls_mpi_sint>(req.dh_generator)) ==
                   0);
-        } else if (req.dh_prime_length >= 8 && req.dh_prime_length <= 8192) {
-            ok = (mbedtls_mpi_gen_prime(&priv->dh_p, req.dh_prime_length, 0, crypto_mbedtls_os_rng,
-                                        nullptr) == 0) &&
+        } else if (req.dh_prime_length >= 8 && req.dh_prime_length <= kMaxAsymmetricModulusBits) {
+            ok = (mbedtls_mpi_gen_prime(&priv->dh_p, req.dh_prime_length, 0,
+                                        crypto_interruptible_os_rng, rng_ctx) == 0) &&
                  (mbedtls_mpi_lset(&priv->dh_g, static_cast<mbedtls_mpi_sint>(req.dh_generator)) ==
                   0);
         }
@@ -1431,6 +1447,22 @@ bool parse_keygen_spec(JSContext* ctx, JSValueConst type_val, JSValueConst opts_
         read_i32("saltLength", &out->pss_params.salt_len);
     }
     JS_FreeValue(ctx, has_pss);
+    if ((out->type == "rsa" || out->type == "rsa-pss") &&
+        out->modulus_length > kMaxAsymmetricModulusBits) {
+        (void)crypto_throw_coded(ctx, "ERR_OUT_OF_RANGE",
+                                 "RSA modulusLength exceeds maximum supported ceiling (4096 bits)",
+                                 true);
+        return false;
+    }
+    if (out->type == "dh") {
+        if (out->dh_prime_length > kMaxAsymmetricModulusBits ||
+            out->dh_prime.size() > kMaxAsymmetricModulusBits / 8u) {
+            (void)crypto_throw_coded(ctx, "ERR_OUT_OF_RANGE",
+                                     "DH prime exceeds maximum supported ceiling (4096 bits)",
+                                     true);
+            return false;
+        }
+    }
     return true;
 }
 
@@ -1511,7 +1543,8 @@ void async_keygen_work_cb(uv_work_t* req) {
         job->err_msg = "worker shutting down";
         return;
     }
-    job->ok = run_keygen(job->spec, &job->pub, &job->priv, &job->err_code, &job->err_msg);
+    const std::atomic<bool>* stop = job->quota ? &job->quota->shutting_down : nullptr;
+    job->ok = run_keygen(job->spec, &job->pub, &job->priv, &job->err_code, &job->err_msg, stop);
 }
 
 void async_keygen_after_cb(uv_work_t* req, int status);
@@ -1565,7 +1598,19 @@ void async_keygen_after_cb(uv_work_t* req, int status) {
                 job->err_msg.empty() ? "Key generation failed" : job->err_msg.c_str());
         } else {
             argv[1] = crypto_wrap_key_object(ctx, std::move(job->pub));
-            argv[2] = crypto_wrap_key_object(ctx, std::move(job->priv));
+            argv[2] = JS_IsException(argv[1]) ? JS_EXCEPTION
+                                              : crypto_wrap_key_object(ctx, std::move(job->priv));
+            if (JS_IsException(argv[1]) || JS_IsException(argv[2])) {
+                JS_FreeValue(ctx, JS_GetException(ctx));
+                if (!JS_IsException(argv[1]))
+                    JS_FreeValue(ctx, argv[1]);
+                if (!JS_IsException(argv[2]))
+                    JS_FreeValue(ctx, argv[2]);
+                argv[0] = crypto_make_coded_error(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                                  "Out of memory wrapping key pair");
+                argv[1] = JS_UNDEFINED;
+                argv[2] = JS_UNDEFINED;
+            }
         }
         tjs_call_timer_handler_ctx(ctx, job->ctx_data, job->callback, 3, argv);
         JS_FreeValue(ctx, argv[0]);
@@ -1679,6 +1724,10 @@ void shutdown_node_crypto_keygen(JSContext* ctx,
         job->callback = JS_UNDEFINED;
         job->ctx = nullptr;
     }
+}
+
+bool crypto_generate_ed448_pub(const uint8_t* seed, std::vector<uint8_t>* pub_out) {
+    return derive_ed448_pub_from_seed(seed, pub_out);
 }
 
 bool install_node_crypto_asymmetric_natives(JSContext* ctx, uv_loop_t* loop, JSValue native_obj,

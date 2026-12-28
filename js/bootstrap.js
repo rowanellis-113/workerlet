@@ -1546,7 +1546,10 @@ function resolveThenableResult(state, result) {
 function handleRequestInvocationResult(state, result) {
   if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
     if (result instanceof IntrinsicPromise) {
-      core.workerletSuppressPromiseHooks(true);
+      const suppress =
+        result.constructor === IntrinsicPromise &&
+        IntrinsicPromise[Symbol.species] === IntrinsicPromise;
+      if (suppress) core.workerletSuppressPromiseHooks(true);
       try {
         promiseThen(
           result,
@@ -1554,7 +1557,7 @@ function handleRequestInvocationResult(state, result) {
           (error) => failRequest(state, error),
         );
       } finally {
-        core.workerletSuppressPromiseHooks(false);
+        if (suppress) core.workerletSuppressPromiseHooks(false);
       }
       return;
     }

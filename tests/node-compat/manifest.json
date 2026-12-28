@@ -41,7 +41,6 @@
     "test/parallel/test-assert-calltracker-calls.js": "36a85a552e644b7196a7dddb6cb0e4578d6fee3357be26a720ca26d1d9fd7b73",
     "test/parallel/test-assert-calltracker-report.js": "089740379a0a132ccf023cb4215bf3ddc342231eb4649cd5f85c8ec8cc384c35",
     "test/parallel/test-assert-calltracker-verify.js": "396a1d9069557c30ccf4f596f2cad078b17b5dfa6b2a345ce5dae43b1f35551d",
-    "test/parallel/test-async-hooks-async-await.js": "07aae38c4f3a470d84e1f444f2f4dc81f9b5fe71428ba20be99ce521703f04f4",
     "test/parallel/test-async-hooks-asyncresource-constructor.js": "ac419c2e7ac7bdd9426a16545308497cfc39be6dcab581764a7e5260fd35ae8e",
     "test/parallel/test-async-hooks-close-during-destroy.js": "675302d09a49a030c2c2631aa49bbb15b748cb7e8247a858244404c2676ebbe3",
     "test/parallel/test-async-hooks-constructor.js": "978f15de99d61f57c3c9148eecf009a220067b5ebcfba4288f53a9e596430ef8",
@@ -216,7 +215,6 @@
     "test/parallel/test-events-list.js": "0681d1fab7f2e9553a7cb7cb6bd04772702a4ebd8c88dc63bd43fcfcb2572ee9",
     "test/parallel/test-events-listener-count-with-listener.js": "a5c5dad35b3ad20bf00db8614e3a0049947b5320d16324122c0bd0eb68762255",
     "test/parallel/test-events-uncaught-exception-stack.js": "0c9782275685521b8fc39c413eaf7617311d233b827c13ef2b3fde481f1af24d",
-    "test/parallel/test-eventsource-disabled.js": "525c6a924f170de182369dd8e825ca77ce5ebc65b305252e871384a645314386",
     "test/parallel/test-eventtarget-custom-inspect-does-not-throw.js": "8bbe414a9c50b680895c4c70327d6c007de9d4f2a065eb2fd5757ad645cea352",
     "test/parallel/test-eventtarget-once-twice.js": "48cab937315ad283640ddd3031c0f7ff96e205bf17f4df9367330512ce8d06b0",
     "test/parallel/test-net-isip.js": "26dc0603cb5d38cfd41b7ac2e8e16e2a8d3579c56b0445ecd905125674902580",
@@ -688,6 +686,7 @@
     "test-console-tty-colors-per-stream.js",
     "test-console-tty-colors.js",
     "test-console-with-frozen-intrinsics.js",
+    "test-crypto-aes-wrap.js",
     "test-crypto-dh-curves.js",
     "test-crypto-dh-group-setters.js",
     "test-crypto-dh-padding.js",
@@ -716,6 +715,7 @@
     "test-crypto-keygen-rfc8017-a-2-3.js",
     "test-crypto-lazy-transform-writable.js",
     "test-crypto-oneshot-hash-xof.js",
+    "test-crypto-padding-aes256.js",
     "test-crypto-psychic-signatures.js",
     "test-crypto-randomfillsync-regression.js",
     "test-crypto-randomuuid.js",
@@ -1114,6 +1114,7 @@
     "test-whatwg-url-invalidthis.js",
     "test-whatwg-url-override-hostname.js",
     "test-whatwg-url-properties.js",
+    "test-zlib-brotli-16GB.js",
     "test-zlib-brotli-from-string.js",
     "test-zlib-brotli-kmaxlength-rangeerror.js",
     "test-zlib-close-after-error.js",
@@ -1160,9 +1161,7 @@
   ],
   "expectedRuntimeSkip": [
     "test-buffer-tostring-rangeerror.js",
-    "test-crypto-aes-wrap.js",
     "test-crypto-des3-wrap.js",
-    "test-crypto-padding-aes256.js",
     "test-path-win32-normalize-device-names.js",
     "test-util-styletext.js",
     "test-whatwg-url-custom-inspect.js"
@@ -1171,8 +1170,7 @@
     "test-async-hooks-recursive-stack-runInAsyncScope.js": "Recurses 1000 frames through runInAsyncScope exceeding Worker 1 MiB js_stack_size limit; must fail closed cleanly with RangeError",
     "test-async-local-storage-deep-stack.js": "Recurses 1000 frames through AsyncLocalStorage.run exceeding Worker 1 MiB js_stack_size limit; must fail closed cleanly with RangeError",
     "test-buffer-constants.js": "Allocates kMaxLength (~2 GiB) buffer exceeding Worker js_heap_limit; must fail closed cleanly",
-    "test-buffer-tostring-4gb.js": "Allocates >4 GiB buffer exceeding Worker js_heap_limit and 32-bit length bounds; must fail closed cleanly",
-    "test-zlib-brotli-16GB.js": "Decompresses 16 GiB Brotli bomb exceeding Worker js_heap_limit/maxOutputLength; must fail closed cleanly"
+    "test-buffer-tostring-4gb.js": "Allocates >4 GiB buffer exceeding Worker js_heap_limit and 32-bit length bounds; must fail closed cleanly"
   },
   "excludedVacuous": {},
   "expectedFail": {}

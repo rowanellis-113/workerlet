@@ -16,6 +16,7 @@ export function createPathModules(P) {
     stringStartsWith,
     stringEndsWith,
     stringToLowerCase,
+    arrayPush,
     arrayJoin,
     createNodeError,
   } = P;
@@ -135,69 +136,94 @@ export function createPathModules(P) {
       );
     }
     const pNorm = isWin ? P.stringReplace(pathStr, /\\/g, '/') : pathStr;
-    const gNorm = isWin ? P.stringReplace(pattern, /\\/g, '/') : pattern;
-    let re = '^';
-    let i = 0;
-    while (i < gNorm.length) {
-      const ch = gNorm[i];
-      if (ch === '*') {
-        if (gNorm[i + 1] === '*') {
-          if (gNorm[i + 2] === '/') {
-            re += '(?:.*/)?';
-            i += 3;
+    let gNorm = isWin ? P.stringReplace(pattern, /\\/g, '/') : pattern;
+    // Collapse consecutive **/** segments to prevent exponential regex backtracking (PR32-P1-12).
+    gNorm = P.stringReplace(gNorm, /(\*\*\/)+/g, '**/');
+    function translateGlobFragment(frag) {
+      let out = '';
+      let idx = 0;
+      while (idx < frag.length) {
+        const ch = frag[idx];
+        if (ch === '*') {
+          if (frag[idx + 1] === '*') {
+            if (frag[idx + 2] === '/') {
+              out += '(?:.*/)?';
+              idx += 3;
+            } else {
+              out += '.*';
+              idx += 2;
+            }
           } else {
-            re += '.*';
-            i += 2;
+            out += '[^/]*';
+            idx++;
           }
-        } else {
-          re += '[^/]*';
-          i++;
-        }
-      } else if (ch === '?') {
-        re += '[^/]';
-        i++;
-      } else if (ch === '[') {
-        let j = i + 1;
-        let cls = '[';
-        if (j < gNorm.length && (gNorm[j] === '!' || gNorm[j] === '^')) {
-          cls += '^';
-          j++;
-        }
-        while (j < gNorm.length && gNorm[j] !== ']') {
-          if (gNorm[j] === '\\' && j + 1 < gNorm.length) {
-            cls += `\\${gNorm[j + 1]}`;
-            j += 2;
-          } else {
-            cls += gNorm[j];
+        } else if (ch === '?') {
+          out += '[^/]';
+          idx++;
+        } else if (ch === '[') {
+          let j = idx + 1;
+          let cls = '[';
+          if (j < frag.length && (frag[j] === '!' || frag[j] === '^')) {
+            cls += '^';
             j++;
           }
-        }
-        if (j < gNorm.length && gNorm[j] === ']') {
-          re += `${cls}]`;
-          i = j + 1;
+          while (j < frag.length && frag[j] !== ']') {
+            if (frag[j] === '\\' && j + 1 < frag.length) {
+              cls += `\\${frag[j + 1]}`;
+              j += 2;
+            } else {
+              cls += frag[j];
+              j++;
+            }
+          }
+          if (j < frag.length && frag[j] === ']') {
+            out += `${cls}]`;
+            idx = j + 1;
+          } else {
+            out += '\\[';
+            idx++;
+          }
+        } else if (ch === '{') {
+          let depth = 1;
+          let j = idx + 1;
+          const alts = [];
+          let start = j;
+          while (j < frag.length && depth > 0) {
+            if (frag[j] === '{') depth++;
+            else if (frag[j] === '}') {
+              depth--;
+              if (depth === 0) {
+                arrayPush(alts, stringSlice(frag, start, j));
+                break;
+              }
+            } else if (frag[j] === ',' && depth === 1) {
+              arrayPush(alts, stringSlice(frag, start, j));
+              start = j + 1;
+            }
+            j++;
+          }
+          if (depth === 0 && alts.length > 0) {
+            const translated = [];
+            for (let k = 0; k < alts.length; k++) {
+              arrayPush(translated, translateGlobFragment(alts[k]));
+            }
+            out += `(?:${arrayJoin(translated, '|')})`;
+            idx = j + 1;
+          } else {
+            out += '\\{';
+            idx++;
+          }
+        } else if (P.stringIncludes('.+^$()|\\', ch)) {
+          out += `\\${ch}`;
+          idx++;
         } else {
-          re += '\\[';
-          i++;
+          out += ch;
+          idx++;
         }
-      } else if (ch === '{') {
-        const closeIdx = stringIndexOf(gNorm, '}', i + 1);
-        if (closeIdx !== -1) {
-          const alts = stringSplit(stringSlice(gNorm, i + 1, closeIdx), ',');
-          re += `(?:${arrayJoin(alts, '|')})`;
-          i = closeIdx + 1;
-        } else {
-          re += '\\{';
-          i++;
-        }
-      } else if (P.stringIncludes('.+^$()|\\', ch)) {
-        re += `\\${ch}`;
-        i++;
-      } else {
-        re += ch;
-        i++;
       }
+      return out;
     }
-    re += '$';
+    const re = `^${translateGlobFragment(gNorm)}$`;
     return P.regexpTest(new P.RegExp(re), pNorm);
   }
 
@@ -511,22 +537,82 @@ export function createPathModules(P) {
           rootEnd = 3;
         }
       }
+      // CVE-2025-27210: Windows reserved device name guard matching Node.js v24.14.0.
+      const isWinReservedDevicePrefix = (seg) => {
+        const up = P.stringToUpperCase(seg);
+        if (
+          up === 'CON' ||
+          up === 'PRN' ||
+          up === 'AUX' ||
+          up === 'NUL' ||
+          up === 'CONIN$' ||
+          up === 'CONOUT$'
+        ) {
+          return true;
+        }
+        if (up.length === 4 && (stringStartsWith(up, 'COM') || stringStartsWith(up, 'LPT'))) {
+          const c = stringCharCodeAt(up, 3);
+          return (c >= 49 && c <= 57) || c === 0x00b9 || c === 0x00b2 || c === 0x00b3;
+        }
+        return false;
+      };
+      // Handle relative paths starting with a Windows reserved device + ':' or '.'
+      // (e.g., CON:../foo, COM¹:.\..\..\foo, COM9., CON:, COM10:, etc.)
+      if (!isAbsolute && device === undefined) {
+        const colonIdx = stringIndexOf(path, ':');
+        if (colonIdx > 1) {
+          const prefix = stringSlice(path, 0, colonIdx);
+          const hasSepBeforeColon =
+            stringIndexOf(prefix, '\\') !== -1 || stringIndexOf(prefix, '/') !== -1;
+          if (!hasSepBeforeColon) {
+            const afterColon = stringSlice(path, colonIdx + 1);
+            if (isWinReservedDevicePrefix(prefix)) {
+              if (afterColon.length === 0) {
+                return `.\\${prefix}:.`;
+              }
+              if (afterColon[0] === ':') {
+                return `.\\${prefix}:${P.stringReplace(afterColon, /\//g, '\\')}`;
+              }
+              const trailingSep = isWinSep(stringCharCodeAt(afterColon, afterColon.length - 1));
+              let rest = afterColon;
+              while (rest.length > 0 && isWinSep(stringCharCodeAt(rest, 0))) {
+                rest = stringSlice(rest, 1);
+              }
+              let normRest = normalizeString(rest, true, '\\', isWinSep);
+              if (normRest.length === 0) normRest = '.';
+              if (trailingSep && normRest[normRest.length - 1] !== '\\') normRest += '\\';
+              return `.\\${prefix}:${normRest}`;
+            }
+          }
+        }
+      }
       let tail =
         rootEnd < len
           ? normalizeString(stringSlice(path, rootEnd), !isAbsolute, '\\', isWinSep)
           : '';
       if (tail.length === 0 && !isAbsolute) tail = '.';
       if (tail.length > 0 && isWinSep(stringCharCodeAt(path, len - 1))) tail += '\\';
-      if (
-        !isAbsolute &&
-        device === undefined &&
-        ((tail.length >= 2 &&
-          isWindowsDeviceRoot(stringCharCodeAt(tail, 0)) &&
-          stringCharCodeAt(tail, 1) === 58) ||
+      if (!isAbsolute && device === undefined) {
+        const firstSep = (() => {
+          const idx = stringIndexOf(tail, '\\');
+          return idx === -1 ? tail.length : idx;
+        })();
+        const firstSeg = stringSlice(tail, 0, firstSep);
+        const firstColon = stringIndexOf(firstSeg, ':');
+        const endsWithDot = firstSeg.length > 1 && firstSeg[firstSeg.length - 1] === '.';
+        if (
+          (tail.length >= 2 &&
+            isWindowsDeviceRoot(stringCharCodeAt(tail, 0)) &&
+            stringCharCodeAt(tail, 1) === 58) ||
           tail === '??' ||
-          stringStartsWith(tail, '??\\'))
-      ) {
-        tail = `.\\${tail}`;
+          stringStartsWith(tail, '??\\') ||
+          (firstColon > 1 &&
+            (firstColon === firstSeg.length - 1 ||
+              isWinReservedDevicePrefix(stringSlice(firstSeg, 0, firstColon)))) ||
+          (endsWithDot && isWinReservedDevicePrefix(stringSlice(firstSeg, 0, -1)))
+        ) {
+          tail = `.\\${tail}`;
+        }
       }
       if (device === undefined) {
         return isAbsolute ? `\\${tail}` : tail;
@@ -569,26 +655,28 @@ export function createPathModules(P) {
           joined = `\\${stringSlice(joined, slashCount)}`;
         }
       }
-      // CVE-2025-27210: Skip normalization when Windows reserved device names
-      // (CON:, PRN:, AUX:, NUL:, COM1:..COM9:, LPT1:..LPT9:) appear in any segment.
+      // CVE-2025-27210: Guard Windows reserved device names (including superscript
+      // COM¹..³ / LPT¹..³ and CONIN$/CONOUT$) in win32.join before delegating.
       let segStart = 0;
       let hasReservedDevice = false;
       for (let i = 0; i <= joined.length; i++) {
-        if (i === joined.length || joined[i] === '\\') {
+        if (i === joined.length || joined[i] === '\\' || joined[i] === '/') {
           if (i > segStart) {
             const seg = stringSlice(joined, segStart, i);
             const colonIdx = stringIndexOf(seg, ':');
-            if (colonIdx === 3 || colonIdx === 4) {
+            if (colonIdx >= 3 && colonIdx <= 6) {
               const up = P.stringToUpperCase(stringSlice(seg, 0, colonIdx));
+              const c3 = up.length === 4 ? stringCharCodeAt(up, 3) : 0;
               if (
                 up === 'CON' ||
                 up === 'PRN' ||
                 up === 'AUX' ||
                 up === 'NUL' ||
+                up === 'CONIN$' ||
+                up === 'CONOUT$' ||
                 (colonIdx === 4 &&
                   (stringStartsWith(up, 'COM') || stringStartsWith(up, 'LPT')) &&
-                  stringCharCodeAt(up, 3) >= 49 &&
-                  stringCharCodeAt(up, 3) <= 57)
+                  ((c3 >= 49 && c3 <= 57) || c3 === 0x00b9 || c3 === 0x00b2 || c3 === 0x00b3))
               ) {
                 hasReservedDevice = true;
                 break;

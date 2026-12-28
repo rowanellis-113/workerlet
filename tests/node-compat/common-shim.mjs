@@ -124,7 +124,9 @@ export function createCommonShim(requireFn, hooks = {}) {
   }
 
   function printSkipMessage(msg) {
-    throw new NodeTestSkip(msg || 'skipped');
+    if (typeof console !== 'undefined' && typeof console.log === 'function') {
+      console.log(`1..0 # Skipped: ${msg || ''}`);
+    }
   }
 
   function platformTimeout(ms) {
@@ -317,6 +319,9 @@ export function createCommonShim(requireFn, hooks = {}) {
     hasQuic: false,
     hasSQLite: false,
     hasInspector: false,
+    // Upstream Node.js sets enoughTestMem = os.totalmem() > 1 GiB (0x40000000);
+    // Workerlet enforces a 64 MiB per-Worker js_heap_limit so >512 MiB allocations
+    // legitimately take the upstream enoughTestMem=false guard.
     enoughTestMem: false,
     enoughTestCpu: true,
     localhostIPv4: '127.0.0.1',

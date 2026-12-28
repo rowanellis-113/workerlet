@@ -102,8 +102,11 @@ struct NativeKeyObject {
 };
 
 // Shared helpers exposed by node_crypto.cc for node_crypto_keygen.cc.
+static constexpr uint32_t kMaxAsymmetricModulusBits = 4096u;
 bool crypto_os_random_bytes(uint8_t* out, size_t len);
 int crypto_mbedtls_os_rng(void* rng_state, unsigned char* output, size_t len);
+int crypto_interruptible_os_rng(void* rng_state, unsigned char* output, size_t len);
+bool crypto_generate_ed448_pub(const uint8_t* seed, std::vector<uint8_t>* pub_out);
 JSValue crypto_throw_coded(JSContext* ctx, const char* code, const char* msg, bool range = false);
 JSValue crypto_throw_error_coded(JSContext* ctx, const char* code, const char* msg);
 JSValue crypto_make_coded_error(JSContext* ctx, const char* code, const char* msg);

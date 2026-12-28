@@ -245,16 +245,11 @@ export function initNodeZlibModule(P, native, globalsState) {
   }
 
   function invokeAsyncCallback(fn, a, b, argc) {
-    const proc = globalThis.process;
     const invoke = () => {
       if (argc === 1) fn(a);
       else fn(a, b);
     };
-    if (proc && typeof proc.nextTick === 'function') {
-      proc.nextTick(invoke);
-    } else {
-      native.enqueueNextTick(invoke);
-    }
+    native.enqueueNextTick(invoke);
   }
 
   function checkFiniteRange(val, name, min, max, allowNaNDefault) {
@@ -318,7 +313,8 @@ export function initNodeZlibModule(P, native, globalsState) {
   }
 
   function parseCodecOptions(options, mode) {
-    const opts = options && typeof options === 'object' ? options : {};
+    const opts = options && typeof options === 'object' ? options : null;
+    const own = (k) => (opts !== null && P.objectHasOwn(opts, k) ? opts[k] : undefined);
     let level = constants.Z_DEFAULT_COMPRESSION;
     let windowBits = constants.Z_DEFAULT_WINDOWBITS;
     let memLevel = constants.Z_DEFAULT_MEMLEVEL;
@@ -332,30 +328,30 @@ export function initNodeZlibModule(P, native, globalsState) {
     let info = false;
     const paramsPairs = [];
 
-    if (opts.chunkSize !== undefined) {
-      chunkSize = checkFiniteRange(opts.chunkSize, 'options.chunkSize', 64, undefined);
+    const chunkSizeOpt = own('chunkSize');
+    if (chunkSizeOpt !== undefined) {
+      chunkSize = checkFiniteRange(chunkSizeOpt, 'options.chunkSize', 64, undefined);
     }
-    if (opts.flush !== undefined) {
-      flush = validateFlushArg(opts.flush, 'options.flush', mode);
+    const flushOpt = own('flush');
+    if (flushOpt !== undefined) {
+      flush = validateFlushArg(flushOpt, 'options.flush', mode);
     }
-    if (opts.finishFlush !== undefined) {
-      finishFlush = validateFlushArg(opts.finishFlush, 'options.finishFlush', mode);
+    const finishFlushOpt = own('finishFlush');
+    if (finishFlushOpt !== undefined) {
+      finishFlush = validateFlushArg(finishFlushOpt, 'options.finishFlush', mode);
     }
-    if (opts.maxOutputLength !== undefined) {
-      maxOutputLength = checkFiniteRange(
-        opts.maxOutputLength,
-        'options.maxOutputLength',
-        0,
-        kMaxLength,
-      );
+    const maxOutputOpt = own('maxOutputLength');
+    if (maxOutputOpt !== undefined) {
+      maxOutputLength = checkFiniteRange(maxOutputOpt, 'options.maxOutputLength', 0, kMaxLength);
     }
-    if (opts.info !== undefined) {
-      info = !!opts.info;
+    const infoOpt = own('info');
+    if (infoOpt !== undefined) {
+      info = !!infoOpt;
     }
 
     if (isZlibMode(mode)) {
-      if (opts.windowBits !== undefined) {
-        const wb = opts.windowBits;
+      const wb = own('windowBits');
+      if (wb !== undefined) {
         if (typeof wb !== 'number') {
           throw invalidPropType('options.windowBits', 'number', wb);
         }
@@ -366,39 +362,38 @@ export function initNodeZlibModule(P, native, globalsState) {
         }
         windowBits = wb;
       }
-      if (opts.level !== undefined) {
-        level = checkFiniteRange(
-          opts.level,
-          'options.level',
-          -1,
-          9,
-          constants.Z_DEFAULT_COMPRESSION,
-        );
+      const levelOpt = own('level');
+      if (levelOpt !== undefined) {
+        level = checkFiniteRange(levelOpt, 'options.level', -1, 9, constants.Z_DEFAULT_COMPRESSION);
       }
-      if (opts.memLevel !== undefined) {
-        memLevel = checkFiniteRange(opts.memLevel, 'options.memLevel', 1, 9);
+      const memLevelOpt = own('memLevel');
+      if (memLevelOpt !== undefined) {
+        memLevel = checkFiniteRange(memLevelOpt, 'options.memLevel', 1, 9);
       }
-      if (opts.strategy !== undefined) {
+      const strategyOpt = own('strategy');
+      if (strategyOpt !== undefined) {
         strategy = checkFiniteRange(
-          opts.strategy,
+          strategyOpt,
           'options.strategy',
           0,
           4,
           constants.Z_DEFAULT_STRATEGY,
         );
       }
-      if (opts.dictionary !== undefined) {
-        dictionary = toBufferSource(opts.dictionary, 'options.dictionary', false);
+      const dictOpt = own('dictionary');
+      if (dictOpt !== undefined) {
+        dictionary = toBufferSource(dictOpt, 'options.dictionary', false);
       }
     } else if (isBrotliMode(mode)) {
-      if (opts.params !== undefined) {
-        if (opts.params === null || typeof opts.params !== 'object') {
-          throw invalidPropType('options.params', 'Object', opts.params);
+      const paramsOpt = own('params');
+      if (paramsOpt !== undefined) {
+        if (paramsOpt === null || typeof paramsOpt !== 'object') {
+          throw invalidPropType('options.params', 'Object', paramsOpt);
         }
-        const keys = objectKeys(opts.params);
+        const keys = objectKeys(paramsOpt);
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
-          const v = opts.params[k];
+          const v = paramsOpt[k];
           if (typeof v !== 'number' && typeof v !== 'boolean') {
             throw createNodeError(
               'ERR_INVALID_ARG_TYPE',
@@ -413,25 +408,28 @@ export function initNodeZlibModule(P, native, globalsState) {
         }
       }
     } else if (isZstdMode(mode)) {
-      if (opts.dictionary !== undefined) {
-        dictionary = toBufferSource(opts.dictionary, 'options.dictionary', false);
+      const dictOpt = own('dictionary');
+      if (dictOpt !== undefined) {
+        dictionary = toBufferSource(dictOpt, 'options.dictionary', false);
       }
-      if (opts.pledgedSrcSize !== undefined) {
+      const pledgedOpt = own('pledgedSrcSize');
+      if (pledgedOpt !== undefined) {
         pledgedSrcSize = checkFiniteRange(
-          opts.pledgedSrcSize,
+          pledgedOpt,
           'options.pledgedSrcSize',
           0,
           P.Number.MAX_SAFE_INTEGER,
         );
       }
-      if (opts.params !== undefined) {
-        if (opts.params === null || typeof opts.params !== 'object') {
-          throw invalidPropType('options.params', 'Object', opts.params);
+      const paramsOpt = own('params');
+      if (paramsOpt !== undefined) {
+        if (paramsOpt === null || typeof paramsOpt !== 'object') {
+          throw invalidPropType('options.params', 'Object', paramsOpt);
         }
-        const keys = objectKeys(opts.params);
+        const keys = objectKeys(paramsOpt);
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
-          const v = opts.params[k];
+          const v = paramsOpt[k];
           if (typeof v !== 'number' && typeof v !== 'boolean') {
             throw createNodeError(
               'ERR_INVALID_ARG_TYPE',
@@ -496,9 +494,21 @@ export function initNodeZlibModule(P, native, globalsState) {
     this._zlibClosed = false;
     this._bytesWritten = 0;
     this._endedDecompress = false;
+    this._resumeStep = null;
     this._handle = native.zlibStreamCreate(mode, parsed);
     this._zlibHandle = this._handle;
   }
+
+  ZlibBase.prototype._read = function _read(n) {
+    if (this._resumeStep) {
+      const step = this._resumeStep;
+      this._resumeStep = null;
+      step();
+      return;
+    }
+    const Transform = ensureTransformCtor();
+    Transform.prototype._read.call(this, n);
+  };
 
   objectDefineProperty(ZlibBase.prototype, 'bytesWritten', {
     configurable: true,
@@ -541,6 +551,66 @@ export function initNodeZlibModule(P, native, globalsState) {
   const isSingleMemberDecomp = (m) =>
     m === MODE_INFLATE || m === MODE_INFLATE_RAW || m === MODE_BROTLI_DECOMPRESS;
 
+  ZlibBase.prototype._stepProcess = function _stepProcess(bytes, flag, cb, isFinalFlush) {
+    let offset = 0;
+    const cs = this._chunkSize || 16384;
+    const step = () => {
+      if (this._closed || !this._handle || this.destroyed || this._endedDecompress) {
+        if (isFinalFlush) this._releaseZlibHandle();
+        cb();
+        return;
+      }
+      try {
+        while (true) {
+          if (this._closed || !this._handle || this.destroyed) {
+            if (isFinalFlush) this._releaseZlibHandle();
+            cb();
+            return;
+          }
+          const slice =
+            bytes === null
+              ? null
+              : offset === 0
+                ? bytes
+                : offset < bytes.length
+                  ? bytes.subarray(offset)
+                  : null;
+          const res = native.zlibStreamProcess(this._handle, slice, flag, cs);
+          this._bytesWritten = res.bytesWritten;
+          if (bytes !== null && res.consumed > 0) {
+            offset += res.consumed;
+          }
+          let wantMore = true;
+          const out = wrapArrayBuffer(res.buf);
+          if (out.length > 0 && !this.destroyed) {
+            wantMore = this.push(out);
+          }
+          if (!isFinalFlush && res.ended && isSingleMemberDecomp(this._zlibMode)) {
+            this._endedDecompress = true;
+            this.push(null);
+            cb();
+            return;
+          }
+          if (!res.hasMore) {
+            if (isFinalFlush) this._releaseZlibHandle();
+            cb();
+            return;
+          }
+          if (!wantMore) {
+            // Backpressure pause: resume only when downstream calls _read().
+            this._resumeStep = step;
+            return;
+          }
+        }
+      } catch (err) {
+        this._resumeStep = null;
+        this._releaseZlibHandle();
+        cb(err);
+      }
+    };
+    step();
+  };
+
   ZlibBase.prototype._transform = function _transform(chunk, _enc, cb) {
     if (this._closed || !this._handle || this.destroyed) {
       cb();
@@ -575,22 +645,7 @@ export function initNodeZlibModule(P, native, globalsState) {
       ) {
         flag = this._finishFlush;
       }
-      try {
-        const res = native.zlibStreamProcess(this._handle, isQueuedFlush ? null : bytes, flag);
-        this._bytesWritten = res.bytesWritten;
-        const out = wrapArrayBuffer(res.buf);
-        if (out.length > 0 && !this.destroyed) {
-          this._pushChunked(out);
-        }
-        if (res.ended && isSingleMemberDecomp(this._zlibMode)) {
-          this._endedDecompress = true;
-          this.push(null);
-        }
-        cb();
-      } catch (err) {
-        this._releaseZlibHandle();
-        cb(err);
-      }
+      this._stepProcess(isQueuedFlush ? null : bytes, flag, cb, false);
     });
   };
 
@@ -606,23 +661,12 @@ export function initNodeZlibModule(P, native, globalsState) {
         cb();
         return;
       }
-      try {
-        const res = native.zlibStreamProcess(this._handle, null, this._finishFlush);
-        this._bytesWritten = res.bytesWritten;
-        const out = wrapArrayBuffer(res.buf);
-        if (out.length > 0 && !this.destroyed) {
-          this._pushChunked(out);
-        }
-        this._releaseZlibHandle();
-        cb();
-      } catch (err) {
-        this._releaseZlibHandle();
-        cb(err);
-      }
+      this._stepProcess(null, this._finishFlush, cb, true);
     });
   };
 
   ZlibBase.prototype._releaseZlibHandle = function _releaseZlibHandle() {
+    this._resumeStep = null;
     if (!this._closed) {
       this._closed = true;
       this._zlibClosed = true;

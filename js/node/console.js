@@ -668,6 +668,50 @@ export function createConsoleFactory(P, native, processObj, fallbackConsole) {
     stderr: processObj.stderr,
     ignoreErrors: true,
   });
+  // PR32-P1-8: Isolate globalThis.console mutable state per RequestToken generation.
+  function getConsoleBag(create) {
+    const bag = native.getRequestBag(create);
+    if (!bag) return null;
+    if (!bag.consoleState) {
+      if (!create) return null;
+      bag.consoleState = {
+        groupIndent: '',
+        times: new MapCtor(),
+        counts: new MapCtor(),
+      };
+    }
+    return bag.consoleState;
+  }
+  const fallbackConsoleTimes = new MapCtor();
+  const fallbackConsoleCounts = new MapCtor();
+  objectDefineProperty(globalConsoleInst, '_groupIndent', {
+    configurable: true,
+    enumerable: false,
+    get() {
+      const cs = getConsoleBag(false);
+      return cs ? cs.groupIndent : '';
+    },
+    set(v) {
+      const cs = getConsoleBag(true);
+      if (cs) cs.groupIndent = P.String(v);
+    },
+  });
+  objectDefineProperty(globalConsoleInst, '_times', {
+    configurable: true,
+    enumerable: false,
+    get() {
+      const cs = getConsoleBag(true);
+      return cs ? cs.times : fallbackConsoleTimes;
+    },
+  });
+  objectDefineProperty(globalConsoleInst, '_counts', {
+    configurable: true,
+    enumerable: false,
+    get() {
+      const cs = getConsoleBag(true);
+      return cs ? cs.counts : fallbackConsoleCounts;
+    },
+  });
   globalConsoleInst.Console = Console;
 
   return { Console, globalConsoleInst };

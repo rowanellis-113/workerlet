@@ -244,19 +244,22 @@ export function createObservableModules(P, native, globalTimers) {
     globalTimers.setAsyncHookNotifier({
       init(type, resource) {
         const st = getHookState(false);
-        if (!st || st.hooks.length === 0) return 0;
-        const id = st.nextAsyncId++;
         const triggerId = currentExecutionAsyncId();
-        emitHookInit(st, id, type, triggerId, resource);
-        return id;
+        if (!st) return { id: 0, triggerId };
+        const id = st.nextAsyncId++;
+        if (st.hooks.length > 0) {
+          emitHookInit(st, id, type, triggerId, resource);
+        }
+        return { id, triggerId };
       },
-      before(id, resource) {
+      before(id, triggerId, resource) {
         const st = getHookState(false);
         if (!st) return;
-        arrayPush(st.idStack, id);
-        arrayPush(st.triggerStack, currentExecutionAsyncId());
+        const effectiveId = id > 0 ? id : st.nextAsyncId++;
+        arrayPush(st.idStack, effectiveId);
+        arrayPush(st.triggerStack, triggerId !== undefined ? triggerId : currentExecutionAsyncId());
         arrayPush(st.resourceStack, resource || {});
-        if (st.hooks.length > 0) emitHookBefore(st, id);
+        if (id > 0 && st.hooks.length > 0) emitHookBefore(st, id);
       },
       after(id) {
         const st = getHookState(false);
@@ -266,7 +269,7 @@ export function createObservableModules(P, native, globalTimers) {
           P.arrayPop(st.triggerStack);
           P.arrayPop(st.resourceStack);
         }
-        if (st.hooks.length > 0) emitHookAfter(st, id);
+        if (id > 0 && st.hooks.length > 0) emitHookAfter(st, id);
       },
     });
   }
@@ -283,6 +286,7 @@ export function createObservableModules(P, native, globalTimers) {
       destroy: undefined,
       promiseResolve: undefined,
       enabled: false,
+      enabledGen: -1,
     };
     for (let i = 0; i < names.length; i++) {
       const k = names[i];
@@ -300,21 +304,25 @@ export function createObservableModules(P, native, globalTimers) {
     }
     const hook = {
       enable() {
-        if (native.alsIsTopLevel()) {
+        if (native.alsIsTopLevel() || !native.isRequestActive()) {
           throw new TypeErrorCtor(
             'async_hooks.createHook().enable() is not allowed during top-level module evaluation',
           );
         }
-        if (rec.enabled) return hook;
+        const curGen = native.currentRequestGeneration();
+        if (rec.enabled && rec.enabledGen === curGen) return hook;
         native.acquirePromiseHook();
         const st = getHookState(true);
         rec.enabled = true;
+        rec.enabledGen = curGen;
         arrayPush(st.hooks, rec);
         return hook;
       },
       disable() {
-        if (!rec.enabled) return hook;
+        const curGen = native.currentRequestGeneration();
+        if (!rec.enabled || rec.enabledGen !== curGen) return hook;
         rec.enabled = false;
+        rec.enabledGen = -1;
         const st = getHookState(false);
         if (st) {
           const idx = arrayIndexOf(st.hooks, rec);
@@ -373,6 +381,11 @@ export function createObservableModules(P, native, globalTimers) {
   }
 
   function enterAsyncScope(res) {
+    const sameOrigin =
+      native.isRequestActive() && native.currentRequestGeneration() === res._originGen;
+    if (!sameOrigin) {
+      return undefined;
+    }
     const st = getHookState(true);
     const prevSnap = native.alsSwapSnapshot(res._snapshot);
     if (st) {
@@ -381,10 +394,11 @@ export function createObservableModules(P, native, globalTimers) {
       arrayPush(st.resourceStack, res);
       if (st.hooks.length > 0) emitHookBefore(st, res._asyncId);
     }
-    return prevSnap;
+    return [prevSnap];
   }
 
-  function leaveAsyncScope(res, prevSnap) {
+  function leaveAsyncScope(res, token) {
+    if (token === undefined) return;
     const st = getHookState(false);
     if (st) {
       if (st.hooks.length > 0) emitHookAfter(st, res._asyncId);
@@ -394,7 +408,7 @@ export function createObservableModules(P, native, globalTimers) {
         P.arrayPop(st.resourceStack);
       }
     }
-    native.alsSwapSnapshot(prevSnap);
+    native.alsSwapSnapshot(token[0]);
   }
 
   class AsyncLocalStorage {
@@ -500,6 +514,7 @@ export function createObservableModules(P, native, globalTimers) {
       this.type = type;
       this._asyncId = st ? st.nextAsyncId++ : 2;
       this._triggerAsyncId = triggerId;
+      this._originGen = native.currentRequestGeneration();
       this._snapshot = native.alsGetSnapshot();
       this._destroyed = false;
       if (st && st.hooks.length > 0) {
@@ -569,14 +584,24 @@ export function createObservableModules(P, native, globalTimers) {
   };
   asyncHooksModule.default = asyncHooksModule;
 
-  // ---- node:diagnostics_channel ----
+  // ---- node:diagnostics_channel (PR32-P1-8: per-RequestToken isolated registry) ----
   const kMaxDiagnosticsChannels = 4096;
-  const channelsRegistry = new MapCtor();
+  const topLevelChannelsRegistry = new MapCtor();
 
-  function evictInactiveChannelsIfFull() {
-    if (P.mapSizeGet(channelsRegistry) < kMaxDiagnosticsChannels) return;
-    P.mapForEach(channelsRegistry, (ch, key) => {
-      if (!ch.hasSubscribers) mapDelete(channelsRegistry, key);
+  function getChannelsRegistry(create) {
+    const bag = native.getRequestBag(create);
+    if (!bag) return create ? topLevelChannelsRegistry : null;
+    if (!bag.diagnosticsChannels) {
+      if (!create) return null;
+      bag.diagnosticsChannels = new MapCtor();
+    }
+    return bag.diagnosticsChannels;
+  }
+
+  function evictInactiveChannelsIfFull(reg) {
+    if (P.mapSizeGet(reg) < kMaxDiagnosticsChannels) return;
+    P.mapForEach(reg, (ch, key) => {
+      if (!ch.hasSubscribers) mapDelete(reg, key);
     });
   }
 
@@ -599,16 +624,17 @@ export function createObservableModules(P, native, globalTimers) {
           TypeErrorCtor,
         );
       }
-      if (!mapHas(channelsRegistry, this.name)) {
-        evictInactiveChannelsIfFull();
-        if (P.mapSizeGet(channelsRegistry) >= kMaxDiagnosticsChannels) {
+      const reg = getChannelsRegistry(true);
+      if (!mapHas(reg, this.name)) {
+        evictInactiveChannelsIfFull(reg);
+        if (P.mapSizeGet(reg) >= kMaxDiagnosticsChannels) {
           throw createNodeError(
             'ERR_OUT_OF_RANGE',
             'diagnostics_channel registry capacity exceeded',
             P.RangeError,
           );
         }
-        mapSet(channelsRegistry, this.name, this);
+        mapSet(reg, this.name, this);
       }
       arrayPush(this._subscribers, subscription);
     }
@@ -617,8 +643,9 @@ export function createObservableModules(P, native, globalTimers) {
       const idx = arrayIndexOf(this._subscribers, subscription);
       if (idx === -1) return false;
       arraySplice(this._subscribers, idx, 1);
-      if (!this.hasSubscribers && mapGet(channelsRegistry, this.name) === this) {
-        mapDelete(channelsRegistry, this.name);
+      const reg = getChannelsRegistry(false);
+      if (!this.hasSubscribers && reg && mapGet(reg, this.name) === this) {
+        mapDelete(reg, this.name);
       }
       return true;
     }
@@ -635,16 +662,17 @@ export function createObservableModules(P, native, globalTimers) {
     }
 
     bindStore(store, transform) {
-      if (!mapHas(channelsRegistry, this.name)) {
-        evictInactiveChannelsIfFull();
-        if (P.mapSizeGet(channelsRegistry) >= kMaxDiagnosticsChannels) {
+      const reg = getChannelsRegistry(true);
+      if (!mapHas(reg, this.name)) {
+        evictInactiveChannelsIfFull(reg);
+        if (P.mapSizeGet(reg) >= kMaxDiagnosticsChannels) {
           throw createNodeError(
             'ERR_OUT_OF_RANGE',
             'diagnostics_channel registry capacity exceeded',
             P.RangeError,
           );
         }
-        mapSet(channelsRegistry, this.name, this);
+        mapSet(reg, this.name, this);
       }
       arrayPush(this._stores, { store, transform });
     }
@@ -653,8 +681,9 @@ export function createObservableModules(P, native, globalTimers) {
       for (let i = 0; i < this._stores.length; i++) {
         if (this._stores[i].store === store) {
           arraySplice(this._stores, i, 1);
-          if (!this.hasSubscribers && mapGet(channelsRegistry, this.name) === this) {
-            mapDelete(channelsRegistry, this.name);
+          const reg = getChannelsRegistry(false);
+          if (!this.hasSubscribers && reg && mapGet(reg, this.name) === this) {
+            mapDelete(reg, this.name);
           }
           return true;
         }
@@ -690,10 +719,11 @@ export function createObservableModules(P, native, globalTimers) {
     if (typeof name !== 'string' && typeof name !== 'symbol') {
       throw invalidArgType('name', 'string or symbol', name);
     }
-    let ch = mapGet(channelsRegistry, name);
+    const reg = getChannelsRegistry(true);
+    let ch = mapGet(reg, name);
     if (!ch) {
-      evictInactiveChannelsIfFull();
-      if (P.mapSizeGet(channelsRegistry) >= kMaxDiagnosticsChannels) {
+      evictInactiveChannelsIfFull(reg);
+      if (P.mapSizeGet(reg) >= kMaxDiagnosticsChannels) {
         throw createNodeError(
           'ERR_OUT_OF_RANGE',
           'diagnostics_channel registry capacity exceeded',
@@ -701,13 +731,14 @@ export function createObservableModules(P, native, globalTimers) {
         );
       }
       ch = new Channel(name);
-      mapSet(channelsRegistry, name, ch);
+      mapSet(reg, name, ch);
     }
     return ch;
   }
 
   function hasSubscribers(name) {
-    const ch = mapGet(channelsRegistry, name);
+    const reg = getChannelsRegistry(false);
+    const ch = reg ? mapGet(reg, name) : undefined;
     return ch ? ch.hasSubscribers : false;
   }
 
@@ -716,7 +747,8 @@ export function createObservableModules(P, native, globalTimers) {
   }
 
   function unsubscribe(name, onMessage) {
-    const ch = mapGet(channelsRegistry, name);
+    const reg = getChannelsRegistry(false);
+    const ch = reg ? mapGet(reg, name) : undefined;
     return ch ? ch.unsubscribe(onMessage) : false;
   }
 

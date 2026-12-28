@@ -1,4 +1,5 @@
 import core from 'tjs:internal/core';
+import { getStreamGlobal, isStreamInstance, streamGlobals } from './stream-globals.js';
 
 // QuickJS-ng provides the DOMException implementation and brand checks, but
 // its Web IDL attributes are not enumerable. Web IDL requires interface
@@ -177,46 +178,149 @@ export function installStructuredCloneDomExceptionSupport() {
   const setValues = Set.prototype.values;
   const mapSet = Map.prototype.set;
   const setAdd = Set.prototype.add;
+  const weakMapGet = WeakMap.prototype.get;
+  const weakMapSet = WeakMap.prototype.set;
 
-  function isTransferableReadableStream(v) {
-    return (
-      typeof globalThis.ReadableStream === 'function' && v instanceof globalThis.ReadableStream
-    );
+  // PR32-P0-7: unforgeable internal clone registry (never exposed on globalThis or Symbol.for).
+  const internalCloneHooks = new WeakMap();
+  core._registerStructuredCloneHook = (obj, fn) => {
+    weakMapSet.call(internalCloneHooks, obj, fn);
+  };
+
+  // PR32-P1-1: use startup-captured streamGlobals/isStreamInstance so structuredClone
+  // never wakes lazy js/streams.js or reads mutable globalThis.*Stream / Symbol.hasInstance.
+  let cachedRsLockedGet = null;
+  let cachedWsLockedGet = null;
+  let cachedTsReadableGet = null;
+  let cachedTsWritableGet = null;
+  let cachedRsPipeTo = null;
+  let cachedRsGetReader = null;
+  let cachedRsCancel = null;
+
+  function ensureStreamAccessors() {
+    if (cachedRsLockedGet === null && streamGlobals.ReadableStream) {
+      cachedRsLockedGet = Object.getOwnPropertyDescriptor(
+        streamGlobals.ReadableStream.prototype,
+        'locked',
+      )?.get;
+      cachedRsPipeTo = streamGlobals.ReadableStream.prototype.pipeTo;
+      cachedRsGetReader = streamGlobals.ReadableStream.prototype.getReader;
+      cachedRsCancel = streamGlobals.ReadableStream.prototype.cancel;
+    }
+    if (cachedWsLockedGet === null && streamGlobals.WritableStream) {
+      cachedWsLockedGet = Object.getOwnPropertyDescriptor(
+        streamGlobals.WritableStream.prototype,
+        'locked',
+      )?.get;
+    }
+    if (cachedTsReadableGet === null && streamGlobals.TransformStream) {
+      cachedTsReadableGet = Object.getOwnPropertyDescriptor(
+        streamGlobals.TransformStream.prototype,
+        'readable',
+      )?.get;
+      cachedTsWritableGet = Object.getOwnPropertyDescriptor(
+        streamGlobals.TransformStream.prototype,
+        'writable',
+      )?.get;
+    }
   }
-  function isTransferableWritableStream(v) {
-    return (
-      typeof globalThis.WritableStream === 'function' && v instanceof globalThis.WritableStream
-    );
+
+  function isGenuineReadableStream(v) {
+    if (!isStreamInstance(v, 'ReadableStream')) return false;
+    ensureStreamAccessors();
+    try {
+      cachedRsLockedGet.call(v);
+      return true;
+    } catch {
+      return false;
+    }
   }
-  function isTransferableTransformStream(v) {
-    return (
-      typeof globalThis.TransformStream === 'function' && v instanceof globalThis.TransformStream
-    );
+  function isGenuineWritableStream(v) {
+    if (!isStreamInstance(v, 'WritableStream')) return false;
+    ensureStreamAccessors();
+    try {
+      cachedWsLockedGet.call(v);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function isGenuineTransformStream(v) {
+    if (!isStreamInstance(v, 'TransformStream')) return false;
+    ensureStreamAccessors();
+    try {
+      cachedTsReadableGet.call(v);
+      cachedTsWritableGet.call(v);
+      return true;
+    } catch {
+      return false;
+    }
   }
   function isTransferableStream(v) {
+    return isGenuineReadableStream(v) || isGenuineWritableStream(v) || isGenuineTransformStream(v);
+  }
+  function isFakeStreamProto(v) {
     return (
-      isTransferableReadableStream(v) ||
-      isTransferableWritableStream(v) ||
-      isTransferableTransformStream(v)
+      (isStreamInstance(v, 'ReadableStream') && !isGenuineReadableStream(v)) ||
+      (isStreamInstance(v, 'WritableStream') && !isGenuineWritableStream(v)) ||
+      (isStreamInstance(v, 'TransformStream') && !isGenuineTransformStream(v))
     );
   }
   function transferStreamObject(stream) {
-    const TS = globalThis.TransformStream;
-    if (isTransferableReadableStream(stream)) {
+    ensureStreamAccessors();
+    const RS = getStreamGlobal('ReadableStream');
+    const TS = getStreamGlobal('TransformStream');
+    if (isGenuineReadableStream(stream)) {
+      // Preserve byte ReadableStream (type: 'bytes') BYOB capability.
+      const ctrl = stream._readableStreamController;
+      if (ctrl && typeof ctrl === 'object' && '_byobRequest' in ctrl) {
+        const reader = cachedRsGetReader.call(stream);
+        return new RS({
+          type: 'bytes',
+          async pull(c) {
+            const { done, value } = await reader.read();
+            if (done) {
+              c.close();
+              if (c.byobRequest) c.byobRequest.respond(0);
+              return;
+            }
+            const bytes =
+              value instanceof Uint8Array
+                ? value
+                : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+            if (c.byobRequest && c.byobRequest.view) {
+              const view = c.byobRequest.view;
+              const dst = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+              const n = Math.min(dst.byteLength, bytes.byteLength);
+              dst.set(bytes.subarray(0, n));
+              c.byobRequest.respond(n);
+              if (n < bytes.byteLength) {
+                c.enqueue(bytes.slice(n));
+              }
+            } else {
+              c.enqueue(bytes);
+            }
+          },
+          cancel(reason) {
+            return reader.cancel(reason);
+          },
+        });
+      }
       const ts = new TS();
-      stream.pipeTo(ts.writable).catch(() => {});
-      return ts.readable;
+      cachedRsPipeTo.call(stream, cachedTsWritableGet.call(ts)).catch(() => {});
+      return cachedTsReadableGet.call(ts);
     }
-    if (isTransferableWritableStream(stream)) {
+    if (isGenuineWritableStream(stream)) {
       const ts = new TS();
-      ts.readable.pipeTo(stream).catch(() => {});
-      return ts.writable;
+      cachedRsPipeTo.call(cachedTsReadableGet.call(ts), stream).catch(() => {});
+      return cachedTsWritableGet.call(ts);
     }
-    const readable = transferStreamObject(stream.readable);
-    const writable = transferStreamObject(stream.writable);
-    const out = Object.create(globalThis.TransformStream.prototype);
-    defineProperty(out, 'readable', { value: readable, configurable: true, enumerable: true });
-    defineProperty(out, 'writable', { value: writable, configurable: true, enumerable: true });
+    const readable = transferStreamObject(cachedTsReadableGet.call(stream));
+    const writable = transferStreamObject(cachedTsWritableGet.call(stream));
+    // Construct a genuinely branded TransformStream instance (passes Web IDL getter brand checks).
+    const out = new TS();
+    out._readable = readable;
+    out._writable = writable;
     return out;
   }
 
@@ -248,9 +352,9 @@ export function installStructuredCloneDomExceptionSupport() {
       if (isTransferableStream(source)) {
         throw cloneError('Stream must be listed in the transfer list');
       }
-      const customCloneSym = Symbol.for('workerlet.internal.structuredClone');
-      if (typeof source[customCloneSym] === 'function') {
-        record.copy = source[customCloneSym]();
+      const internalHook = weakMapGet.call(internalCloneHooks, source);
+      if (typeof internalHook === 'function') {
+        record.copy = internalHook();
         return record;
       }
       const kind = classOf(source);
@@ -306,16 +410,33 @@ export function installStructuredCloneDomExceptionSupport() {
     }
 
     const root = capture(value);
-    // Validate all listed buffers/streams are still live before detaching any of them.
+    // Validate all listed buffers/streams are still live and non-overlapping before detaching any.
+    const seenEndpoints = new Set();
     for (const item of transfers) {
       if (core.isArrayBuffer(item)) {
         if (detached.call(item)) throw cloneError('Transfer buffer was detached during clone');
-      } else if (isTransferableTransformStream(item)) {
-        if (item.readable.locked || item.writable.locked) {
+      } else if (isGenuineTransformStream(item)) {
+        ensureStreamAccessors();
+        const r = cachedTsReadableGet.call(item);
+        const w = cachedTsWritableGet.call(item);
+        if (cachedRsLockedGet.call(r) || cachedWsLockedGet.call(w)) {
           throw cloneError('Cannot transfer a locked stream');
         }
-      } else if (isTransferableStream(item)) {
-        if (item.locked) throw cloneError('Cannot transfer a locked stream');
+        if (seenEndpoints.has(r) || seenEndpoints.has(w)) {
+          throw cloneError('Duplicate stream endpoint in transfer list');
+        }
+        seenEndpoints.add(r);
+        seenEndpoints.add(w);
+      } else if (isGenuineReadableStream(item)) {
+        ensureStreamAccessors();
+        if (cachedRsLockedGet.call(item)) throw cloneError('Cannot transfer a locked stream');
+        if (seenEndpoints.has(item)) throw cloneError('Duplicate stream endpoint in transfer list');
+        seenEndpoints.add(item);
+      } else if (isGenuineWritableStream(item)) {
+        ensureStreamAccessors();
+        if (cachedWsLockedGet.call(item)) throw cloneError('Cannot transfer a locked stream');
+        if (seenEndpoints.has(item)) throw cloneError('Duplicate stream endpoint in transfer list');
+        seenEndpoints.add(item);
       }
     }
     for (const item of transfers) {
@@ -353,8 +474,12 @@ export function installStructuredCloneDomExceptionSupport() {
         items.push(item);
       }
       for (const item of items) {
-        if ((!core.isArrayBuffer(item) && !isTransferableStream(item)) || transfers.has(item)) {
-          throw cloneError('Expected distinct ArrayBuffers in transfer list');
+        if (
+          isFakeStreamProto(item) ||
+          (!core.isArrayBuffer(item) && !isTransferableStream(item)) ||
+          transfers.has(item)
+        ) {
+          throw cloneError('Expected distinct transferable objects in transfer list');
         }
         transfers.add(item);
       }

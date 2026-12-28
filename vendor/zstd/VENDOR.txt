@@ -1,0 +1,15 @@
+Upstream: Facebook / Meta Zstandard (zstd)
+Version: 1.5.7
+License: BSD-3-Clause (see LICENSE)
+Homepage: https://facebook.github.io/zstd/
+Source: https://github.com/facebook/zstd/releases/tag/v1.5.7
+
+Vendored subset:
+- Pure-C single-threaded lib/{common,compress,decompress} plus lib/zstd.h and
+  lib/zstd_errors.h (built with -DZSTD_DISABLE_ASM=1 -DZSTD_LEGACY_SUPPORT=0
+  -DXXH_NAMESPACE=ZSTD_ and custom QuickJS allocators via ZSTD_customMem).
+
+Local modifications:
+1. lib/common/allocations.h: added NULL check before ZSTD_memset in
+   ZSTD_customCalloc so custom allocator OOM returns NULL cleanly instead of
+   dereferencing NULL (SIGSEGV / UB under js_heap_limit).

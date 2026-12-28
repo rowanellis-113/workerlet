@@ -65,43 +65,45 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
     return fn;
   }
 
-  // ---- URL.createObjectURL / URL.revokeObjectURL ----
+  // ---- URL.createObjectURL / URL.revokeObjectURL (only wrap if platform provides them) ----
   const origCreateObjUrl = URLCtor.createObjectURL;
   const origRevokeObjUrl = URLCtor.revokeObjectURL;
 
-  const createObjectURL = {
-    createObjectURL(obj) {
-      if (arguments.length < 1) throw missingArgsError(['obj']);
-      return typeof origCreateObjUrl === 'function' ? origCreateObjUrl(obj) : '';
-    },
-  }.createObjectURL;
-
-  const revokeObjectURL = {
-    revokeObjectURL(id) {
-      if (arguments.length < 1) throw missingArgsError(['id']);
-      if (typeof id !== 'string') {
-        throw createNodeError(
-          'ERR_INVALID_ARG_TYPE',
-          `The "id" argument must be of type string.${P.formatReceived(id)}`,
-          TypeErrorCtor,
-        );
-      }
-      if (typeof origRevokeObjUrl === 'function') return origRevokeObjUrl(id);
-    },
-  }.revokeObjectURL;
-
-  objectDefineProperty(URLCtor, 'createObjectURL', {
-    value: createObjectURL,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  });
-  objectDefineProperty(URLCtor, 'revokeObjectURL', {
-    value: revokeObjectURL,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  });
+  if (typeof origCreateObjUrl === 'function') {
+    const createObjectURL = {
+      createObjectURL(obj) {
+        if (arguments.length < 1) throw missingArgsError(['obj']);
+        return origCreateObjUrl(obj);
+      },
+    }.createObjectURL;
+    objectDefineProperty(URLCtor, 'createObjectURL', {
+      value: createObjectURL,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  if (typeof origRevokeObjUrl === 'function') {
+    const revokeObjectURL = {
+      revokeObjectURL(id) {
+        if (arguments.length < 1) throw missingArgsError(['id']);
+        if (typeof id !== 'string') {
+          throw createNodeError(
+            'ERR_INVALID_ARG_TYPE',
+            `The "id" argument must be of type string.${P.formatReceived(id)}`,
+            TypeErrorCtor,
+          );
+        }
+        return origRevokeObjUrl(id);
+      },
+    }.revokeObjectURL;
+    objectDefineProperty(URLCtor, 'revokeObjectURL', {
+      value: revokeObjectURL,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
 
   // ---- URL.prototype Node-mode descriptors & invalid-this messages ----
   function assertUrlReceiver(self, kind) {
@@ -193,10 +195,11 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
     });
   }
 
-  // ---- URLSearchParamsIterator ----
+  // ---- URLSearchParamsIterator (O(1) per next() via native iterator) ----
   const kIterTarget = SymbolCtor('kIterTarget');
   const kIterKind = SymbolCtor('kIterKind');
   const kIterIndex = SymbolCtor('kIterIndex');
+  const kIterNative = SymbolCtor('kIterNative');
 
   const iterProto = objectCreate(objectGetOwnPropertyDescriptor(Object, 'prototype').value);
 
@@ -205,13 +208,12 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
       if (!this || !this[kIterTarget]) {
         throw invalidThisError('URLSearchParamsIterator');
       }
-      const entries = collectSearchEntries(this[kIterTarget]);
-      const idx = this[kIterIndex];
-      if (idx >= entries.length) {
+      const step = this[kIterNative].next();
+      if (step.done) {
         return { value: undefined, done: true };
       }
-      this[kIterIndex] = idx + 1;
-      const pair = entries[idx];
+      this[kIterIndex] += 1;
+      const pair = step.value;
       const kind = this[kIterKind];
       const val = kind === 'key' ? pair[0] : kind === 'value' ? pair[1] : pair;
       return { value: val, done: false };
@@ -305,6 +307,7 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
     it[kIterTarget] = sp;
     it[kIterKind] = kind;
     it[kIterIndex] = 0;
+    it[kIterNative] = reflectApply(origSpEntries, sp, []);
     return it;
   }
 
@@ -518,36 +521,43 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
     configurable: true,
   });
 
-  // ---- URLPattern (Node.js v24 WHATWG URLPattern API) ----
-  const kPatternBrand = SymbolCtor('kPatternBrand');
+  objectDefineProperty(origSpProto, 'constructor', {
+    value: WrappedURLSearchParams,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+
+  // ---- URLPattern (PR32-P0-2: delegates 100% of matching to real startup P.URLPattern) ----
+  const RealURLPattern = P.URLPattern;
+  const kPatternBrand = SymbolCtor('kURLPatternBrand');
 
   function assertPatternThis(self) {
-    if (!self || !self[kPatternBrand]) {
+    if (!self || typeof self !== 'object' || !self[kPatternBrand]) {
       throw new TypeErrorCtor('Illegal invocation');
     }
   }
 
-  function validatePatternInput(val, name) {
-    if (val === undefined) return;
-    if (typeof val !== 'string' && (val === null || typeof val !== 'object')) {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        `The "${name}" argument must be of type string or an instance of Object.${P.formatReceived(val)}`,
-        TypeErrorCtor,
-      );
-    }
+  function validatePatternInput(input, argName) {
+    if (typeof input === 'string') return;
+    if (input !== null && typeof input === 'object') return;
+    throw createNodeError(
+      'ERR_INVALID_ARG_TYPE',
+      `The "${argName}" argument must be of type string or an instance of Object.${P.formatReceived(input)}`,
+      TypeErrorCtor,
+    );
   }
 
-  function validatePatternOptions(opts) {
-    if (opts === undefined) return { ignoreCase: false };
-    if (opts === null || typeof opts !== 'object') {
+  function validatePatternOptions(options) {
+    if (options === undefined) return undefined;
+    if (options === null || typeof options !== 'object') {
       throw createNodeError(
         'ERR_INVALID_ARG_TYPE',
-        `The "options" argument must be an instance of Object.${P.formatReceived(opts)}`,
+        `The "options" argument must be an instance of Object.${P.formatReceived(options)}`,
         TypeErrorCtor,
       );
     }
-    const ic = opts.ignoreCase;
+    const ic = options.ignoreCase;
     if (ic !== undefined && typeof ic !== 'boolean') {
       throw createNodeError(
         'ERR_INVALID_ARG_TYPE',
@@ -555,7 +565,7 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
         TypeErrorCtor,
       );
     }
-    return { ignoreCase: Boolean(ic) };
+    return ic !== undefined ? { ignoreCase: ic } : {};
   }
 
   function URLPattern(input, baseURL, options) {
@@ -566,12 +576,12 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
         TypeErrorCtor,
       );
     }
-    let initObj = null;
-    let optsObj;
-    if (input !== undefined) {
+    let realArgs;
+    if (input === undefined) {
+      realArgs = [];
+    } else {
       validatePatternInput(input, 'input');
       if (typeof input === 'object') {
-        initObj = input;
         if (arguments.length >= 3) {
           throw createNodeError(
             'ERR_INVALID_ARG_TYPE',
@@ -579,16 +589,26 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
             TypeErrorCtor,
           );
         }
-        if (baseURL !== undefined) {
-          if (baseURL === null || typeof baseURL !== 'object') {
-            throw createNodeError(
-              'ERR_INVALID_ARG_TYPE',
-              `The "options" argument must be an instance of Object.${P.formatReceived(baseURL)}`,
-              TypeErrorCtor,
-            );
-          }
-          optsObj = baseURL;
+        const parsedOpts = validatePatternOptions(baseURL);
+        // Copy URLPatternInit fields before delegating so getter throws propagate verbatim.
+        const initCopy = {};
+        const initFields = [
+          'protocol',
+          'username',
+          'password',
+          'hostname',
+          'port',
+          'pathname',
+          'search',
+          'hash',
+          'baseURL',
+        ];
+        for (let i = 0; i < initFields.length; i++) {
+          const f = initFields[i];
+          const v = input[f];
+          if (v !== undefined) initCopy[f] = v;
         }
+        realArgs = parsedOpts !== undefined ? [initCopy, parsedOpts] : [initCopy];
       } else {
         if (baseURL !== undefined && typeof baseURL !== 'string') {
           throw createNodeError(
@@ -597,45 +617,18 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
             TypeErrorCtor,
           );
         }
-        optsObj = options;
-      }
-    }
-    const parsedOpts = validatePatternOptions(optsObj);
-    const comps = {
-      protocol: '*',
-      username: '*',
-      password: '*',
-      hostname: '*',
-      port: '*',
-      pathname: '*',
-      search: '*',
-      hash: '*',
-    };
-    if (initObj !== null) {
-      const fields = [
-        'protocol',
-        'username',
-        'password',
-        'hostname',
-        'port',
-        'pathname',
-        'search',
-        'hash',
-        'baseURL',
-      ];
-      for (let i = 0; i < fields.length; i++) {
-        const f = fields[i];
-        const v = initObj[f];
-        if (v !== undefined && f !== 'baseURL') {
-          comps[f] = `${v}`;
+        const parsedOpts = validatePatternOptions(options);
+        if (parsedOpts !== undefined) {
+          realArgs = [input, baseURL, parsedOpts];
+        } else if (baseURL !== undefined) {
+          realArgs = [input, baseURL];
+        } else {
+          realArgs = [input];
         }
       }
     }
-    this[kPatternBrand] = {
-      comps,
-      ignoreCase: parsedOpts.ignoreCase,
-      hasRegExpGroups: false,
-    };
+    const realInst = reflectConstruct(RealURLPattern, realArgs, RealURLPattern);
+    this[kPatternBrand] = realInst;
   }
 
   for (const prop of [
@@ -647,11 +640,12 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
     'pathname',
     'search',
     'hash',
+    'hasRegExpGroups',
   ]) {
     const getter = {
       g() {
         assertPatternThis(this);
-        return this[kPatternBrand].comps[prop];
+        return this[kPatternBrand][prop];
       },
     }.g;
     setFuncName(getter, `get ${prop}`);
@@ -661,17 +655,6 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
       configurable: true,
     });
   }
-  const hasReGetter = {
-    get hasRegExpGroups() {
-      assertPatternThis(this);
-      return this[kPatternBrand].hasRegExpGroups;
-    },
-  };
-  objectDefineProperty(URLPattern.prototype, 'hasRegExpGroups', {
-    get: objectGetOwnPropertyDescriptor(hasReGetter, 'hasRegExpGroups').get,
-    enumerable: true,
-    configurable: true,
-  });
 
   const patternExec = {
     exec(input, baseURL) {
@@ -684,14 +667,26 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
           TypeErrorCtor,
         );
       }
-      return { inputs: baseURL !== undefined ? [input, baseURL] : [input] };
+      if (arguments.length === 0) return this[kPatternBrand].exec();
+      if (baseURL !== undefined) return this[kPatternBrand].exec(input, baseURL);
+      return this[kPatternBrand].exec(input);
     },
   }.exec;
 
   const patternTest = {
     test(input, baseURL) {
       assertPatternThis(this);
-      return this.exec(input, baseURL) !== null;
+      if (input !== undefined) validatePatternInput(input, 'input');
+      if (baseURL !== undefined && typeof baseURL !== 'string') {
+        throw createNodeError(
+          'ERR_INVALID_ARG_TYPE',
+          `The "baseURL" argument must be of type string.${P.formatReceived(baseURL)}`,
+          TypeErrorCtor,
+        );
+      }
+      if (arguments.length === 0) return this[kPatternBrand].test();
+      if (baseURL !== undefined) return this[kPatternBrand].test(input, baseURL);
+      return this[kPatternBrand].test(input);
     },
   }.test;
 

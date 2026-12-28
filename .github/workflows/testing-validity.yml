@@ -724,6 +724,28 @@ jobs:
             --parallel ${{ matrix.ctest_parallel }} \
             -E '${{ matrix.ctest_exclude }}'
 
+      - name: Run C++-backed nodejs/node test/parallel buckets under ${{ matrix.name }}
+        if: matrix.name == 'asan' || matrix.name == 'ubsan'
+        env:
+          NODE_TEST_DIRECTORY: ${{ runner.temp }}/node-test-src-${{ matrix.name }}
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:strict_string_checks=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          set -euo pipefail
+          node tools/run-node-parallel-suite.mjs \
+            --mode checkout \
+            --node-root "${NODE_TEST_DIRECTORY}"
+          for mod in zlib crypto buffer async_hooks stream; do
+            node tools/run-node-parallel-suite.mjs \
+              --mode gate \
+              --module "${mod}" \
+              --node-root "${NODE_TEST_DIRECTORY}" \
+              --build-dir "build-${{ matrix.name }}" \
+              --strict-sandbox on \
+              --concurrency 2 \
+              --timeout 15000
+          done
+
       - name: Require separate ASan memory acceptance
         if: ${{ !cancelled() && matrix.name == 'asan' && steps.asan_rss_raw.outcome != 'skipped' }}
         run: |

@@ -34,7 +34,7 @@
       "reviewed": true,
       "hashMode": "canonical-lf-text",
       "sha256": "72117f4a1fe45a6ee3310568726cc388a3f47b360155ff42c59666cfdc4a4ce8",
-      "review": "Current v0.7 capabilities, proposed v0.8–v1.0 milestones, acceptance criteria and exclusions.",
+      "review": "Current v0.7 capabilities, proposed v0.8\u2013v1.0 milestones, acceptance criteria and exclusions.",
       "lineCount": 107
     },
     {
@@ -222,7 +222,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "dd582fc0f5f00615cfb73fde088af668cebae4d28542e702ae069c8e70d4f0a9",
+      "sha256": "d7c2d21aa06ae0e7bd4a21a7d8db396b1eb33a001ec85df178afcaff8393505c",
       "review": "Compatibility negotiation, built-in lookup, callback context, fetch dispatch and workerd differences."
     },
     {
@@ -854,7 +854,7 @@
       "reviewed": true,
       "hashMode": "canonical-lf-text",
       "sha256": "c662e53fe2989fdcd94627fbe6b6c7eefd2865251673f29ffa388ebaf529762d",
-      "review": "Design milestones A–C assessed against production paths, two reproducible policy counterexamples, Windows and Linux CTest, cgroup telemetry, and a same-artifact scale-to-zero run."
+      "review": "Design milestones A\u2013C assessed against production paths, two reproducible policy counterexamples, Windows and Linux CTest, cgroup telemetry, and a same-artifact scale-to-zero run."
     },
     {
       "path": "docs/history/v0.3.2/regression-review.md",
@@ -1085,9 +1085,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "cac16be3aeea6ce0ea0289baa87bf02217605a5452d102753a717c3ccb5548c5",
+      "sha256": "809f40da6d379c360abaffcc6452aef0f8ad1cbcf92e6d0385a667617e237946",
       "review": "Pinned Web tests, deviation IDs, public API checks, workerd differences and application impact.",
-      "lineCount": 420
+      "lineCount": 425
     },
     {
       "path": "examples/README.md",

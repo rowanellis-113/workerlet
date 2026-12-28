@@ -1,0 +1,14 @@
+Upstream: Google Brotli
+Version: 1.1.0
+License: MIT (see LICENSE)
+Homepage: https://github.com/google/brotli
+Source: https://github.com/google/brotli/releases/tag/v1.1.0
+
+Vendored subset:
+- Pure-C encoder, decoder, common dictionary/tables, and public headers under
+  c/{common,dec,enc,include} (zero tests, tools, Java/Python/JS bindings).
+- Built with -DBROTLI_ENCODER_CLEANUP_ON_OOM=1 and custom QuickJS allocators
+  (js_malloc_rt/js_free_rt) so OOM never calls exit().
+
+Local modifications:
+- None.

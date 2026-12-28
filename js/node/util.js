@@ -95,7 +95,8 @@ export function createUtilModules(P, native, bufferModule, processObj) {
   };
 
   // ---- util.inspect with getters, showHidden, numericSeparator, colors, circular refs ----
-  const defaultInspectOptions = {
+  // PR32-P1-8: Per-request util.inspect.defaultOptions so mutations never leak across requests.
+  const canonicalDefaultInspectOptions = {
     showHidden: false,
     depth: 2,
     colors: false,
@@ -109,6 +110,15 @@ export function createUtilModules(P, native, bufferModule, processObj) {
     getters: false,
     numericSeparator: false,
   };
+  function getDefaultInspectOptions(create) {
+    const bag = native.getRequestBag(create);
+    if (!bag) return canonicalDefaultInspectOptions;
+    if (!bag.inspectDefaultOptions) {
+      if (!create) return canonicalDefaultInspectOptions;
+      bag.inspectDefaultOptions = { ...canonicalDefaultInspectOptions };
+    }
+    return bag.inspectDefaultOptions;
+  }
 
   function addNumericSeparator(str) {
     if (
@@ -182,23 +192,42 @@ export function createUtilModules(P, native, bufferModule, processObj) {
     return colorize(s, 'bigint', opts.colors);
   }
 
-  // Track constructor names for objects whose prototype is later set to null
-  // (matching V8's internal Object::GetConstructorName() for util.inspect).
+  // Track original constructor name for objects whose prototype is later set to null
+  // (matching V8 Object::GetConstructorName() in util.inspect/util.format) without
+  // invoking user getters or Proxy traps (PR32-P1-10).
   const nullProtoCtorNames = new P.WeakMap();
   const origSetPrototypeOf = ObjectCtor.setPrototypeOf;
   objectDefineProperty(ObjectCtor, 'setPrototypeOf', {
     value: function setPrototypeOf(target, proto) {
-      if (proto === null && target !== null && typeof target === 'object') {
-        try {
-          const ctor = target.constructor;
-          if (typeof ctor === 'function' && ctor.name && ctor.name !== 'Object') {
-            P.weakMapSet(nullProtoCtorNames, target, ctor.name);
+      let capturedName = null;
+      if (
+        proto === null &&
+        target !== null &&
+        typeof target === 'object' &&
+        !types.isProxy(target)
+      ) {
+        const prevProto = objectGetPrototypeOf(target);
+        if (prevProto !== null && !types.isProxy(prevProto)) {
+          const ctorDesc = P.objectGetOwnPropertyDescriptor(prevProto, 'constructor');
+          if (ctorDesc && 'value' in ctorDesc && typeof ctorDesc.value === 'function') {
+            const nameDesc = P.objectGetOwnPropertyDescriptor(ctorDesc.value, 'name');
+            if (
+              nameDesc &&
+              'value' in nameDesc &&
+              typeof nameDesc.value === 'string' &&
+              nameDesc.value.length > 0 &&
+              nameDesc.value !== 'Object'
+            ) {
+              capturedName = nameDesc.value;
+            }
           }
-        } catch {
-          // ignore throwing constructor getters
         }
       }
-      return origSetPrototypeOf(target, proto);
+      const res = origSetPrototypeOf(target, proto);
+      if (capturedName !== null) {
+        P.weakMapSet(nullProtoCtorNames, target, capturedName);
+      }
+      return res;
     },
     writable: true,
     enumerable: false,
@@ -561,7 +590,7 @@ export function createUtilModules(P, native, bufferModule, processObj) {
   }
 
   function resolveInspectOptions(options) {
-    const base = defaultInspectOptions;
+    const base = getDefaultInspectOptions(false);
     if (options === undefined || options === null || typeof options !== 'object') {
       return {
         showHidden: Boolean(base.showHidden),
@@ -634,7 +663,24 @@ export function createUtilModules(P, native, bufferModule, processObj) {
     return inspectValue(value, 0, opts, ctx);
   }
   inspect.custom = symCustomInspect;
-  inspect.defaultOptions = defaultInspectOptions;
+  objectDefineProperty(inspect, 'defaultOptions', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return getDefaultInspectOptions(true);
+    },
+    set(val) {
+      if (val === null || typeof val !== 'object') {
+        throw createNodeError(
+          'ERR_INVALID_ARG_TYPE',
+          `The "options" argument must be of type object.${P.formatReceived(val)}`,
+          TypeErrorCtor,
+        );
+      }
+      const bag = native.getRequestBag(true);
+      if (bag) bag.inspectDefaultOptions = val;
+    },
+  });
 
   if (P.EventTarget && P.EventTarget.prototype && !P.EventTarget.prototype[symCustomInspect]) {
     objectDefineProperty(P.EventTarget.prototype, symCustomInspect, {

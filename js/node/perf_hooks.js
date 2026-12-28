@@ -49,7 +49,6 @@ export function createPerfHooksModule(P, native, utilModule) {
 
   const kInternalCtor = SymbolCtor('workerlet.perf.internal');
   const mathRound = P.Math.round;
-  const kCustomClone = SymbolCtor.for('workerlet.internal.structuredClone');
   const kInt64MaxBigInt = 9223372036854775807n;
   const kInt64MaxNum = 9223372036854776000;
   const kMaxHistogramSamples = 65536;
@@ -129,11 +128,44 @@ export function createPerfHooksModule(P, native, utilModule) {
   });
 
   class PerformanceMark extends PerformanceEntry {
-    constructor(token, name, startTime, detail) {
-      if (token !== kInternalCtor) {
-        throw createNodeError('ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor', TypeErrorCtor);
+    constructor(nameOrToken, optionsOrName, startTimeArg, detailArg) {
+      if (nameOrToken === kInternalCtor) {
+        super(kInternalCtor, optionsOrName, 'mark', startTimeArg, 0);
+        this.detail = detailArg;
+        return;
       }
-      super(kInternalCtor, name, 'mark', startTime, 0);
+      if (arguments.length < 1) {
+        throw createNodeError(
+          'ERR_MISSING_ARGS',
+          'The "name" argument must be specified',
+          TypeErrorCtor,
+        );
+      }
+      const markName = coercePerfName(nameOrToken);
+      let startTime = origNow() - bootstrapNow;
+      let detail = null;
+      if (optionsOrName !== undefined) {
+        if (optionsOrName === null || typeof optionsOrName !== 'object') {
+          throw invalidArgType('options', 'Object', optionsOrName);
+        }
+        const stOpt = P.getOpt(optionsOrName, 'startTime');
+        if (stOpt !== undefined) {
+          const n = P.Number(stOpt);
+          if (P.numberIsNaN(n) || n < 0) {
+            throw createNodeError(
+              'ERR_INVALID_ARG_VALUE',
+              'options.startTime must be a non-negative number',
+              TypeErrorCtor,
+            );
+          }
+          startTime = n;
+        }
+        const detOpt = P.getOpt(optionsOrName, 'detail');
+        if (detOpt !== undefined) {
+          detail = detOpt;
+        }
+      }
+      super(kInternalCtor, markName, 'mark', startTime, 0);
       this.detail = detail;
     }
     toJSON() {
@@ -342,9 +374,10 @@ export function createPerfHooksModule(P, native, utilModule) {
       if (st) setAdd(st.observers, this);
       if (buffered && st && type !== undefined) {
         const t = `${type}`;
-        for (let i = 0; i < st.entries.length; i++) {
-          if (st.entries[i].entryType === t) {
-            arrayPush(this._pending, st.entries[i]);
+        for (let i = st.head; i < st.entries.length; i++) {
+          const entry = st.entries[i];
+          if (entry && entry.entryType === t) {
+            arrayPush(this._pending, entry);
           }
         }
         if (this._pending.length > 0 && !this._scheduled) {
@@ -760,6 +793,11 @@ export function createPerfHooksModule(P, native, utilModule) {
         throw createNodeError('ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor', TypeErrorCtor);
       }
       weakMapSet(histogramStates, this, state);
+      if (typeof native.registerStructuredCloneHook === 'function') {
+        native.registerStructuredCloneHook(this, () => {
+          return new RecordableHistogram(kInternalCtor, weakMapGet(histogramStates, this));
+        });
+      }
     }
 
     get count() {
@@ -919,10 +957,6 @@ export function createPerfHooksModule(P, native, utilModule) {
       const body = utilModule && utilModule.inspect ? utilModule.inspect(obj, opts) : '{}';
       return `Histogram ${body}`;
     }
-
-    [kCustomClone]() {
-      return new RecordableHistogram(kInternalCtor, weakMapGet(histogramStates, this));
-    }
   }
 
   class IntervalHistogram extends RecordableHistogram {
@@ -963,11 +997,6 @@ export function createPerfHooksModule(P, native, utilModule) {
         this._timerId = 0;
       }
       return true;
-    }
-
-    [kCustomClone]() {
-      // Cloned ELD histogram is a plain RecordableHistogram without enable/disable.
-      return new RecordableHistogram(kInternalCtor, weakMapGet(histogramStates, this));
     }
   }
   if (symDispose) {

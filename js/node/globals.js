@@ -114,6 +114,17 @@ export function initNodeCompatGlobals(native) {
 
   let asyncHookNotifier = null;
 
+  function reportUncaughtCompatError(err) {
+    const bag = native.getRequestBag(false);
+    if (bag && typeof bag.uncaughtExceptionCaptureCb === 'function') {
+      bag.uncaughtExceptionCaptureCb(err);
+      return;
+    }
+    if (processObj.emit('uncaughtException', err)) return;
+    if (P.reportError) P.reportError(err);
+    else throw err;
+  }
+
   // ---- NEXTTICK-01: Budgeted process.nextTick via QuickJS JS_EnqueueJob ----
   function nextTick(callback, ...args) {
     if (typeof callback !== 'function') {
@@ -124,19 +135,19 @@ export function initNodeCompatGlobals(native) {
       );
     }
     const tickResource = asyncHookNotifier ? { callback, args } : null;
-    const asyncId = asyncHookNotifier ? asyncHookNotifier.init('TickObject', tickResource) : 0;
+    const initInfo = asyncHookNotifier ? asyncHookNotifier.init('TickObject', tickResource) : null;
+    const asyncId = initInfo ? initInfo.id : 0;
+    const triggerId = initInfo ? initInfo.triggerId : 0;
     native.enqueueNextTick(() => {
-      if (asyncId > 0 && asyncHookNotifier) {
-        asyncHookNotifier.before(asyncId, tickResource);
+      if (asyncHookNotifier) {
+        asyncHookNotifier.before(asyncId, triggerId, tickResource);
       }
       try {
         reflectApply(callback, undefined, args);
       } catch (err) {
-        if (processObj.emit('uncaughtException', err)) return;
-        if (P.reportError) P.reportError(err);
-        else throw err;
+        reportUncaughtCompatError(err);
       } finally {
-        if (asyncId > 0 && asyncHookNotifier) {
+        if (asyncHookNotifier) {
           asyncHookNotifier.after(asyncId);
         }
       }
@@ -220,7 +231,9 @@ export function initNodeCompatGlobals(native) {
     this._deadline = performance.now() + this._delay;
     this._originGen = native.currentRequestGeneration();
     this._als = native.alsGetSnapshot();
-    this._asyncId = asyncHookNotifier ? asyncHookNotifier.init('Timeout', this) : 0;
+    const initInfo = asyncHookNotifier ? asyncHookNotifier.init('Timeout', this) : null;
+    this._asyncId = initInfo ? initInfo.id : 0;
+    this._triggerAsyncId = initInfo ? initInfo.triggerId : 0;
     trackTimeoutActive(this, true);
     this._schedule(this._delay);
   }
@@ -241,27 +254,28 @@ export function initNodeCompatGlobals(native) {
       return;
     }
     const aid = this._asyncId;
-    if (aid > 0 && asyncHookNotifier) asyncHookNotifier.before(aid, this);
+    const tid = this._triggerAsyncId;
+    if (asyncHookNotifier) asyncHookNotifier.before(aid, tid, this);
     try {
       reflectApply(this._onTimeout, this, this._args);
+    } catch (err) {
+      reportUncaughtCompatError(err);
     } finally {
-      if (aid > 0 && asyncHookNotifier) asyncHookNotifier.after(aid);
-    }
-    if (this._destroyed || this._idleTimeout === -1 || typeof this._onTimeout !== 'function') {
-      this._destroyed = true;
-      this._cancelNative();
-      trackTimeoutActive(this, false);
-      return;
-    }
-    if (this._repeat) {
-      if (this._id === 0) {
-        const nextDelay =
-          typeof this._repeat === 'number' && this._repeat > 0 ? this._repeat : this._delay;
-        this._schedule(nextDelay);
+      if (asyncHookNotifier) asyncHookNotifier.after(aid);
+      if (this._destroyed || this._idleTimeout === -1 || typeof this._onTimeout !== 'function') {
+        this._destroyed = true;
+        this._cancelNative();
+        trackTimeoutActive(this, false);
+      } else if (this._repeat) {
+        if (this._id === 0) {
+          const nextDelay =
+            typeof this._repeat === 'number' && this._repeat > 0 ? this._repeat : this._delay;
+          this._schedule(nextDelay);
+        }
+      } else if (this._id === 0) {
+        this._destroyed = true;
+        trackTimeoutActive(this, false);
       }
-    } else if (this._id === 0) {
-      this._destroyed = true;
-      trackTimeoutActive(this, false);
     }
   };
 
@@ -440,16 +454,14 @@ export function initNodeCompatGlobals(native) {
             }
             const prevAls = native.alsSwapSnapshot(imm._als);
             const aid = imm._asyncId;
-            if (aid > 0 && asyncHookNotifier) asyncHookNotifier.before(aid, imm);
+            const tid = imm._triggerAsyncId;
+            if (asyncHookNotifier) asyncHookNotifier.before(aid, tid, imm);
             try {
               reflectApply(imm._callback, imm, imm._args);
             } catch (err) {
-              if (!processObj.emit('uncaughtException', err)) {
-                if (P.reportError) P.reportError(err);
-                else throw err;
-              }
+              reportUncaughtCompatError(err);
             } finally {
-              if (aid > 0 && asyncHookNotifier) asyncHookNotifier.after(aid);
+              if (asyncHookNotifier) asyncHookNotifier.after(aid);
               native.alsSwapSnapshot(prevAls);
             }
           }
@@ -471,7 +483,9 @@ export function initNodeCompatGlobals(native) {
     this._refed = true;
     this._originGen = native.currentRequestGeneration();
     this._als = native.alsGetSnapshot();
-    this._asyncId = asyncHookNotifier ? asyncHookNotifier.init('Immediate', this) : 0;
+    const initInfo = asyncHookNotifier ? asyncHookNotifier.init('Immediate', this) : null;
+    this._asyncId = initInfo ? initInfo.id : 0;
+    this._triggerAsyncId = initInfo ? initInfo.triggerId : 0;
     const st = getImmediateState(true);
     if (st) {
       P.arrayPush(st.queue, this);
@@ -529,13 +543,17 @@ export function initNodeCompatGlobals(native) {
   function clearImmediate(immediate) {
     if (!(immediate instanceof Immediate)) return;
     if (immediate._destroyed) return;
+    // PR32-P1-8: ignore cross-request clearImmediate so Request B's refedCount cannot drift.
+    if (native.currentRequestGeneration() !== immediate._originGen) return;
     immediate._destroyed = true;
     const st = getImmediateState(false);
     if (st) {
-      if (immediate._refed && st.refedCount > 0) st.refedCount--;
-      trackImmediateActive(immediate, false);
       const idx = P.arrayIndexOf(st.queue, immediate);
-      if (idx !== -1) P.arraySplice(st.queue, idx, 1);
+      if (idx !== -1) {
+        P.arraySplice(st.queue, idx, 1);
+        if (immediate._refed && st.refedCount > 0) st.refedCount--;
+      }
+      trackImmediateActive(immediate, false);
       scheduleImmediateFlush(st);
     }
   }
@@ -653,8 +671,7 @@ export function initNodeCompatGlobals(native) {
   hrtime.bigint = hrtimeBigInt;
 
   // ---- Minimal stdio stream shims (no ambient OS access; request-scoped listeners) ----
-  function makeStdioShim(isErr) {
-    const bagKey = isErr ? 'stderrListeners' : 'stdoutListeners';
+  function makeStdioShim(bagKey, isErr) {
     function getListeners(create) {
       const bag = native.getRequestBag(create);
       if (!bag) return null;
@@ -746,13 +763,36 @@ export function initNodeCompatGlobals(native) {
     };
     return shim;
   }
-  const stdoutShim = makeStdioShim(false);
-  const stderrShim = makeStdioShim(true);
-  const stdinShim = makeStdioShim(false);
+  const stdoutShim = makeStdioShim('stdoutListeners', false);
+  const stderrShim = makeStdioShim('stderrListeners', true);
+  const stdinShim = makeStdioShim('stdinListeners', false);
   stdinShim.fd = 0;
   stdinShim.writable = false;
   stdinShim.readable = true;
-  stdinShim.isRaw = false;
+  objectDefineProperty(stdinShim, 'isRaw', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      const bag = native.getRequestBag(false);
+      return bag ? Boolean(bag.stdinIsRaw) : false;
+    },
+    set(v) {
+      const bag = native.getRequestBag(true);
+      if (bag) bag.stdinIsRaw = Boolean(v);
+    },
+  });
+  objectDefineProperty(stdinShim, 'destroyed', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      const bag = native.getRequestBag(false);
+      return bag ? Boolean(bag.stdinDestroyed) : false;
+    },
+    set(v) {
+      const bag = native.getRequestBag(true);
+      if (bag) bag.stdinDestroyed = Boolean(v);
+    },
+  });
   stdinShim.setRawMode = function setRawMode(flag) {
     this.isRaw = Boolean(flag);
     return this;
@@ -1023,7 +1063,6 @@ export function initNodeCompatGlobals(native) {
   function process() {}
   const processObj = P.objectCreate(process.prototype);
   P.objectAssign(processObj, {
-    env: processEnv,
     argv: [],
     argv0: 'workerlet',
     execArgv: [],
@@ -1170,6 +1209,41 @@ export function initNodeCompatGlobals(native) {
     addListener(event, fn) {
       return this.on(event, fn);
     },
+    prependListener(event, fn) {
+      if (typeof fn !== 'function') return this;
+      const map = getProcessListenersMap(true);
+      const list = map[event] || (map[event] = []);
+      P.arrayUnshift(list, fn);
+      return this;
+    },
+    prependOnceListener(event, fn) {
+      if (typeof fn !== 'function') return this;
+      const wrapped = (...args) => {
+        this.off(event, wrapped);
+        return reflectApply(fn, this, args);
+      };
+      wrapped.listener = fn;
+      return this.prependListener(event, wrapped);
+    },
+    rawListeners(event) {
+      const map = getProcessListenersMap(false);
+      if (!map) return [];
+      const list = map[event];
+      return list ? arraySlice(list) : [];
+    },
+    eventNames() {
+      const map = getProcessListenersMap(false);
+      return map ? P.objectKeys(map) : [];
+    },
+    setMaxListeners(n) {
+      const bag = native.getRequestBag(true);
+      if (bag) bag.processMaxListeners = n;
+      return this;
+    },
+    getMaxListeners() {
+      const bag = native.getRequestBag(false);
+      return bag && bag.processMaxListeners !== undefined ? bag.processMaxListeners : 10;
+    },
     once(event, fn) {
       if (typeof fn !== 'function') return this;
       const wrapped = (...args) => {
@@ -1240,6 +1314,13 @@ export function initNodeCompatGlobals(native) {
       }
       return true;
     },
+  });
+  // PR32-P1-8: Keep process.env non-writable so Request A cannot clobber ENV-ISO-01 globally.
+  objectDefineProperty(processObj, 'env', {
+    value: processEnv,
+    writable: false,
+    enumerable: true,
+    configurable: false,
   });
 
   const processModule = {

@@ -19,6 +19,7 @@
 #include <vector>
 
 namespace workerlet {
+struct RequestToken;
 namespace worker {
 
 class WorkerRuntime;
@@ -80,6 +81,16 @@ class WorkerNodeCompatState {
     void set_compat_override(int slot, double value);
     JSValue get_request_bag(JSContext* ctx, bool create);
 
+    struct QueuedJobMeta {
+        bool is_promise = false;
+        bool emit_callbacks = false;
+        JSValue promise = JS_UNDEFINED;
+    };
+    struct PromiseJobEnvelope {
+        RequestToken* token = nullptr;
+        QueuedJobMeta meta;
+    };
+
     // HOOK-ISO-01: per-RequestToken JS_SetPromiseHook bridge.
     bool has_active_promise_hooks() const { return total_active_promise_hooks_ > 0; }
     bool set_promise_hook_handler(JSContext* ctx, JSValueConst fn);
@@ -87,8 +98,9 @@ class WorkerNodeCompatState {
     void release_promise_hook(JSContext* ctx);
     void set_non_promise_job_enqueue(bool v) { in_non_promise_job_enqueue_ = v; }
     void set_suppress_promise_hooks(bool v) { suppress_promise_hooks_ = v; }
-    void on_job_capture(JSContext* ctx);
-    void on_job_enter(JSContext* ctx);
+    PromiseJobEnvelope* capture_promise_job_envelope(JSContext* ctx, RequestToken* tok);
+    void release_promise_job_envelope(PromiseJobEnvelope* env);
+    void on_job_enter(JSContext* ctx, PromiseJobEnvelope* env);
     void on_job_leave(JSContext* ctx);
     static void on_promise_hook(JSContext* ctx, JSPromiseHookType type, JSValueConst promise,
                                 JSValueConst parent_promise, void* opaque);
@@ -161,15 +173,13 @@ class WorkerNodeCompatState {
     bool in_promise_hook_dispatch_ = false;
     bool in_non_promise_job_enqueue_ = false;
     bool suppress_promise_hooks_ = false;
-    JSValue last_init_promise_ = JS_UNDEFINED;
-    bool last_init_had_parent_ = false;
-    JSValue last_resolve_promise_ = JS_UNDEFINED;
-    bool last_hook_was_init_ = false;
-    struct QueuedJobMeta {
-        bool is_promise = false;
-        bool emit_callbacks = false;
-        JSValue promise = JS_UNDEFINED;
+    struct PerGenHookTracker {
+        JSValue last_init_promise = JS_UNDEFINED;
+        bool last_init_had_parent = false;
+        JSValue last_resolve_promise = JS_UNDEFINED;
+        bool last_hook_was_init = false;
     };
+    std::unordered_map<uint64_t, PerGenHookTracker> hook_tracker_by_gen_;
     struct ActiveJobFrame {
         bool is_promise = false;
         bool emit_callbacks = false;
@@ -177,12 +187,6 @@ class WorkerNodeCompatState {
         bool native_saw_before = false;
         JSValue promise = JS_UNDEFINED;
     };
-    struct GenJobSeq {
-        uint64_t next_enqueue_seq = 0;
-        uint64_t next_exec_seq = 0;
-        std::unordered_map<uint64_t, QueuedJobMeta> meta_by_seq;
-    };
-    std::unordered_map<uint64_t, GenJobSeq> job_seq_by_gen_;
     std::vector<ActiveJobFrame> active_job_stack_;
 
     // Service Worker syntax state (V070-DELTA-P2-2, backed by real Event/EventTarget).

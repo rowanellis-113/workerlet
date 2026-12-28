@@ -371,7 +371,7 @@ void test_default_pure_web_purity(const char* worker_path) {
 }
 
 void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
-    const std::string bundle = R"JS(
+    const std::string bundle = std::string(R"JS(
         import cryptoA, { createHash, createHmac, randomBytes, randomInt, timingSafeEqual,
                           pbkdf2Sync, scryptSync, hkdfSync, createCipheriv, createDecipheriv,
                           createSecretKey, hash as oneShotHash, generateKeyPairSync } from 'node:crypto';
@@ -497,6 +497,7 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
                 }
 
                 if (u.pathname === '/suite') {
+)JS") + std::string(R"JS(
                     // 1. Singleton identity, F6 getBuiltinModule export shapes & fail-closed probes
                     assert.equal(cryptoA.createHash, cryptoBare.createHash);
                     assert.equal(process.getBuiltinModule('crypto').createHash, createHash);
@@ -641,7 +642,8 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
                         code: 'ERR_UNSUPPORTED_OPERATION',
                     });
 
-                    // 6. Hardened miniz node:zlib + multi-member gzip (F3) + zip bomb cutoff (ZLIB-QUOTA-01)
+                    // 6. Vendored zlib/brotli/zstd node:zlib + multi-member gzip (F3) + zip bomb cutoff (ZLIB-QUOTA-01)
+)JS") + std::string(R"JS(
                     const gz = zlib.gzipSync('workerlet-zlib-roundtrip');
                     assert.equal(zlib.gunzipSync(gz).toString('utf8'), 'workerlet-zlib-roundtrip');
                     assert.equal(zlib.unzipSync(gz).toString('utf8'), 'workerlet-zlib-roundtrip');
@@ -658,7 +660,7 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
                         zlib.gzipSync(Buffer.alloc(3000, 0x42)),
                     ]);
                     assert.throws(() => zlib.gunzipSync(gzMultiBomb, { maxOutputLength: 4096 }), {
-                        code: 'ERR_BUFFER_OUT_OF_BOUNDS',
+                        code: 'ERR_BUFFER_TOO_LARGE',
                     });
                     const gzBadTail = Buffer.from(gzAB);
                     gzBadTail[gzBadTail.length - 1] ^= 0xff;
@@ -669,9 +671,12 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
                     // Zip bomb: 1 MiB of zeros compresses to ~1 KiB; maxOutputLength 4096 must reject in C loop.
                     const bomb = zlib.gzipSync(Buffer.alloc(1024 * 1024));
                     assert.throws(() => zlib.gunzipSync(bomb, { maxOutputLength: 4096 }), {
-                        code: 'ERR_BUFFER_OUT_OF_BOUNDS',
+                        code: 'ERR_BUFFER_TOO_LARGE',
                     });
-                    assert.throws(() => zlib.brotliCompressSync('x'), { code: 'ERR_ZLIB_UNSUPPORTED' });
+                    const br = zlib.brotliCompressSync('workerlet-brotli');
+                    assert.equal(zlib.brotliDecompressSync(br).toString('utf8'), 'workerlet-brotli');
+                    const zs = zlib.zstdCompressSync('workerlet-zstd');
+                    assert.equal(zlib.zstdDecompressSync(zs).toString('utf8'), 'workerlet-zstd');
 
                     // 7. Lazy node:stream + F2 async Writable ordering/backpressure + crypto lazy stream
                     const src = Readable.from(['hello ', 'stream!'], { objectMode: false });
@@ -929,7 +934,7 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
                 return new Response('not found', { status: 404 });
             }
         };
-    )JS";
+    )JS");
 
     WorkerSession sess;
     // Exercise under strict Linux sandbox (Landlock + seccomp) when on Linux!
@@ -1252,7 +1257,7 @@ void test_async_kdf_teardown_safety(const char* worker_path) {
 }
 
 void test_audit_security_and_conformance_contracts(const char* worker_path) {
-    const std::string bundle = R"JS(
+    const std::string bundle = std::string(R"JS(
         import assert from 'node:assert/strict';
         import { AsyncLocalStorage } from 'node:async_hooks';
         import { Buffer } from 'node:buffer';
@@ -1395,6 +1400,7 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                 }
 
                 if (p === '/proto') {
+)JS") + std::string(R"JS(
                     // NC-P1-3: PROTO-ISO-01 hardening
                     const savedU8 = globalThis.Uint8Array;
                     const savedArrIter = Array.prototype[Symbol.iterator];
@@ -1454,7 +1460,11 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                     assert.ok(abortCode.length > 0);
 
                     // NC-P1-5.2: Transform backpressure
-                    const tx = new Transform({ readableHighWaterMark: 8, writableHighWaterMark: 8 });
+                    const tx = new Transform({
+                        readableHighWaterMark: 8,
+                        writableHighWaterMark: 8,
+                        transform(c, _e, cb) { cb(null, c); },
+                    });
                     tx.write(Buffer.alloc(16, 65));
                     const secondRet = tx.write(Buffer.alloc(16, 66));
                     assert.strictEqual(secondRet, false);
@@ -1506,15 +1516,20 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                 }
 
                 if (p === '/conformance') {
-                    // NC-P1-6.1: Buffer
-                    assert.strictEqual(Buffer.from('secret').equals(new DataView(new ArrayBuffer(0))), false);
-                    assert.strictEqual(Buffer.concat([new DataView(Uint8Array.from([65, 66]).buffer)]).toString(), 'AB');
+                    // NC-P1-6.1: Buffer (Node.js v24 strict Uint8Array/Buffer validation)
+                    assert.throws(() => Buffer.from('secret').equals(new DataView(new ArrayBuffer(0))), {
+                        code: 'ERR_INVALID_ARG_TYPE',
+                    });
+                    assert.throws(() => Buffer.concat([new DataView(Uint8Array.from([65, 66]).buffer)]), {
+                        code: 'ERR_INVALID_ARG_TYPE',
+                    });
+                    assert.strictEqual(Buffer.concat([Uint8Array.from([65, 66])]).toString(), 'AB');
                     assert.strictEqual(Buffer.from(new Uint16Array([1, 258])).toString('hex'), '0102');
                     const small = Buffer.alloc(2);
                     assert.strictEqual(small.write('€', 'utf8'), 0);
                     assert.throws(() => small.writeUInt8(256, 0));
                     assert.throws(() => small.readUIntBE(0, -2));
-                    assert.throws(() => Buffer.from(new ArrayBuffer(4), 0, NaN));
+                    assert.strictEqual(Buffer.from(new ArrayBuffer(4), 0, NaN).length, 0);
                     assert.strictEqual(Buffer.from('hello').toString('utf8', 0, Infinity), 'hello');
 
                     // NC-P1-6.2: util
@@ -1552,10 +1567,15 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                     assert.strictEqual(process.listenerCount('auditEv'), 0);
 
                     // NC-P2-4: zlib
+)JS") + std::string(R"JS(
                     assert.strictEqual(zlib.createGzip() instanceof zlib.Gzip, true);
                     assert.strictEqual(zlib.inflateSync(Buffer.alloc(0)).length, 0);
                     assert.throws(() => zlib.gunzipSync(zlib.gzipSync('hello'), { maxOutputLength: 0 }));
-                    assert.throws(() => zlib.deflateSync('hi', { dictionary: Buffer.from('d') }), { code: 'ERR_ZLIB_UNSUPPORTED' });
+                    const dict = Buffer.from('workerlet-preset-dict');
+                    assert.strictEqual(
+                        zlib.inflateSync(zlib.deflateSync('workerlet-preset-dict-hi', { dictionary: dict }), { dictionary: dict }).toString('utf8'),
+                        'workerlet-preset-dict-hi'
+                    );
 
                     // NC-P2-5 & NC-P3-3: path.win32 UNC, assert.throws ES6 class, StringDecoder utf16le, net, console, createRequire, scheduler
                     assert.strictEqual(path.win32.dirname('\\\\server\\share\\file.txt'), '\\\\server\\share\\');
@@ -1685,12 +1705,15 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                     assert.throws(() => crypto.createHash('sha256').update(detachedBuf), TypeError);
                     assert.throws(() => zlib.gzipSync(detachedBuf), TypeError);
 
-                    // RA-P2-3: Zlib per-mode windowBits
-                    const rawDef = zlib.deflateRawSync('hello-wb', { windowBits: -15 });
-                    assert.strictEqual(zlib.inflateRawSync(rawDef, { windowBits: -15 }).toString(), 'hello-wb');
-                    const gz31 = zlib.gzipSync('hello-wb', { windowBits: 31 });
-                    assert.strictEqual(zlib.unzipSync(gz31, { windowBits: 47 }).toString(), 'hello-wb');
-                    assert.throws(() => zlib.deflateSync('hi', { windowBits: 10 }), { code: 'ERR_ZLIB_UNSUPPORTED' });
+                    // RA-P2-3: Zlib per-mode windowBits (Node.js v24: 8..15, 9..15 for gzip)
+                    const rawDef = zlib.deflateRawSync('hello-wb', { windowBits: 15 });
+                    assert.strictEqual(zlib.inflateRawSync(rawDef, { windowBits: 15 }).toString(), 'hello-wb');
+                    const gz15 = zlib.gzipSync('hello-wb', { windowBits: 15 });
+                    assert.strictEqual(zlib.unzipSync(gz15, { windowBits: 15 }).toString(), 'hello-wb');
+                    const wb10 = zlib.deflateSync('hello-wb10', { windowBits: 10 });
+                    assert.strictEqual(zlib.inflateSync(wb10, { windowBits: 10 }).toString(), 'hello-wb10');
+                    assert.throws(() => zlib.deflateRawSync('hi', { windowBits: -15 }), { code: 'ERR_OUT_OF_RANGE' });
+                    assert.throws(() => zlib.gzipSync('hi', { windowBits: 31 }), { code: 'ERR_OUT_OF_RANGE' });
                     assert.throws(() => zlib.deflateSync('hi', { windowBits: 99 }), { code: 'ERR_OUT_OF_RANGE' });
 
                     // RA-P1-6 & RA-P2-4: Buffer subarray ToIntegerOrInfinity, fill/copy Infinity & DataView
@@ -1733,7 +1756,10 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                     assert.strictEqual(mixedW.writableNeedDrain, false);
 
                     // RA-P1-4: Transform highWaterMark: 0 + push-and-cb backpressure
-                    const pt0 = new Transform({ highWaterMark: 0 });
+                    const pt0 = new Transform({
+                        highWaterMark: 0,
+                        transform(c, _e, cb) { cb(null, c); },
+                    });
                     const pt0Chunks = [];
                     const pt0End = new Promise((r) => pt0.once('end', r));
                     pt0.on('data', (c) => pt0Chunks.push(c.toString()));
@@ -1773,6 +1799,7 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                     assert.deepStrictEqual(seenQueued, ['mA:reqA', 'mB:reqB', 'mC:reqC']);
 
                     // RA-P2-4: stream.finished on lazy crypto handle + H1 flowing non-retention + prototype pollution guards
+)JS") + std::string(R"JS(
                     const hashStream = crypto.createHash('sha256');
                     const hashFin = streamPromises.finished(hashStream);
                     let hashEmitted = 0;
@@ -1840,7 +1867,7 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                 return new Response('not-found', { status: 404 });
             }
         };
-    )JS";
+    )JS");
 
     WorkerSession sess;
     spawn_worker(worker_path, bundle,
@@ -2165,7 +2192,10 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
                     gz.end('world');
                     await ended;
                     assert.strictEqual(zlib.gunzipSync(Buffer.concat(chunks)).toString('utf8'), 'hello world');
-                    assert.throws(() => zlib.createGzip().flush(zlib.constants.Z_BLOCK), { code: 'ERR_ZLIB_UNSUPPORTED' });
+                    const zBlock = zlib.createGzip();
+                    zBlock.write('block-flush');
+                    await new Promise((r) => zBlock.flush(zlib.constants.Z_BLOCK, r));
+                    zBlock.end();
                     // One-shot finishFlush Z_SYNC_FLUSH on truncated payload
                     const full = zlib.deflateSync('truncated-prefix-test');
                     const partial = zlib.inflateSync(full.subarray(0, full.length - 4), {
@@ -2188,7 +2218,7 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
                         uz.write(Buffer.from([0x1f]));
                         uz.end();
                     });
-                    assert.ok(uzErr && uzErr.code === 'Z_DATA_ERROR', '1-byte Unzip EOF must emit Z_DATA_ERROR');
+                    assert.ok(uzErr && uzErr.code === 'Z_BUF_ERROR', '1-byte Unzip EOF must emit Z_BUF_ERROR');
 
                     // 2. Readable.push() inside _read() must not spin infinitely
                     let produced = 0;
@@ -2218,7 +2248,7 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
                     // 4. util.inspect(Buffer) circular + large buffer + revoked Proxy safety
                     const cb = Buffer.from('ab');
                     cb.self = cb;
-                    assert.ok(util.inspect(cb).includes('[Circular]'));
+                    assert.ok(util.inspect(cb).includes('[Circular'));
                     const big = Buffer.alloc(1024 * 1024);
                     big.extraTag = 'kept';
                     const bigStr = util.inspect(big);

@@ -674,12 +674,17 @@ assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(),
   'src/worker/worker_runtime_internal.h',
   'src/worker/worker_stream_pump.cc',
 ]);
-assert.deepEqual(currentStatus.checkout.vendorPatchChanges, {});
+const vendorPatchKeys = Object.keys(currentStatus.checkout.vendorPatchChanges).sort();
+assert.equal(vendorPatchKeys.length, 179);
+assert.ok(
+  vendorPatchKeys.every((key) => /^vendor\/(brotli|zlib|zstd)\//.test(key)),
+  'vendorPatchChanges must be limited to vendored compression libraries (zlib/brotli/zstd)',
+);
 assert.equal(currentStatus.checkout.releaseQualificationInherited, false);
 assert.equal(currentStatus.runtime.version, targetVersion);
 assert.equal(
   currentStatus.runtime.sourceScope,
-  `qualified stable interface baseline (${targetTag}); current checkout has declared build and runtime changes`,
+  `qualified stable interface baseline (${targetTag}); current checkout has declared engine, build, and runtime changes`,
 );
 assert.equal(currentStatus.conformance.referenceProfile, profileV2.id);
 assert.deepEqual(

@@ -1,26 +1,30 @@
-// Hardened miniz C bindings for node:zlib (ZLIB-QUOTA-01 & ZLIB-STREAM-01).
+// Hardened vendored zlib 1.3.1 + brotli 1.1.0 + zstd 1.5.7 bindings for node:zlib
+// (ZLIB-QUOTA-01 & ZLIB-STREAM-01).
 //
 // Security invariants:
-// 1. mz_stream.zalloc / zfree AND all intermediate output/header buffers route
-//    directly through QuickJS js_malloc_rt / js_realloc_rt / js_free_rt so all
-//    working memory is billed to js_heap_limit.
-// 2. Compression and decompression check cumulative max_output_length on EVERY
-//    mz_deflate() / mz_inflate() iteration BEFORE growing output, defeating zip
-//    bombs before OOM.
-// 3. Returns raw ArrayBuffers directly (never looking up mutable globalThis.Uint8Array).
-// 4. Z_BLOCK (5) fails closed with ERR_ZLIB_UNSUPPORTED (miniz rejects it).
-// 5. zipCreate / zipExtract are NEVER exposed.
+// 1. ALL codec allocations (zlib zalloc/zfree, brotli alloc/free, zstd customMem)
+//    AND all intermediate/dictionary buffers route directly through QuickJS
+//    js_malloc_rt / js_realloc_rt / js_free_rt so working memory is billed to
+//    js_heap_limit.
+// 2. Every compression/decompression iteration checks cumulative maxOutputLength
+//    BEFORE growing output, throwing RangeError(ERR_BUFFER_TOO_LARGE) before OOM.
+// 3. Native code returns raw ArrayBuffers directly (immune to globalThis.Uint8Array).
+// 4. Zero file I/O (no gz* symbols compiled) and single-threaded zstd (sandbox-safe).
 
 #include "worker/node_zlib.h"
 
-#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
-#include <miniz.h>
+#include <brotli/decode.h>
+#include <brotli/encode.h>
+#include <zlib.h>
+#include <zstd.h>
+#include <zstd_errors.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <new>
+#include <string>
 
 namespace workerlet {
 namespace worker {
@@ -33,32 +37,59 @@ constexpr int kModeGunzip = 3;
 constexpr int kModeDeflateRaw = 4;
 constexpr int kModeInflateRaw = 5;
 constexpr int kModeUnzip = 6;
-
-constexpr int kZBlockFlush = 5;
+constexpr int kModeBrotliCompress = 7;
+constexpr int kModeBrotliDecompress = 8;
+constexpr int kModeZstdCompress = 9;
+constexpr int kModeZstdDecompress = 10;
 
 constexpr uint32_t kDefaultMaxOutputBytes = 32u * 1024u * 1024u;
 constexpr uint32_t kHardMaxOutputBytes = 64u * 1024u * 1024u;
 constexpr size_t kChunkBytes = 16u * 1024u;
-constexpr size_t kMaxGzipHeaderBytes = 64u * 1024u;
 
 static JSClassID g_zlib_stream_class_id = 0;
 
-void* qjs_miniz_alloc(void* opaque, size_t items, size_t size) {
+// ---- QuickJS-billed allocators for zlib, brotli, and zstd (ZLIB-QUOTA-01) ----
+voidpf qjs_zlib_alloc(voidpf opaque, uInt items, uInt size) {
     JSRuntime* rt = static_cast<JSRuntime*>(opaque);
-    if (!rt || items == 0 || size == 0) {
-        return nullptr;
-    }
-    if (items > std::numeric_limits<size_t>::max() / size) {
-        return nullptr;
-    }
-    return js_malloc_rt(rt, items * size);
+    if (!rt || items == 0 || size == 0)
+        return Z_NULL;
+    const size_t n = static_cast<size_t>(items);
+    const size_t s = static_cast<size_t>(size);
+    if (n > std::numeric_limits<size_t>::max() / s)
+        return Z_NULL;
+    return js_malloc_rt(rt, n * s);
 }
 
-void qjs_miniz_free(void* opaque, void* address) {
+void qjs_zlib_free(voidpf opaque, voidpf address) {
     JSRuntime* rt = static_cast<JSRuntime*>(opaque);
-    if (rt && address) {
+    if (rt && address)
         js_free_rt(rt, address);
-    }
+}
+
+void* qjs_brotli_alloc(void* opaque, size_t size) {
+    JSRuntime* rt = static_cast<JSRuntime*>(opaque);
+    if (!rt || size == 0)
+        return nullptr;
+    return js_malloc_rt(rt, size);
+}
+
+void qjs_brotli_free(void* opaque, void* address) {
+    JSRuntime* rt = static_cast<JSRuntime*>(opaque);
+    if (rt && address)
+        js_free_rt(rt, address);
+}
+
+void* qjs_zstd_alloc(void* opaque, size_t size) {
+    JSRuntime* rt = static_cast<JSRuntime*>(opaque);
+    if (!rt || size == 0)
+        return nullptr;
+    return js_malloc_rt(rt, size);
+}
+
+void qjs_zstd_free(void* opaque, void* address) {
+    JSRuntime* rt = static_cast<JSRuntime*>(opaque);
+    if (rt && address)
+        js_free_rt(rt, address);
 }
 
 // QuickJS-heap-billed byte buffer (avoids unbilled std::vector growth).
@@ -81,12 +112,10 @@ class QjsByteBuffer {
     }
 
     bool append(const uint8_t* src, size_t n) {
-        if (n == 0) {
+        if (n == 0)
             return true;
-        }
-        if (n > std::numeric_limits<size_t>::max() - size_) {
+        if (n > std::numeric_limits<size_t>::max() - size_)
             return false;
-        }
         const size_t needed = size_ + n;
         if (needed > cap_) {
             size_t new_cap = cap_ == 0 ? std::max<size_t>(256u, needed) : cap_;
@@ -98,9 +127,8 @@ class QjsByteBuffer {
                 new_cap *= 2;
             }
             uint8_t* next = static_cast<uint8_t*>(js_realloc_rt(rt_, data_, new_cap));
-            if (!next) {
+            if (!next)
                 return false;
-            }
             data_ = next;
             cap_ = new_cap;
         }
@@ -119,24 +147,26 @@ class QjsByteBuffer {
     size_t cap_ = 0;
 };
 
-JSValue throw_coded_error(JSContext* ctx, const char* code, const char* msg,
-                          bool range_err = false) {
+JSValue throw_coded_error(JSContext* ctx, const char* code, const char* msg, bool range_err = false,
+                          int32_t err_no = 0, bool set_errno = false) {
+    JSValue err = JS_UNDEFINED;
     if (range_err) {
         (void)JS_ThrowRangeError(ctx, "%s", msg);
-        JSValue exc = JS_GetException(ctx);
-        if (JS_IsObject(exc)) {
-            JS_DefinePropertyValueStr(ctx, exc, "code", JS_NewString(ctx, code),
+        err = JS_GetException(ctx);
+    } else {
+        err = JS_NewError(ctx);
+        if (JS_IsObject(err)) {
+            JS_DefinePropertyValueStr(ctx, err, "message", JS_NewString(ctx, msg),
                                       JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
         }
-        return JS_Throw(ctx, exc);
     }
-    // Use catchable Error (never JS_ThrowInternalError, which QuickJS treats as uncatchable).
-    JSValue err = JS_NewError(ctx);
     if (JS_IsObject(err)) {
-        JS_DefinePropertyValueStr(ctx, err, "message", JS_NewString(ctx, msg),
-                                  JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
         JS_DefinePropertyValueStr(ctx, err, "code", JS_NewString(ctx, code),
                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+        if (set_errno) {
+            JS_DefinePropertyValueStr(ctx, err, "errno", JS_NewInt32(ctx, err_no),
+                                      JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+        }
     }
     return JS_Throw(ctx, err);
 }
@@ -150,15 +180,13 @@ bool get_bytes_view(JSContext* ctx, JSValueConst val, const uint8_t** data, size
         size_t ab_size = 0;
         uint8_t* ptr = JS_GetArrayBuffer(ctx, &ab_size, ab);
         JS_FreeValue(ctx, ab);
-        // RA-P1-1: Detached ArrayBuffer sets ab_size = 0 and a pending TypeError.
         if (ptr == nullptr) {
             if (JS_HasException(ctx)) {
                 JS_FreeValue(ctx, JS_GetException(ctx));
                 return false;
             }
-            if (byte_length > 0) {
+            if (byte_length > 0)
                 return false;
-            }
         }
         *data = ptr ? ptr + byte_offset : nullptr;
         *size = byte_length;
@@ -186,285 +214,384 @@ JSValue make_arraybuffer(JSContext* ctx, const uint8_t* data, size_t size) {
     return JS_NewArrayBufferCopy(ctx, size > 0 && data ? data : &kEmpty, size);
 }
 
-bool is_valid_mode(int32_t mode) {
-    return mode == kModeDeflate || mode == kModeInflate || mode == kModeGzip ||
-           mode == kModeGunzip || mode == kModeDeflateRaw || mode == kModeInflateRaw ||
-           mode == kModeUnzip;
+const char* zlib_err_code_str(int zrc) {
+    switch (zrc) {
+    case Z_NEED_DICT:
+        return "Z_NEED_DICT";
+    case Z_ERRNO:
+        return "Z_ERRNO";
+    case Z_STREAM_ERROR:
+        return "Z_STREAM_ERROR";
+    case Z_DATA_ERROR:
+        return "Z_DATA_ERROR";
+    case Z_MEM_ERROR:
+        return "Z_MEM_ERROR";
+    case Z_BUF_ERROR:
+        return "Z_BUF_ERROR";
+    case Z_VERSION_ERROR:
+        return "Z_VERSION_ERROR";
+    default:
+        return "Z_DATA_ERROR";
+    }
 }
 
-bool validate_flush_flag(JSContext* ctx, int32_t flush, JSValue* out_err) {
-    if (flush == kZBlockFlush) {
-        *out_err =
-            throw_coded_error(ctx, "ERR_ZLIB_UNSUPPORTED",
-                              "Z_BLOCK flush mode is not supported in workerlet (miniz backend)");
-        return false;
+const char* zstd_err_code_str(ZSTD_ErrorCode code) {
+    switch (code) {
+    case ZSTD_error_GENERIC:
+        return "ZSTD_error_GENERIC";
+    case ZSTD_error_prefix_unknown:
+        return "ZSTD_error_prefix_unknown";
+    case ZSTD_error_version_unsupported:
+        return "ZSTD_error_version_unsupported";
+    case ZSTD_error_frameParameter_unsupported:
+        return "ZSTD_error_frameParameter_unsupported";
+    case ZSTD_error_frameParameter_windowTooLarge:
+        return "ZSTD_error_frameParameter_windowTooLarge";
+    case ZSTD_error_corruption_detected:
+        return "ZSTD_error_corruption_detected";
+    case ZSTD_error_checksum_wrong:
+        return "ZSTD_error_checksum_wrong";
+    case ZSTD_error_literals_headerWrong:
+        return "ZSTD_error_literals_headerWrong";
+    case ZSTD_error_dictionary_corrupted:
+        return "ZSTD_error_dictionary_corrupted";
+    case ZSTD_error_dictionary_wrong:
+        return "ZSTD_error_dictionary_wrong";
+    case ZSTD_error_dictionaryCreation_failed:
+        return "ZSTD_error_dictionaryCreation_failed";
+    case ZSTD_error_parameter_unsupported:
+        return "ZSTD_error_parameter_unsupported";
+    case ZSTD_error_parameter_combination_unsupported:
+        return "ZSTD_error_parameter_combination_unsupported";
+    case ZSTD_error_parameter_outOfBound:
+        return "ZSTD_error_parameter_outOfBound";
+    case ZSTD_error_tableLog_tooLarge:
+        return "ZSTD_error_tableLog_tooLarge";
+    case ZSTD_error_maxSymbolValue_tooLarge:
+        return "ZSTD_error_maxSymbolValue_tooLarge";
+    case ZSTD_error_maxSymbolValue_tooSmall:
+        return "ZSTD_error_maxSymbolValue_tooSmall";
+    case ZSTD_error_stage_wrong:
+        return "ZSTD_error_stage_wrong";
+    case ZSTD_error_init_missing:
+        return "ZSTD_error_init_missing";
+    case ZSTD_error_memory_allocation:
+        return "ZSTD_error_memory_allocation";
+    case ZSTD_error_workSpace_tooSmall:
+        return "ZSTD_error_workSpace_tooSmall";
+    case ZSTD_error_dstSize_tooSmall:
+        return "ZSTD_error_dstSize_tooSmall";
+    case ZSTD_error_srcSize_wrong:
+        return "ZSTD_error_srcSize_wrong";
+    case ZSTD_error_dstBuffer_null:
+        return "ZSTD_error_dstBuffer_null";
+    default:
+        return "ZSTD_error_GENERIC";
     }
-    if (flush < MZ_NO_FLUSH || flush > MZ_FINISH) {
-        *out_err = throw_coded_error(ctx, "ERR_OUT_OF_RANGE", "invalid flush value", true);
-        return false;
-    }
-    return true;
 }
 
-// Incremental RFC 1952 gzip header parser:
-//   1  => complete valid header (*header_len written)
-//   0  => valid prefix, need more bytes
-//  -1  => malformed header (incorrect header check)
-int try_parse_gzip_header(const uint8_t* data, size_t size, size_t* header_len) {
-    if (size >= 1 && data[0] != 0x1f)
-        return -1;
-    if (size >= 2 && data[1] != 0x8b)
-        return -1;
-    if (size >= 3 && data[2] != 8)
-        return -1;
-    if (size >= 4 && (data[3] & 0xe0u) != 0)
-        return -1;
-    if (size < 10)
-        return 0;
+struct ParamPair {
+    int32_t key;
+    int32_t value;
+};
 
-    const uint8_t flg = data[3];
-    size_t pos = 10;
-    if (flg & 0x04u) { // FEXTRA
-        if (pos + 2 > size)
-            return 0;
-        const uint16_t xlen = static_cast<uint16_t>(data[pos] | (data[pos + 1] << 8));
-        pos += 2;
-        if (pos + xlen > size)
-            return 0;
-        pos += xlen;
-    }
-    if (flg & 0x08u) { // FNAME
-        while (pos < size && data[pos] != 0)
-            ++pos;
-        if (pos >= size)
-            return 0;
-        ++pos;
-    }
-    if (flg & 0x10u) { // FCOMMENT
-        while (pos < size && data[pos] != 0)
-            ++pos;
-        if (pos >= size)
-            return 0;
-        ++pos;
-    }
-    if (flg & 0x02u) { // FHCRC
-        if (pos + 2 > size)
-            return 0;
-        const uint16_t expected_hcrc = static_cast<uint16_t>(data[pos] | (data[pos + 1] << 8));
-        const uint16_t actual_hcrc =
-            static_cast<uint16_t>(mz_crc32(MZ_CRC32_INIT, data, pos) & 0xffffu);
-        if (actual_hcrc != expected_hcrc)
-            return -1;
-        pos += 2;
-    }
-    *header_len = pos;
-    return 1;
-}
-
-void write_gzip_trailer(uint8_t trailer[8], uint32_t crc, uint32_t isize) {
-    trailer[0] = static_cast<uint8_t>(crc & 0xffu);
-    trailer[1] = static_cast<uint8_t>((crc >> 8) & 0xffu);
-    trailer[2] = static_cast<uint8_t>((crc >> 16) & 0xffu);
-    trailer[3] = static_cast<uint8_t>((crc >> 24) & 0xffu);
-    trailer[4] = static_cast<uint8_t>(isize & 0xffu);
-    trailer[5] = static_cast<uint8_t>((isize >> 8) & 0xffu);
-    trailer[6] = static_cast<uint8_t>((isize >> 16) & 0xffu);
-    trailer[7] = static_cast<uint8_t>((isize >> 24) & 0xffu);
-}
-
-// ---- ZLIB-STREAM-01: Stateful mz_stream Incremental Engine ----
+// ---- Unified Stateful Compression Stream (zlib + brotli + zstd) ----
 struct ZlibStreamState {
-    enum class DecompPhase {
-        kSniffUnzip,
-        kGzipHeader,
-        kInflate,
-        kGzipTrailer,
-        kDone,
-    };
-
     JSRuntime* rt = nullptr;
-    int initial_mode = kModeDeflate;
-    int active_mode = kModeDeflate;
-    int level = MZ_DEFAULT_COMPRESSION;
-    int strategy = MZ_DEFAULT_STRATEGY;
+    int mode = kModeDeflate;
+    int level = Z_DEFAULT_COMPRESSION;
+    int window_bits = 15;
+    int mem_level = 8;
+    int strategy = Z_DEFAULT_STRATEGY;
     uint32_t max_output = kDefaultMaxOutputBytes;
     uint64_t total_out_bytes = 0;
+    uint64_t bytes_written = 0;
+    int64_t pledged_src_size = -1;
 
-    mz_stream strm;
-    bool initialized = false;
-    bool is_compress = false;
     bool closed = false;
     bool stream_ended = false;
     bool saw_input = false;
-
-    // Gzip compress state
-    bool gzip_header_emitted = false;
-    bool gzip_trailer_emitted = false;
-    uint32_t gzip_crc = MZ_CRC32_INIT;
-    uint32_t gzip_isize = 0;
-
-    // Decompress state
-    DecompPhase phase = DecompPhase::kInflate;
-    uint8_t sniff_buf[2] = {0, 0};
+    bool awaiting_next_gzip = false;
+    bool unzip_is_gzip = false;
+    uint8_t sniff_bytes[2] = {0, 0};
     size_t sniff_len = 0;
-    QjsByteBuffer header_buf;
-    uint8_t trailer_buf[8] = {0};
-    size_t trailer_len = 0;
-    uint32_t member_crc = MZ_CRC32_INIT;
-    uint32_t member_isize = 0;
+    uint8_t pending_magic = 0;
+    bool has_pending_magic = false;
 
-    explicit ZlibStreamState(JSRuntime* runtime) : rt(runtime), header_buf(runtime) {
-        std::memset(&strm, 0, sizeof(strm));
+    QjsByteBuffer dictionary;
+
+    // Saved brotli/zstd parameter pairs for reset()
+    ParamPair params_buf[64]{};
+    size_t params_count = 0;
+
+    // Codec handles
+    z_stream zstrm{};
+    bool z_init = false;
+    bool z_is_deflate = false;
+
+    BrotliEncoderState* br_enc = nullptr;
+    BrotliDecoderState* br_dec = nullptr;
+
+    ZSTD_CCtx* zstd_cctx = nullptr;
+    ZSTD_DCtx* zstd_dctx = nullptr;
+
+    explicit ZlibStreamState(JSRuntime* runtime) : rt(runtime), dictionary(runtime) {
+        std::memset(&zstrm, 0, sizeof(zstrm));
     }
 
     ~ZlibStreamState() { close_stream(); }
 
     void close_stream() {
-        if (initialized) {
-            if (is_compress) {
-                mz_deflateEnd(&strm);
-            } else {
-                mz_inflateEnd(&strm);
-            }
-            initialized = false;
+        if (z_init) {
+            if (z_is_deflate)
+                deflateEnd(&zstrm);
+            else
+                inflateEnd(&zstrm);
+            z_init = false;
         }
-        header_buf.release();
+        if (br_enc) {
+            BrotliEncoderDestroyInstance(br_enc);
+            br_enc = nullptr;
+        }
+        if (br_dec) {
+            BrotliDecoderDestroyInstance(br_dec);
+            br_dec = nullptr;
+        }
+        if (zstd_cctx) {
+            ZSTD_freeCCtx(zstd_cctx);
+            zstd_cctx = nullptr;
+        }
+        if (zstd_dctx) {
+            ZSTD_freeDCtx(zstd_dctx);
+            zstd_dctx = nullptr;
+        }
+        dictionary.release();
         closed = true;
     }
 
-    bool init_codec(int mode, int lvl, int strat, uint32_t max_out, JSContext* ctx,
-                    JSValue* out_err) {
-        initial_mode = mode;
-        active_mode = mode;
-        level = lvl;
-        strategy = strat;
-        max_output = max_out;
-        is_compress = (mode == kModeDeflate || mode == kModeGzip || mode == kModeDeflateRaw);
-        total_out_bytes = 0;
-        closed = false;
-        stream_ended = false;
-        saw_input = false;
-        gzip_header_emitted = false;
-        gzip_trailer_emitted = false;
-        gzip_crc = MZ_CRC32_INIT;
-        gzip_isize = 0;
-        sniff_len = 0;
-        header_buf.clear();
-        trailer_len = 0;
-        member_crc = MZ_CRC32_INIT;
-        member_isize = 0;
-
-        std::memset(&strm, 0, sizeof(strm));
-        strm.zalloc = qjs_miniz_alloc;
-        strm.zfree = qjs_miniz_free;
-        strm.opaque = rt;
-
-        if (is_compress) {
-            const int wbits =
-                (mode == kModeDeflate) ? MZ_DEFAULT_WINDOW_BITS : -MZ_DEFAULT_WINDOW_BITS;
-            if (mz_deflateInit2(&strm, level, MZ_DEFLATED, wbits, 9, strategy) != MZ_OK) {
-                *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED",
-                                             "failed to initialize deflate stream");
-                return false;
-            }
-            initialized = true;
-            return true;
+    int effective_zlib_wbits() const {
+        if (mode == kModeDeflateRaw || mode == kModeInflateRaw) {
+            return -std::abs(window_bits);
         }
-
-        if (mode == kModeUnzip) {
-            phase = DecompPhase::kSniffUnzip;
-            initialized = false;
-            return true;
+        if (mode == kModeGzip) {
+            return window_bits + 16;
         }
         if (mode == kModeGunzip) {
-            phase = DecompPhase::kGzipHeader;
-            initialized = false;
+            return window_bits == 0 ? 16 : (window_bits + 16);
+        }
+        if (mode == kModeUnzip) {
+            return window_bits == 0 ? 32 : (window_bits + 32);
+        }
+        return window_bits;
+    }
+
+    bool apply_zlib_dictionary_if_ready(JSContext* ctx, JSValue* out_err) {
+        if (dictionary.size() == 0)
             return true;
+        if (mode == kModeDeflate || mode == kModeDeflateRaw) {
+            if (deflateSetDictionary(&zstrm, dictionary.data(),
+                                     static_cast<uInt>(dictionary.size())) != Z_OK) {
+                *out_err = throw_coded_error(ctx, "Z_STREAM_ERROR", "Failed to set dictionary",
+                                             false, Z_STREAM_ERROR, true);
+                return false;
+            }
+        } else if (mode == kModeInflateRaw) {
+            if (inflateSetDictionary(&zstrm, dictionary.data(),
+                                     static_cast<uInt>(dictionary.size())) != Z_OK) {
+                *out_err = throw_coded_error(ctx, "Z_DATA_ERROR", "Bad dictionary", false,
+                                             Z_DATA_ERROR, true);
+                return false;
+            }
         }
-        const int wbits = (mode == kModeInflate) ? MZ_DEFAULT_WINDOW_BITS : -MZ_DEFAULT_WINDOW_BITS;
-        if (mz_inflateInit2(&strm, wbits) != MZ_OK) {
-            *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED",
-                                         "failed to initialize inflate stream");
-            return false;
-        }
-        initialized = true;
-        phase = DecompPhase::kInflate;
         return true;
     }
 
-    bool init_inflate_if_needed(int wbits, JSContext* ctx, JSValue* out_err) {
-        if (initialized) {
-            if (mz_inflateReset(&strm) != MZ_OK) {
+    bool init_codec(JSContext* ctx, JSValue* out_err) {
+        total_out_bytes = 0;
+        bytes_written = 0;
+        stream_ended = false;
+        saw_input = false;
+        awaiting_next_gzip = false;
+        unzip_is_gzip = false;
+        sniff_len = 0;
+        has_pending_magic = false;
+
+        if (mode <= kModeUnzip) {
+            std::memset(&zstrm, 0, sizeof(zstrm));
+            zstrm.zalloc = qjs_zlib_alloc;
+            zstrm.zfree = qjs_zlib_free;
+            zstrm.opaque = rt;
+            z_is_deflate = (mode == kModeDeflate || mode == kModeGzip || mode == kModeDeflateRaw);
+            const int wbits = effective_zlib_wbits();
+            const int rc = z_is_deflate
+                               ? deflateInit2(&zstrm, level, Z_DEFLATED, wbits, mem_level, strategy)
+                               : inflateInit2(&zstrm, wbits);
+            if (rc != Z_OK) {
                 *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED",
-                                             "failed to reset inflate stream");
+                                             zstrm.msg ? zstrm.msg : "Zlib initialization failed",
+                                             false, rc, true);
                 return false;
+            }
+            z_init = true;
+            return apply_zlib_dictionary_if_ready(ctx, out_err);
+        }
+
+        if (mode == kModeBrotliCompress) {
+            br_enc = BrotliEncoderCreateInstance(qjs_brotli_alloc, qjs_brotli_free, rt);
+            if (!br_enc) {
+                *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED",
+                                             "Failed to initialize Brotli encoder");
+                return false;
+            }
+            for (size_t i = 0; i < params_count; ++i) {
+                if (!BrotliEncoderSetParameter(
+                        br_enc, static_cast<BrotliEncoderParameter>(params_buf[i].key),
+                        static_cast<uint32_t>(params_buf[i].value))) {
+                    *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED",
+                                                 "Failed to set Brotli encoder parameter");
+                    return false;
+                }
             }
             return true;
         }
-        std::memset(&strm, 0, sizeof(strm));
-        strm.zalloc = qjs_miniz_alloc;
-        strm.zfree = qjs_miniz_free;
-        strm.opaque = rt;
-        if (mz_inflateInit2(&strm, wbits) != MZ_OK) {
-            *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED",
-                                         "failed to initialize inflate stream");
-            return false;
+
+        if (mode == kModeBrotliDecompress) {
+            br_dec = BrotliDecoderCreateInstance(qjs_brotli_alloc, qjs_brotli_free, rt);
+            if (!br_dec) {
+                *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED",
+                                             "Failed to initialize Brotli decoder");
+                return false;
+            }
+            for (size_t i = 0; i < params_count; ++i) {
+                if (!BrotliDecoderSetParameter(
+                        br_dec, static_cast<BrotliDecoderParameter>(params_buf[i].key),
+                        static_cast<uint32_t>(params_buf[i].value))) {
+                    *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED",
+                                                 "Failed to set Brotli decoder parameter");
+                    return false;
+                }
+            }
+            return true;
         }
-        initialized = true;
-        return true;
+
+        ZSTD_customMem cmem{};
+        cmem.customAlloc = qjs_zstd_alloc;
+        cmem.customFree = qjs_zstd_free;
+        cmem.opaque = rt;
+
+        if (mode == kModeZstdCompress) {
+            zstd_cctx = ZSTD_createCCtx_advanced(cmem);
+            if (!zstd_cctx) {
+                *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED",
+                                             "Failed to initialize Zstd compressor");
+                return false;
+            }
+            for (size_t i = 0; i < params_count; ++i) {
+                const size_t rc = ZSTD_CCtx_setParameter(
+                    zstd_cctx, static_cast<ZSTD_cParameter>(params_buf[i].key),
+                    params_buf[i].value);
+                if (ZSTD_isError(rc)) {
+                    *out_err = throw_coded_error(ctx, zstd_err_code_str(ZSTD_getErrorCode(rc)),
+                                                 ZSTD_getErrorName(rc));
+                    return false;
+                }
+            }
+            if (dictionary.size() > 0) {
+                const size_t rc =
+                    ZSTD_CCtx_loadDictionary(zstd_cctx, dictionary.data(), dictionary.size());
+                if (ZSTD_isError(rc)) {
+                    *out_err = throw_coded_error(ctx, zstd_err_code_str(ZSTD_getErrorCode(rc)),
+                                                 ZSTD_getErrorName(rc));
+                    return false;
+                }
+            }
+            if (pledged_src_size >= 0) {
+                const size_t rc = ZSTD_CCtx_setPledgedSrcSize(
+                    zstd_cctx, static_cast<unsigned long long>(pledged_src_size));
+                if (ZSTD_isError(rc)) {
+                    *out_err = throw_coded_error(ctx, zstd_err_code_str(ZSTD_getErrorCode(rc)),
+                                                 ZSTD_getErrorName(rc));
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        if (mode == kModeZstdDecompress) {
+            zstd_dctx = ZSTD_createDCtx_advanced(cmem);
+            if (!zstd_dctx) {
+                *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED",
+                                             "Failed to initialize Zstd decompressor");
+                return false;
+            }
+            for (size_t i = 0; i < params_count; ++i) {
+                const size_t rc = ZSTD_DCtx_setParameter(
+                    zstd_dctx, static_cast<ZSTD_dParameter>(params_buf[i].key),
+                    params_buf[i].value);
+                if (ZSTD_isError(rc)) {
+                    *out_err = throw_coded_error(ctx, zstd_err_code_str(ZSTD_getErrorCode(rc)),
+                                                 ZSTD_getErrorName(rc));
+                    return false;
+                }
+            }
+            if (dictionary.size() > 0) {
+                const size_t rc =
+                    ZSTD_DCtx_loadDictionary(zstd_dctx, dictionary.data(), dictionary.size());
+                if (ZSTD_isError(rc)) {
+                    *out_err = throw_coded_error(ctx, zstd_err_code_str(ZSTD_getErrorCode(rc)),
+                                                 ZSTD_getErrorName(rc));
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED", "Invalid codec mode");
+        return false;
     }
 
     bool reset(JSContext* ctx, JSValue* out_err) {
-        if (closed) {
+        if (closed)
             return true;
-        }
         total_out_bytes = 0;
+        bytes_written = 0;
         stream_ended = false;
         saw_input = false;
-        gzip_header_emitted = false;
-        gzip_trailer_emitted = false;
-        gzip_crc = MZ_CRC32_INIT;
-        gzip_isize = 0;
+        awaiting_next_gzip = false;
+        unzip_is_gzip = false;
         sniff_len = 0;
-        header_buf.clear();
-        trailer_len = 0;
-        member_crc = MZ_CRC32_INIT;
-        member_isize = 0;
+        has_pending_magic = false;
 
-        if (is_compress) {
-            if (initialized && mz_deflateReset(&strm) != MZ_OK) {
+        if (mode <= kModeUnzip && z_init) {
+            const int rc = z_is_deflate ? deflateReset(&zstrm) : inflateReset(&zstrm);
+            if (rc != Z_OK) {
                 *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED",
-                                             "failed to reset deflate stream");
+                                             "Failed to reset zlib stream", false, rc, true);
                 return false;
             }
-            return true;
+            return apply_zlib_dictionary_if_ready(ctx, out_err);
         }
-
-        if (initial_mode == kModeUnzip) {
-            if (initialized) {
-                mz_inflateEnd(&strm);
-                initialized = false;
-            }
-            active_mode = kModeUnzip;
-            phase = DecompPhase::kSniffUnzip;
-            return true;
+        if (mode == kModeBrotliCompress && br_enc) {
+            BrotliEncoderDestroyInstance(br_enc);
+            br_enc = nullptr;
+            return init_codec(ctx, out_err);
         }
-        if (initial_mode == kModeGunzip) {
-            active_mode = kModeGunzip;
-            phase = DecompPhase::kGzipHeader;
-            if (initialized && mz_inflateReset(&strm) != MZ_OK) {
-                *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED",
-                                             "failed to reset inflate stream");
-                return false;
+        if (mode == kModeBrotliDecompress && br_dec) {
+            BrotliDecoderDestroyInstance(br_dec);
+            br_dec = nullptr;
+            return init_codec(ctx, out_err);
+        }
+        if (mode == kModeZstdCompress && zstd_cctx) {
+            ZSTD_CCtx_reset(zstd_cctx, ZSTD_reset_session_only);
+            if (pledged_src_size >= 0) {
+                ZSTD_CCtx_setPledgedSrcSize(zstd_cctx,
+                                            static_cast<unsigned long long>(pledged_src_size));
             }
             return true;
         }
-        active_mode = initial_mode;
-        phase = DecompPhase::kInflate;
-        if (initialized && mz_inflateReset(&strm) != MZ_OK) {
-            *out_err = throw_coded_error(ctx, "ERR_ZLIB_INITIALIZATION_FAILED",
-                                         "failed to reset inflate stream");
-            return false;
+        if (mode == kModeZstdDecompress && zstd_dctx) {
+            ZSTD_DCtx_reset(zstd_dctx, ZSTD_reset_session_only);
+            return true;
         }
         return true;
     }
@@ -474,9 +601,9 @@ struct ZlibStreamState {
         if (n == 0)
             return true;
         if (n > max_output || total_out_bytes > static_cast<uint64_t>(max_output) - n) {
-            *out_err = throw_coded_error(
-                ctx, "ERR_BUFFER_OUT_OF_BOUNDS",
-                "Cannot create final Buffer. It would be larger than maxOutputLength", true);
+            const std::string msg =
+                "Cannot create a Buffer larger than " + std::to_string(max_output) + " bytes";
+            *out_err = throw_coded_error(ctx, "ERR_BUFFER_TOO_LARGE", msg.c_str(), true);
             return false;
         }
         if (!output.append(data, n)) {
@@ -487,305 +614,360 @@ struct ZlibStreamState {
         return true;
     }
 
-    JSValue process(JSContext* ctx, const uint8_t* input, size_t input_len, int flush_flag) {
+    JSValue make_result(JSContext* ctx, const QjsByteBuffer& output, bool ended) {
+        JSValue obj = JS_NewObject(ctx);
+        if (JS_IsException(obj))
+            return JS_EXCEPTION;
+        JS_SetPropertyStr(ctx, obj, "buf", make_arraybuffer(ctx, output.data(), output.size()));
+        JS_SetPropertyStr(ctx, obj, "bytesWritten",
+                          JS_NewInt64(ctx, static_cast<int64_t>(bytes_written)));
+        JS_SetPropertyStr(ctx, obj, "ended", JS_NewBool(ctx, ended));
+        return obj;
+    }
+
+    JSValue process_zlib(JSContext* ctx, const uint8_t* input, size_t input_len, int flush_flag) {
         JSValue err = JS_UNDEFINED;
-        if (!validate_flush_flag(ctx, flush_flag, &err)) {
-            return err;
-        }
-        if (closed) {
-            return make_arraybuffer(ctx, nullptr, 0);
-        }
-        if (input_len > 0) {
-            saw_input = true;
-        }
         QjsByteBuffer output(rt);
         uint8_t chunk[kChunkBytes];
 
-        if (is_compress) {
-            if (stream_ended) {
-                return make_arraybuffer(ctx, nullptr, 0);
-            }
-            const bool is_gzip = (active_mode == kModeGzip);
-            if (is_gzip && !gzip_header_emitted) {
-                static constexpr uint8_t kGzipHeader[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3};
-                if (!append_quota_checked(output, kGzipHeader, sizeof(kGzipHeader), ctx, &err)) {
-                    return err;
-                }
-                gzip_header_emitted = true;
-            }
-            if (is_gzip && input_len > 0 && input) {
-                gzip_crc = static_cast<uint32_t>(mz_crc32(gzip_crc, input, input_len));
-                gzip_isize = static_cast<uint32_t>((gzip_isize + input_len) & 0xffffffffu);
-            }
-
-            size_t remaining_in = input_len;
+        if (z_is_deflate) {
+            if (stream_ended)
+                return make_result(ctx, output, true);
+            size_t pos = 0;
             while (true) {
-                const unsigned int step_in = static_cast<unsigned int>(
-                    std::min<size_t>(remaining_in, std::numeric_limits<unsigned int>::max()));
-                const int step_flush = (remaining_in == step_in) ? flush_flag : MZ_NO_FLUSH;
-                strm.next_in =
-                    (step_in > 0 && input) ? (input + (input_len - remaining_in)) : nullptr;
-                strm.avail_in = step_in;
-                strm.next_out = chunk;
-                strm.avail_out = static_cast<unsigned int>(sizeof(chunk));
-                const unsigned int before_in = strm.avail_in;
-                const int status = mz_deflate(&strm, step_flush);
-                const size_t consumed = static_cast<size_t>(before_in - strm.avail_in);
-                remaining_in -= consumed;
-                const size_t produced = sizeof(chunk) - strm.avail_out;
-                if (status != MZ_OK && status != MZ_STREAM_END && status != MZ_BUF_ERROR) {
-                    return throw_coded_error(ctx, "Z_DATA_ERROR", "deflate failed");
+                const uInt step_in = static_cast<uInt>(
+                    std::min<size_t>(input_len - pos, std::numeric_limits<uInt>::max()));
+                const int step_flush = (pos + step_in == input_len) ? flush_flag : Z_NO_FLUSH;
+                zstrm.next_in = (step_in > 0 && input) ? const_cast<Bytef*>(input + pos) : Z_NULL;
+                zstrm.avail_in = step_in;
+                zstrm.next_out = chunk;
+                zstrm.avail_out = static_cast<uInt>(sizeof(chunk));
+                const uInt before_in = zstrm.avail_in;
+                const int rc = deflate(&zstrm, step_flush);
+                const size_t consumed = static_cast<size_t>(before_in - zstrm.avail_in);
+                pos += consumed;
+                bytes_written += consumed;
+                const size_t produced = sizeof(chunk) - zstrm.avail_out;
+                if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) {
+                    return throw_coded_error(ctx, zlib_err_code_str(rc),
+                                             zstrm.msg ? zstrm.msg : "deflate failed", false, rc,
+                                             true);
                 }
-                if (!append_quota_checked(output, chunk, produced, ctx, &err)) {
+                if (!append_quota_checked(output, chunk, produced, ctx, &err))
                     return err;
-                }
-                if (status == MZ_STREAM_END) {
+                if (rc == Z_STREAM_END) {
                     stream_ended = true;
                     break;
                 }
-                if (step_flush == MZ_FINISH) {
-                    if (status == MZ_BUF_ERROR && produced == 0 && consumed == 0) {
+                if (step_flush == Z_FINISH) {
+                    if (rc == Z_BUF_ERROR && produced == 0 && consumed == 0) {
                         stream_ended = true;
                         break;
                     }
                     continue;
                 }
-                if (remaining_in == 0 && strm.avail_out > 0) {
+                if (pos == input_len && zstrm.avail_out > 0)
                     break;
-                }
-                if (remaining_in == 0 && produced == 0 && status == MZ_BUF_ERROR) {
+                if (pos == input_len && produced == 0 && rc == Z_BUF_ERROR)
                     break;
-                }
             }
-
-            if (is_gzip && stream_ended && !gzip_trailer_emitted) {
-                uint8_t trailer[8];
-                write_gzip_trailer(trailer, gzip_crc, gzip_isize);
-                if (!append_quota_checked(output, trailer, sizeof(trailer), ctx, &err)) {
-                    return err;
-                }
-                gzip_trailer_emitted = true;
-            }
-            return make_arraybuffer(ctx, output.data(), output.size());
+            return make_result(ctx, output, stream_ended);
         }
 
-        // ---- Decompression streaming state machine ----
-        if (!saw_input && input_len == 0 && flush_flag == MZ_FINISH) {
-            return make_arraybuffer(ctx, nullptr, 0);
+        // ---- zlib Decompression (Inflate / InflateRaw / Gunzip / Unzip) ----
+        if (stream_ended)
+            return make_result(ctx, output, true);
+        if (!saw_input && input_len == 0 && flush_flag == Z_FINISH) {
+            stream_ended = true;
+            return make_result(ctx, output, true);
+        }
+        if (input_len > 0) {
+            if (mode == kModeUnzip && sniff_len < 2) {
+                size_t i = 0;
+                while (sniff_len < 2 && i < input_len) {
+                    sniff_bytes[sniff_len++] = input[i++];
+                }
+                if (sniff_len == 2) {
+                    unzip_is_gzip = (sniff_bytes[0] == 0x1f && sniff_bytes[1] == 0x8b);
+                }
+            }
+            saw_input = true;
+        }
+
+        const bool is_gzip_mode = (mode == kModeGunzip) || (mode == kModeUnzip && unzip_is_gzip);
+
+        // Prepend buffered single 0x1f byte if awaiting concatenated gzip member.
+        QjsByteBuffer combined(rt);
+        const uint8_t* in_ptr = input;
+        size_t in_len = input_len;
+        if (has_pending_magic) {
+            uint8_t m = pending_magic;
+            has_pending_magic = false;
+            if (!combined.append(&m, 1) || (input_len > 0 && !combined.append(input, input_len))) {
+                return JS_ThrowOutOfMemory(ctx);
+            }
+            in_ptr = combined.data();
+            in_len = combined.size();
         }
 
         size_t pos = 0;
-        while (pos < input_len || phase == DecompPhase::kInflate) {
-            if (phase == DecompPhase::kDone) {
-                break;
-            }
-
-            if (phase == DecompPhase::kSniffUnzip) {
-                while (sniff_len < 2 && pos < input_len) {
-                    sniff_buf[sniff_len++] = input[pos++];
-                }
-                if (sniff_len < 2 && flush_flag != MZ_FINISH) {
-                    break;
-                }
-                if (sniff_len == 0) {
-                    break;
-                }
-                if (sniff_len >= 2 && sniff_buf[0] == 0x1f && sniff_buf[1] == 0x8b) {
-                    active_mode = kModeGunzip;
-                    phase = DecompPhase::kGzipHeader;
-                    if (!header_buf.append(sniff_buf, sniff_len)) {
-                        return JS_ThrowOutOfMemory(ctx);
-                    }
-                    sniff_len = 0;
-                    continue;
-                }
-                active_mode = kModeInflate;
-                phase = DecompPhase::kInflate;
-                if (!init_inflate_if_needed(MZ_DEFAULT_WINDOW_BITS, ctx, &err)) {
-                    return err;
-                }
-                // Feed sniffed bytes into inflate first.
-                strm.next_in = sniff_buf;
-                strm.avail_in = static_cast<unsigned int>(sniff_len);
-                while (strm.avail_in > 0) {
-                    strm.next_out = chunk;
-                    strm.avail_out = static_cast<unsigned int>(sizeof(chunk));
-                    const unsigned int before_in = strm.avail_in;
-                    const int inflate_flush =
-                        (flush_flag == MZ_SYNC_FLUSH || flush_flag == MZ_FULL_FLUSH) ? MZ_SYNC_FLUSH
-                                                                                     : MZ_NO_FLUSH;
-                    const int status = mz_inflate(&strm, inflate_flush);
-                    const size_t consumed = static_cast<size_t>(before_in - strm.avail_in);
-                    const size_t produced = sizeof(chunk) - strm.avail_out;
-                    if (status != MZ_OK && status != MZ_STREAM_END && status != MZ_BUF_ERROR) {
-                        return throw_coded_error(ctx, "Z_DATA_ERROR",
-                                                 "inflate failed: invalid compressed data");
-                    }
-                    if (!append_quota_checked(output, chunk, produced, ctx, &err)) {
-                        return err;
-                    }
-                    if (status == MZ_STREAM_END) {
-                        phase = DecompPhase::kDone;
+        while (true) {
+            if (awaiting_next_gzip) {
+                const size_t rem = in_len - pos;
+                if (rem == 0) {
+                    if (flush_flag == Z_FINISH)
                         stream_ended = true;
-                        break;
-                    }
-                    if (consumed == 0 && produced == 0) {
-                        break;
-                    }
-                }
-                sniff_len = 0;
-                if (phase == DecompPhase::kDone) {
                     break;
                 }
-                continue;
-            }
-
-            if (phase == DecompPhase::kGzipHeader) {
-                if (pos < input_len) {
-                    stream_ended = false;
-                }
-                // Feed bytes incrementally until RFC 1952 header completes.
-                size_t hdr_len = 0;
-                int hdr_res = try_parse_gzip_header(header_buf.data(), header_buf.size(), &hdr_len);
-                while (hdr_res == 0 && pos < input_len) {
-                    if (header_buf.size() >= kMaxGzipHeaderBytes) {
-                        return throw_coded_error(ctx, "Z_DATA_ERROR", "incorrect header check");
-                    }
-                    const size_t step = std::min<size_t>(
-                        input_len - pos,
-                        std::min<size_t>(64u, kMaxGzipHeaderBytes - header_buf.size()));
-                    if (!header_buf.append(input + pos, step)) {
-                        return JS_ThrowOutOfMemory(ctx);
-                    }
-                    pos += step;
-                    hdr_res = try_parse_gzip_header(header_buf.data(), header_buf.size(), &hdr_len);
-                }
-                if (hdr_res < 0) {
-                    return throw_coded_error(ctx, "Z_DATA_ERROR", "incorrect header check");
-                }
-                if (hdr_res == 0) {
-                    // Need more input for header.
-                    if (flush_flag == MZ_FINISH && header_buf.size() > 0) {
-                        return throw_coded_error(ctx, "Z_DATA_ERROR", "unexpected end of file");
-                    }
+                if (rem == 1 && in_ptr[pos] == 0x1f && flush_flag != Z_FINISH) {
+                    pending_magic = 0x1f;
+                    has_pending_magic = true;
+                    pos += 1;
                     break;
                 }
-                // Rewind any excess bytes appended past hdr_len back into pos!
-                const size_t excess = header_buf.size() - hdr_len;
-                pos -= excess;
-                header_buf.clear();
-                member_crc = MZ_CRC32_INIT;
-                member_isize = 0;
-                trailer_len = 0;
-                if (!init_inflate_if_needed(-MZ_DEFAULT_WINDOW_BITS, ctx, &err)) {
-                    return err;
-                }
-                phase = DecompPhase::kInflate;
-                continue;
-            }
-
-            if (phase == DecompPhase::kGzipTrailer) {
-                while (trailer_len < 8 && pos < input_len) {
-                    trailer_buf[trailer_len++] = input[pos++];
-                }
-                if (trailer_len < 8) {
-                    if (flush_flag == MZ_FINISH) {
-                        return throw_coded_error(ctx, "Z_DATA_ERROR", "unexpected end of file");
+                if (rem >= 2 && in_ptr[pos] == 0x1f && in_ptr[pos + 1] == 0x8b) {
+                    if (inflateReset(&zstrm) != Z_OK) {
+                        return throw_coded_error(ctx, "Z_STREAM_ERROR", "inflateReset failed",
+                                                 false, Z_STREAM_ERROR, true);
                     }
+                    awaiting_next_gzip = false;
+                } else {
+                    // Trailing non-gzip garbage after complete gzip member: ignore cleanly.
+                    stream_ended = true;
                     break;
                 }
-                const uint32_t expected_crc = static_cast<uint32_t>(trailer_buf[0]) |
-                                              (static_cast<uint32_t>(trailer_buf[1]) << 8) |
-                                              (static_cast<uint32_t>(trailer_buf[2]) << 16) |
-                                              (static_cast<uint32_t>(trailer_buf[3]) << 24);
-                const uint32_t expected_isize = static_cast<uint32_t>(trailer_buf[4]) |
-                                                (static_cast<uint32_t>(trailer_buf[5]) << 8) |
-                                                (static_cast<uint32_t>(trailer_buf[6]) << 16) |
-                                                (static_cast<uint32_t>(trailer_buf[7]) << 24);
-                if (member_crc != expected_crc || member_isize != expected_isize) {
-                    return throw_coded_error(ctx, "Z_DATA_ERROR", "incorrect data check");
-                }
-                trailer_len = 0;
-                // Multi-member gzip support (RFC 1952 §2.2): remain ready for a
-                // concatenated next member in the current or a subsequent chunk.
-                phase = DecompPhase::kGzipHeader;
-                stream_ended = true;
-                if (pos < input_len) {
-                    stream_ended = false;
-                    continue;
-                }
-                break;
             }
 
-            // phase == DecompPhase::kInflate
-            const size_t avail_remaining = input_len - pos;
-            const unsigned int step_in = static_cast<unsigned int>(
-                std::min<size_t>(avail_remaining, std::numeric_limits<unsigned int>::max()));
-            strm.next_in = (step_in > 0 && input) ? (input + pos) : nullptr;
-            strm.avail_in = step_in;
-            strm.next_out = chunk;
-            strm.avail_out = static_cast<unsigned int>(sizeof(chunk));
-            const unsigned int before_in = strm.avail_in;
-            const int inflate_flush = (flush_flag == MZ_SYNC_FLUSH || flush_flag == MZ_FULL_FLUSH)
-                                          ? MZ_SYNC_FLUSH
-                                          : MZ_NO_FLUSH;
-            const int status = mz_inflate(&strm, inflate_flush);
-            const size_t consumed = static_cast<size_t>(before_in - strm.avail_in);
+            const uInt step_in =
+                static_cast<uInt>(std::min<size_t>(in_len - pos, std::numeric_limits<uInt>::max()));
+            zstrm.next_in = (step_in > 0 && in_ptr) ? const_cast<Bytef*>(in_ptr + pos) : Z_NULL;
+            zstrm.avail_in = step_in;
+            zstrm.next_out = chunk;
+            zstrm.avail_out = static_cast<uInt>(sizeof(chunk));
+            const uInt before_in = zstrm.avail_in;
+            int rc = inflate(&zstrm, flush_flag);
+            const size_t consumed = static_cast<size_t>(before_in - zstrm.avail_in);
             pos += consumed;
-            const size_t produced = sizeof(chunk) - strm.avail_out;
-            if (status != MZ_OK && status != MZ_STREAM_END && status != MZ_BUF_ERROR) {
-                return throw_coded_error(ctx, "Z_DATA_ERROR",
-                                         "inflate failed: invalid compressed data");
+            bytes_written += consumed;
+            const size_t produced = sizeof(chunk) - zstrm.avail_out;
+
+            if (rc == Z_NEED_DICT) {
+                if (dictionary.size() == 0) {
+                    return throw_coded_error(ctx, "Z_NEED_DICT", "Missing dictionary", false,
+                                             Z_NEED_DICT, true);
+                }
+                const int drc = inflateSetDictionary(&zstrm, dictionary.data(),
+                                                     static_cast<uInt>(dictionary.size()));
+                if (drc != Z_OK) {
+                    return throw_coded_error(ctx, "Z_DATA_ERROR", "Bad dictionary", false,
+                                             Z_DATA_ERROR, true);
+                }
+                continue;
             }
-            if (produced > 0) {
-                if (active_mode == kModeGunzip) {
-                    member_crc = static_cast<uint32_t>(mz_crc32(member_crc, chunk, produced));
-                    member_isize = static_cast<uint32_t>((member_isize + produced) & 0xffffffffu);
-                }
-                if (!append_quota_checked(output, chunk, produced, ctx, &err)) {
-                    return err;
-                }
+
+            if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) {
+                const char* msg = zstrm.msg ? zstrm.msg : "invalid compressed data";
+                return throw_coded_error(ctx, zlib_err_code_str(rc), msg, false, rc, true);
             }
-            if (status == MZ_STREAM_END) {
-                if (active_mode == kModeGunzip) {
-                    phase = DecompPhase::kGzipTrailer;
-                    continue;
+            if (!append_quota_checked(output, chunk, produced, ctx, &err))
+                return err;
+
+            if (rc == Z_STREAM_END) {
+                if (is_gzip_mode) {
+                    awaiting_next_gzip = true;
+                    if (pos < in_len)
+                        continue;
+                    if (flush_flag == Z_FINISH)
+                        stream_ended = true;
+                    break;
                 }
-                phase = DecompPhase::kDone;
                 stream_ended = true;
                 break;
             }
-            if (pos >= input_len && produced == 0) {
-                if (flush_flag == MZ_FINISH) {
-                    return throw_coded_error(ctx, "Z_DATA_ERROR", "unexpected end of file");
+
+            if (pos >= in_len && zstrm.avail_out > 0) {
+                if (flush_flag == Z_FINISH && !awaiting_next_gzip && !stream_ended) {
+                    return throw_coded_error(ctx, "Z_BUF_ERROR", "unexpected end of file", false,
+                                             Z_BUF_ERROR, true);
                 }
                 break;
             }
             if (consumed == 0 && produced == 0) {
-                if (flush_flag == MZ_FINISH) {
-                    return throw_coded_error(ctx, "Z_DATA_ERROR", "unexpected end of file");
+                if (flush_flag == Z_FINISH && !awaiting_next_gzip && !stream_ended) {
+                    return throw_coded_error(ctx, "Z_BUF_ERROR", "unexpected end of file", false,
+                                             Z_BUF_ERROR, true);
                 }
                 break;
             }
         }
+        return make_result(ctx, output, stream_ended);
+    }
 
-        // Handle finish check if we stopped in an incomplete unzip/gzip member state.
-        if (flush_flag == MZ_FINISH && !stream_ended && saw_input) {
-            if (phase == DecompPhase::kSniffUnzip && sniff_len > 0) {
-                return throw_coded_error(ctx, "Z_DATA_ERROR", "unexpected end of file");
+    JSValue process_brotli(JSContext* ctx, const uint8_t* input, size_t input_len, int flush_flag) {
+        JSValue err = JS_UNDEFINED;
+        QjsByteBuffer output(rt);
+        uint8_t chunk[kChunkBytes];
+
+        if (mode == kModeBrotliCompress) {
+            if (stream_ended)
+                return make_result(ctx, output, true);
+            const BrotliEncoderOperation op = static_cast<BrotliEncoderOperation>(flush_flag);
+            size_t avail_in = input_len;
+            const uint8_t* next_in = input;
+            while (true) {
+                size_t avail_out = sizeof(chunk);
+                uint8_t* next_out = chunk;
+                const size_t before_in = avail_in;
+                const BROTLI_BOOL ok = BrotliEncoderCompressStream(br_enc, op, &avail_in, &next_in,
+                                                                   &avail_out, &next_out, nullptr);
+                bytes_written += (before_in - avail_in);
+                if (!ok) {
+                    return throw_coded_error(ctx, "ERR_BROTLI_COMPRESSION_FAILED",
+                                             "Brotli compression failed");
+                }
+                const size_t produced = sizeof(chunk) - avail_out;
+                if (!append_quota_checked(output, chunk, produced, ctx, &err))
+                    return err;
+                if (BrotliEncoderIsFinished(br_enc)) {
+                    stream_ended = true;
+                    break;
+                }
+                if (avail_in == 0 && avail_out > 0 && !BrotliEncoderHasMoreOutput(br_enc)) {
+                    if (op == BROTLI_OPERATION_FINISH)
+                        continue;
+                    break;
+                }
             }
-            if (phase == DecompPhase::kGzipHeader && header_buf.size() > 0) {
-                return throw_coded_error(ctx, "Z_DATA_ERROR", "unexpected end of file");
-            }
-            if (phase == DecompPhase::kGzipTrailer) {
-                return throw_coded_error(ctx, "Z_DATA_ERROR", "unexpected end of file");
-            }
-            if (phase == DecompPhase::kInflate) {
-                return throw_coded_error(ctx, "Z_DATA_ERROR", "unexpected end of file");
-            }
+            return make_result(ctx, output, stream_ended);
         }
 
-        return make_arraybuffer(ctx, output.data(), output.size());
+        // Brotli Decompress
+        if (stream_ended)
+            return make_result(ctx, output, true);
+        if (!saw_input && input_len == 0 && flush_flag == BROTLI_OPERATION_FINISH) {
+            stream_ended = true;
+            return make_result(ctx, output, true);
+        }
+        if (input_len > 0)
+            saw_input = true;
+        size_t avail_in = input_len;
+        const uint8_t* next_in = input;
+        while (true) {
+            size_t avail_out = sizeof(chunk);
+            uint8_t* next_out = chunk;
+            const size_t before_in = avail_in;
+            const BrotliDecoderResult res = BrotliDecoderDecompressStream(
+                br_dec, &avail_in, &next_in, &avail_out, &next_out, nullptr);
+            bytes_written += (before_in - avail_in);
+            const size_t produced = sizeof(chunk) - avail_out;
+            if (!append_quota_checked(output, chunk, produced, ctx, &err))
+                return err;
+            if (res == BROTLI_DECODER_RESULT_SUCCESS) {
+                stream_ended = true;
+                break;
+            }
+            if (res == BROTLI_DECODER_RESULT_ERROR) {
+                const BrotliDecoderErrorCode ec = BrotliDecoderGetErrorCode(br_dec);
+                const char* msg = BrotliDecoderErrorString(ec);
+                return throw_coded_error(ctx, "ERR_BROTLI_DECOMPRESSION_FAILED",
+                                         msg ? msg : "Brotli decompression failed", false,
+                                         static_cast<int32_t>(ec), true);
+            }
+            if (res == BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT) {
+                if (flush_flag == BROTLI_OPERATION_FINISH) {
+                    return throw_coded_error(ctx, "ERR_BROTLI_DECOMPRESSION_FAILED",
+                                             "unexpected end of file");
+                }
+                break;
+            }
+            // BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT -> loop
+        }
+        return make_result(ctx, output, stream_ended);
+    }
+
+    JSValue process_zstd(JSContext* ctx, const uint8_t* input, size_t input_len, int flush_flag) {
+        JSValue err = JS_UNDEFINED;
+        QjsByteBuffer output(rt);
+        uint8_t chunk[kChunkBytes];
+
+        if (mode == kModeZstdCompress) {
+            if (stream_ended)
+                return make_result(ctx, output, true);
+            const ZSTD_EndDirective op = static_cast<ZSTD_EndDirective>(flush_flag);
+            ZSTD_inBuffer in_buf{input, input_len, 0};
+            while (true) {
+                ZSTD_outBuffer out_buf{chunk, sizeof(chunk), 0};
+                const size_t before_pos = in_buf.pos;
+                const size_t rc = ZSTD_compressStream2(zstd_cctx, &out_buf, &in_buf, op);
+                bytes_written += (in_buf.pos - before_pos);
+                if (ZSTD_isError(rc)) {
+                    const ZSTD_ErrorCode ec = ZSTD_getErrorCode(rc);
+                    return throw_coded_error(ctx, zstd_err_code_str(ec), ZSTD_getErrorName(rc),
+                                             false, static_cast<int32_t>(ec), true);
+                }
+                if (!append_quota_checked(output, chunk, out_buf.pos, ctx, &err))
+                    return err;
+                if (op == ZSTD_e_end && rc == 0) {
+                    stream_ended = true;
+                    break;
+                }
+                if (op == ZSTD_e_continue && in_buf.pos == in_buf.size &&
+                    out_buf.pos < out_buf.size) {
+                    break;
+                }
+                if (op == ZSTD_e_flush && rc == 0 && in_buf.pos == in_buf.size) {
+                    break;
+                }
+            }
+            return make_result(ctx, output, stream_ended);
+        }
+
+        // Zstd Decompress
+        if (stream_ended)
+            return make_result(ctx, output, true);
+        if (!saw_input && input_len == 0 && flush_flag == ZSTD_e_end) {
+            stream_ended = true;
+            return make_result(ctx, output, true);
+        }
+        if (input_len > 0)
+            saw_input = true;
+        ZSTD_inBuffer in_buf{input, input_len, 0};
+        size_t last_rc = 0;
+        while (in_buf.pos < in_buf.size) {
+            ZSTD_outBuffer out_buf{chunk, sizeof(chunk), 0};
+            const size_t before_pos = in_buf.pos;
+            last_rc = ZSTD_decompressStream(zstd_dctx, &out_buf, &in_buf);
+            bytes_written += (in_buf.pos - before_pos);
+            if (ZSTD_isError(last_rc)) {
+                const ZSTD_ErrorCode ec = ZSTD_getErrorCode(last_rc);
+                return throw_coded_error(ctx, zstd_err_code_str(ec), ZSTD_getErrorName(last_rc),
+                                         false, static_cast<int32_t>(ec), true);
+            }
+            if (!append_quota_checked(output, chunk, out_buf.pos, ctx, &err))
+                return err;
+            if (in_buf.pos == before_pos && out_buf.pos == 0)
+                break;
+        }
+        if (flush_flag == ZSTD_e_end) {
+            if (last_rc != 0) {
+                return throw_coded_error(ctx, "ZSTD_error_corruption_detected",
+                                         "unexpected end of file");
+            }
+            stream_ended = true;
+        }
+        return make_result(ctx, output, stream_ended);
+    }
+
+    JSValue process(JSContext* ctx, const uint8_t* input, size_t input_len, int flush_flag) {
+        if (closed) {
+            QjsByteBuffer empty(rt);
+            return make_result(ctx, empty, true);
+        }
+        if (mode <= kModeUnzip)
+            return process_zlib(ctx, input, input_len, flush_flag);
+        if (mode == kModeBrotliCompress || mode == kModeBrotliDecompress)
+            return process_brotli(ctx, input, input_len, flush_flag);
+        return process_zstd(ctx, input, input_len, flush_flag);
     }
 };
 
@@ -794,219 +976,188 @@ void zlib_stream_finalizer(JSRuntime*, JSValue val) {
     delete st;
 }
 
-bool parse_codec_params(JSContext* ctx, int argc, JSValueConst* argv, int32_t* out_mode,
-                        int32_t* out_level, int32_t* out_strategy, uint32_t* out_max_output,
-                        int32_t* out_finish_flush, int base_idx) {
-    if (JS_ToInt32(ctx, out_mode, argv[0]) < 0)
-        return false;
-    if (!is_valid_mode(*out_mode)) {
-        (void)throw_coded_error(ctx, "ERR_INVALID_ARG_VALUE", "invalid zlib mode", true);
-        return false;
-    }
-    *out_level = MZ_DEFAULT_COMPRESSION;
-    if (argc > base_idx && !JS_IsUndefined(argv[base_idx])) {
-        if (JS_ToInt32(ctx, out_level, argv[base_idx]) < 0)
-            return false;
-        if (*out_level < -1 || *out_level > 9) {
-            (void)throw_coded_error(ctx, "ERR_OUT_OF_RANGE", "invalid compression level", true);
-            return false;
-        }
-    }
-    *out_max_output = kDefaultMaxOutputBytes;
-    if (argc > base_idx + 1 && !JS_IsUndefined(argv[base_idx + 1])) {
-        int64_t raw_max = 0;
-        if (JS_ToInt64(ctx, &raw_max, argv[base_idx + 1]) < 0)
-            return false;
-        if (raw_max < 0) {
-            (void)throw_coded_error(ctx, "ERR_OUT_OF_RANGE",
-                                    "maxOutputLength must be a non-negative integer", true);
-            return false;
-        }
-        *out_max_output = raw_max > static_cast<int64_t>(kHardMaxOutputBytes)
-                              ? kHardMaxOutputBytes
-                              : static_cast<uint32_t>(raw_max);
-    }
-    *out_finish_flush = MZ_FINISH;
-    if (argc > base_idx + 2 && !JS_IsUndefined(argv[base_idx + 2])) {
-        if (JS_ToInt32(ctx, out_finish_flush, argv[base_idx + 2]) < 0)
-            return false;
-        JSValue err = JS_UNDEFINED;
-        if (!validate_flush_flag(ctx, *out_finish_flush, &err)) {
-            return false;
-        }
-    }
-    *out_strategy = MZ_DEFAULT_STRATEGY;
-    if (argc > base_idx + 3 && !JS_IsUndefined(argv[base_idx + 3])) {
-        if (JS_ToInt32(ctx, out_strategy, argv[base_idx + 3]) < 0)
-            return false;
-        if (*out_strategy < 0 || *out_strategy > 4) {
-            (void)throw_coded_error(ctx, "ERR_OUT_OF_RANGE", "invalid strategy", true);
-            return false;
-        }
-    }
-    return true;
-}
-
-// One-shot native.zlibProcess(mode, input, level, maxOutputLength, finishFlush, strategy)
-// Now delegates directly to ZlibStreamState so one-shot and streaming share the
-// exact same RFC 1952 gzip, finishFlush, and cumulative maxOutputLength logic.
-JSValue js_zlib_process(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 2) {
-        return JS_ThrowTypeError(ctx, "zlibProcess requires mode and input");
-    }
-    int32_t mode = 0;
-    int32_t level = MZ_DEFAULT_COMPRESSION;
-    int32_t strategy = MZ_DEFAULT_STRATEGY;
-    uint32_t max_output = kDefaultMaxOutputBytes;
-    int32_t finish_flush = MZ_FINISH;
-    if (!parse_codec_params(ctx, argc, argv, &mode, &level, &strategy, &max_output, &finish_flush,
-                            2)) {
-        return JS_EXCEPTION;
-    }
-    const uint8_t* input = nullptr;
-    size_t input_len = 0;
-    if (!get_bytes_view(ctx, argv[1], &input, &input_len)) {
-        return JS_ThrowTypeError(ctx, "zlib input must be a TypedArray or ArrayBuffer");
-    }
-
-    ZlibStreamState st(JS_GetRuntime(ctx));
-    JSValue err = JS_UNDEFINED;
-    if (!st.init_codec(mode, level, strategy, max_output, ctx, &err)) {
-        return err;
-    }
-    return st.process(ctx, input, input_len, finish_flush);
-}
-
-// native.zlibStreamCreate(mode, level, maxOutputLength, strategy)
 JSValue js_zlib_stream_create(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 1) {
-        return JS_ThrowTypeError(ctx, "zlibStreamCreate requires mode");
-    }
-    int32_t mode = 0;
-    if (JS_ToInt32(ctx, &mode, argv[0]) < 0)
-        return JS_EXCEPTION;
-    if (!is_valid_mode(mode)) {
-        return throw_coded_error(ctx, "ERR_INVALID_ARG_VALUE", "invalid zlib mode", true);
-    }
-    int32_t level = MZ_DEFAULT_COMPRESSION;
-    if (argc >= 2 && !JS_IsUndefined(argv[1])) {
-        if (JS_ToInt32(ctx, &level, argv[1]) < 0)
-            return JS_EXCEPTION;
-        if (level < -1 || level > 9) {
-            return throw_coded_error(ctx, "ERR_OUT_OF_RANGE", "invalid compression level", true);
-        }
-    }
-    uint32_t max_output = kDefaultMaxOutputBytes;
-    if (argc >= 3 && !JS_IsUndefined(argv[2])) {
-        int64_t raw_max = 0;
-        if (JS_ToInt64(ctx, &raw_max, argv[2]) < 0)
-            return JS_EXCEPTION;
-        if (raw_max < 0) {
-            return throw_coded_error(ctx, "ERR_OUT_OF_RANGE",
-                                     "maxOutputLength must be a non-negative integer", true);
-        }
-        max_output = raw_max > static_cast<int64_t>(kHardMaxOutputBytes)
-                         ? kHardMaxOutputBytes
-                         : static_cast<uint32_t>(raw_max);
-    }
-    int32_t strategy = MZ_DEFAULT_STRATEGY;
-    if (argc >= 4 && !JS_IsUndefined(argv[3])) {
-        if (JS_ToInt32(ctx, &strategy, argv[3]) < 0)
-            return JS_EXCEPTION;
-        if (strategy < 0 || strategy > 4) {
-            return throw_coded_error(ctx, "ERR_OUT_OF_RANGE", "invalid strategy", true);
-        }
+    if (argc < 2)
+        return JS_ThrowTypeError(ctx, "zlibStreamCreate requires mode and options");
+    int32_t mode = -1;
+    if (JS_ToInt32(ctx, &mode, argv[0]) < 0 || mode < 0 || mode > kModeZstdDecompress) {
+        return JS_ThrowRangeError(ctx, "invalid zlib mode");
     }
 
     JSRuntime* rt = JS_GetRuntime(ctx);
     auto* st = new (std::nothrow) ZlibStreamState(rt);
-    if (!st) {
+    if (!st)
         return JS_ThrowOutOfMemory(ctx);
+    st->mode = mode;
+
+    if (JS_IsObject(argv[1])) {
+        auto read_i32 = [&](const char* key, int* dst) {
+            JSValue v = JS_GetPropertyStr(ctx, argv[1], key);
+            if (JS_IsNumber(v)) {
+                int32_t n = 0;
+                if (JS_ToInt32(ctx, &n, v) == 0)
+                    *dst = n;
+            }
+            JS_FreeValue(ctx, v);
+        };
+        read_i32("level", &st->level);
+        read_i32("windowBits", &st->window_bits);
+        read_i32("memLevel", &st->mem_level);
+        read_i32("strategy", &st->strategy);
+
+        JSValue mol_v = JS_GetPropertyStr(ctx, argv[1], "maxOutputLength");
+        if (JS_IsNumber(mol_v)) {
+            int64_t m = 0;
+            if (JS_ToInt64(ctx, &m, mol_v) == 0 && m >= 0) {
+                st->max_output = static_cast<uint32_t>(
+                    std::min<uint64_t>(static_cast<uint64_t>(m), kHardMaxOutputBytes));
+            }
+        }
+        JS_FreeValue(ctx, mol_v);
+
+        JSValue pss_v = JS_GetPropertyStr(ctx, argv[1], "pledgedSrcSize");
+        if (JS_IsNumber(pss_v)) {
+            int64_t ps = -1;
+            if (JS_ToInt64(ctx, &ps, pss_v) == 0 && ps >= 0) {
+                st->pledged_src_size = ps;
+            }
+        }
+        JS_FreeValue(ctx, pss_v);
+
+        JSValue dict_v = JS_GetPropertyStr(ctx, argv[1], "dictionary");
+        if (!JS_IsUndefined(dict_v) && !JS_IsNull(dict_v)) {
+            const uint8_t* dp = nullptr;
+            size_t dlen = 0;
+            if (get_bytes_view(ctx, dict_v, &dp, &dlen) && dp && dlen > 0) {
+                if (!st->dictionary.append(dp, dlen)) {
+                    JS_FreeValue(ctx, dict_v);
+                    delete st;
+                    return JS_ThrowOutOfMemory(ctx);
+                }
+            }
+        }
+        JS_FreeValue(ctx, dict_v);
+
+        JSValue params_v = JS_GetPropertyStr(ctx, argv[1], "paramsPairs");
+        if (JS_IsArray(params_v)) {
+            JSValue len_v = JS_GetPropertyStr(ctx, params_v, "length");
+            uint32_t plen = 0;
+            (void)JS_ToUint32(ctx, &plen, len_v);
+            JS_FreeValue(ctx, len_v);
+            for (uint32_t i = 0; i + 1 < plen && st->params_count < 64; i += 2) {
+                JSValue kv = JS_GetPropertyUint32(ctx, params_v, i);
+                JSValue vv = JS_GetPropertyUint32(ctx, params_v, i + 1);
+                int32_t k = 0, v = 0;
+                if (JS_ToInt32(ctx, &k, kv) == 0 && JS_ToInt32(ctx, &v, vv) == 0) {
+                    st->params_buf[st->params_count++] = {k, v};
+                }
+                JS_FreeValue(ctx, kv);
+                JS_FreeValue(ctx, vv);
+            }
+        }
+        JS_FreeValue(ctx, params_v);
     }
+
     JSValue err = JS_UNDEFINED;
-    if (!st->init_codec(mode, level, strategy, max_output, ctx, &err)) {
+    if (!st->init_codec(ctx, &err)) {
         delete st;
         return err;
     }
-    JSValue handle = JS_NewObjectClass(ctx, g_zlib_stream_class_id);
-    if (JS_IsException(handle)) {
+
+    JSValue obj = JS_NewObjectClass(ctx, g_zlib_stream_class_id);
+    if (JS_IsException(obj)) {
         delete st;
         return JS_EXCEPTION;
     }
-    JS_SetOpaque(handle, st);
-    return handle;
+    JS_SetOpaque(obj, st);
+    return obj;
 }
 
-// native.zlibStreamProcess(handle, inputOrNull, flushFlag)
 JSValue js_zlib_stream_process(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 3) {
-        return JS_ThrowTypeError(ctx, "zlibStreamProcess requires handle, input, flushFlag");
-    }
-    auto* st = static_cast<ZlibStreamState*>(JS_GetOpaque(argv[0], g_zlib_stream_class_id));
-    if (!st) {
-        return JS_ThrowTypeError(ctx, "invalid ZlibStreamState handle");
-    }
+    if (argc < 3)
+        return JS_ThrowTypeError(ctx, "zlibStreamProcess requires handle, input, and flush");
+    auto* st = static_cast<ZlibStreamState*>(JS_GetOpaque2(ctx, argv[0], g_zlib_stream_class_id));
+    if (!st)
+        return JS_EXCEPTION;
     const uint8_t* input = nullptr;
     size_t input_len = 0;
     if (!JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1])) {
         if (!get_bytes_view(ctx, argv[1], &input, &input_len)) {
-            return JS_ThrowTypeError(ctx, "zlib input must be a TypedArray or ArrayBuffer");
+            return JS_ThrowTypeError(ctx, "zlib input must be a byte view");
         }
     }
-    int32_t flush_flag = MZ_NO_FLUSH;
-    if (JS_ToInt32(ctx, &flush_flag, argv[2]) < 0) {
+    int32_t flush_flag = 0;
+    if (JS_ToInt32(ctx, &flush_flag, argv[2]) < 0)
         return JS_EXCEPTION;
-    }
     return st->process(ctx, input, input_len, flush_flag);
 }
 
-// native.zlibStreamReset(handle)
-JSValue js_zlib_stream_reset(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 1) {
-        return JS_ThrowTypeError(ctx, "zlibStreamReset requires handle");
-    }
-    auto* st = static_cast<ZlibStreamState*>(JS_GetOpaque(argv[0], g_zlib_stream_class_id));
-    if (!st) {
-        return JS_ThrowTypeError(ctx, "invalid ZlibStreamState handle");
-    }
-    JSValue err = JS_UNDEFINED;
-    if (!st->reset(ctx, &err)) {
-        return err;
+JSValue js_zlib_stream_params(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 3)
+        return JS_ThrowTypeError(ctx, "zlibStreamParams requires handle, level, strategy");
+    auto* st = static_cast<ZlibStreamState*>(JS_GetOpaque2(ctx, argv[0], g_zlib_stream_class_id));
+    if (!st)
+        return JS_EXCEPTION;
+    int32_t level = -1, strategy = 0;
+    if (JS_ToInt32(ctx, &level, argv[1]) < 0 || JS_ToInt32(ctx, &strategy, argv[2]) < 0)
+        return JS_EXCEPTION;
+    if (!st->closed && st->z_init && st->z_is_deflate) {
+        st->level = level;
+        st->strategy = strategy;
+        const int rc = deflateParams(&st->zstrm, level, strategy);
+        if (rc != Z_OK && rc != Z_BUF_ERROR) {
+            return throw_coded_error(ctx, zlib_err_code_str(rc),
+                                     st->zstrm.msg ? st->zstrm.msg : "deflateParams failed", false,
+                                     rc, true);
+        }
     }
     return JS_UNDEFINED;
 }
 
-// native.zlibStreamClose(handle)
-JSValue js_zlib_stream_close(JSContext*, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 1) {
-        return JS_UNDEFINED;
-    }
-    auto* st = static_cast<ZlibStreamState*>(JS_GetOpaque(argv[0], g_zlib_stream_class_id));
-    if (st) {
-        st->close_stream();
-    }
+JSValue js_zlib_stream_reset(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 1)
+        return JS_ThrowTypeError(ctx, "zlibStreamReset requires handle");
+    auto* st = static_cast<ZlibStreamState*>(JS_GetOpaque2(ctx, argv[0], g_zlib_stream_class_id));
+    if (!st)
+        return JS_EXCEPTION;
+    JSValue err = JS_UNDEFINED;
+    if (!st->reset(ctx, &err))
+        return err;
+    return JS_UNDEFINED;
+}
+
+JSValue js_zlib_stream_close(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 1)
+        return JS_ThrowTypeError(ctx, "zlibStreamClose requires handle");
+    auto* st = static_cast<ZlibStreamState*>(JS_GetOpaque2(ctx, argv[0], g_zlib_stream_class_id));
+    if (!st)
+        return JS_EXCEPTION;
+    st->close_stream();
     return JS_UNDEFINED;
 }
 
 JSValue js_zlib_crc32(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 1) {
-        return JS_ThrowTypeError(ctx, "crc32 requires data");
-    }
+    if (argc < 1)
+        return JS_ThrowTypeError(ctx, "zlibCrc32 requires input");
     const uint8_t* data = nullptr;
     size_t len = 0;
     if (!get_bytes_view(ctx, argv[0], &data, &len)) {
-        return JS_ThrowTypeError(ctx, "crc32 data must be a TypedArray or ArrayBuffer");
+        return JS_ThrowTypeError(ctx, "crc32 input must be a byte view");
     }
     uint32_t init = 0;
     if (argc >= 2 && !JS_IsUndefined(argv[1])) {
-        if (JS_ToUint32(ctx, &init, argv[1]) < 0) {
+        if (JS_ToUint32(ctx, &init, argv[1]) < 0)
             return JS_EXCEPTION;
-        }
     }
-    static const uint8_t kEmpty = 0;
-    const uint32_t crc =
-        static_cast<uint32_t>(mz_crc32(init, len > 0 && data ? data : &kEmpty, len));
-    return JS_NewUint32(ctx, crc);
+    uLong crc = init;
+    size_t pos = 0;
+    while (pos < len) {
+        const uInt step =
+            static_cast<uInt>(std::min<size_t>(len - pos, std::numeric_limits<uInt>::max()));
+        crc = crc32(crc, data + pos, step);
+        pos += step;
+    }
+    return JS_NewUint32(ctx, static_cast<uint32_t>(crc));
 }
 
 } // namespace
@@ -1017,41 +1168,30 @@ bool install_node_zlib_natives(JSContext* ctx, JSValue native_obj) {
         JS_NewClassID(rt, &g_zlib_stream_class_id);
     }
     if (!JS_IsRegisteredClass(rt, g_zlib_stream_class_id)) {
-        JSClassDef def;
-        std::memset(&def, 0, sizeof(def));
-        def.class_name = "ZlibStreamState";
+        JSClassDef def{};
+        def.class_name = "NodeZlibStream";
         def.finalizer = zlib_stream_finalizer;
-        if (JS_NewClass(rt, g_zlib_stream_class_id, &def) < 0) {
+        JS_NewClass(rt, g_zlib_stream_class_id, &def);
+    }
+
+    struct Entry {
+        const char* name;
+        JSCFunction* fn;
+        int argc;
+    };
+    const Entry entries[] = {
+        {"zlibStreamCreate", js_zlib_stream_create, 2},
+        {"zlibStreamProcess", js_zlib_stream_process, 3},
+        {"zlibStreamParams", js_zlib_stream_params, 3},
+        {"zlibStreamReset", js_zlib_stream_reset, 1},
+        {"zlibStreamClose", js_zlib_stream_close, 1},
+        {"zlibCrc32", js_zlib_crc32, 2},
+    };
+    for (const auto& e : entries) {
+        if (JS_DefinePropertyValueStr(ctx, native_obj, e.name,
+                                      JS_NewCFunction(ctx, e.fn, e.name, e.argc), 0) < 0) {
             return false;
         }
-    }
-    if (JS_DefinePropertyValueStr(ctx, native_obj, "zlibProcess",
-                                  JS_NewCFunction(ctx, js_zlib_process, "zlibProcess", 6), 0) < 0) {
-        return false;
-    }
-    if (JS_DefinePropertyValueStr(
-            ctx, native_obj, "zlibStreamCreate",
-            JS_NewCFunction(ctx, js_zlib_stream_create, "zlibStreamCreate", 4), 0) < 0) {
-        return false;
-    }
-    if (JS_DefinePropertyValueStr(
-            ctx, native_obj, "zlibStreamProcess",
-            JS_NewCFunction(ctx, js_zlib_stream_process, "zlibStreamProcess", 3), 0) < 0) {
-        return false;
-    }
-    if (JS_DefinePropertyValueStr(ctx, native_obj, "zlibStreamReset",
-                                  JS_NewCFunction(ctx, js_zlib_stream_reset, "zlibStreamReset", 1),
-                                  0) < 0) {
-        return false;
-    }
-    if (JS_DefinePropertyValueStr(ctx, native_obj, "zlibStreamClose",
-                                  JS_NewCFunction(ctx, js_zlib_stream_close, "zlibStreamClose", 1),
-                                  0) < 0) {
-        return false;
-    }
-    if (JS_DefinePropertyValueStr(ctx, native_obj, "zlibCrc32",
-                                  JS_NewCFunction(ctx, js_zlib_crc32, "zlibCrc32", 2), 0) < 0) {
-        return false;
     }
     return true;
 }

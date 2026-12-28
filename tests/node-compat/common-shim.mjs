@@ -68,13 +68,23 @@ export function createCommonShim(requireFn, hooks = {}) {
       name: fn.name || '<anonymous>',
     };
     mustCallChecks.push(context);
-    const wrapped = function (...args) {
-      context.actual++;
-      if (context.actual <= context.exact) {
-        onActivity();
-      }
-      return fn.apply(this, args);
-    };
+    const isZeroArg =
+      fn.length === 0 && !/\.\.\.|arguments/.test(Function.prototype.toString.call(fn));
+    const wrapped = isZeroArg
+      ? function () {
+          context.actual++;
+          if (context.actual <= context.exact) {
+            onActivity();
+          }
+          return fn.call(this);
+        }
+      : function (...args) {
+          context.actual++;
+          if (context.actual <= context.exact) {
+            onActivity();
+          }
+          return fn.apply(this, args);
+        };
     Object.defineProperty(wrapped, 'name', {
       value: fn.name || 'mustCall',
       configurable: true,

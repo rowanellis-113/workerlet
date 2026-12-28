@@ -49,7 +49,6 @@ export function createObservableModules(P, native, globalTimers) {
   // AsyncHooks (createHook / AsyncResource) are strictly request-scoped via
   // native.getRequestBag() + native.acquirePromiseHook() (JS_SetPromiseHook).
   let nextAlsId = 1;
-  const NO_ARG = P.Symbol('workerlet.noArg');
 
   function getHookState(create) {
     const bag = native.getRequestBag(create);
@@ -349,24 +348,28 @@ export function createObservableModules(P, native, globalTimers) {
     native.alsSwapSnapshot(cloneSnapshotWith(cur, id, prevVal, hadPrev));
   }
 
-  function enterAlsRun(id, store) {
+  function enterAlsRunObj(self, store) {
     const prev = native.alsGetSnapshot();
     const next = prev !== undefined && prev !== null ? new MapCtor(prev) : new MapCtor();
-    mapSet(next, id, store);
+    mapSet(next, self._id, store);
     native.alsSwapSnapshot(next);
-    return prev;
+    return [prev, next];
   }
 
-  function enterAlsExit(id) {
+  function enterAlsExitObj(self) {
     const prev = native.alsGetSnapshot();
     let next = undefined;
     if (prev !== undefined && prev !== null) {
       const m = new MapCtor(prev);
-      mapDelete(m, id);
+      mapDelete(m, self._id);
       if (P.mapSizeGet(m) > 0) next = m;
     }
     native.alsSwapSnapshot(next);
-    return prev;
+    return [prev, next];
+  }
+
+  function leaveAlsPair(self, pair) {
+    restoreAlsAfterRun(self._id, pair[0], pair[1]);
   }
 
   function enterAsyncScope(res) {
@@ -459,37 +462,9 @@ export function createObservableModules(P, native, globalTimers) {
       const next = cloneSnapshotWith(native.alsGetSnapshot(), this._id, store, true);
       native.alsSwapSnapshot(next);
     }
-
-    run(store, callback, a1 = NO_ARG, a2 = NO_ARG) {
-      if (typeof callback !== 'function') {
-        throw invalidArgType('callback', 'function', callback);
-      }
-      const prev = enterAlsRun(this._id, store);
-      const next = native.alsGetSnapshot();
-      try {
-        if (a1 === NO_ARG) return callback();
-        if (a2 === NO_ARG) return callback(a1);
-        return callback(a1, a2);
-      } finally {
-        restoreAlsAfterRun(this._id, prev, next);
-      }
-    }
-
-    exit(callback, a1 = NO_ARG, a2 = NO_ARG) {
-      if (typeof callback !== 'function') {
-        throw invalidArgType('callback', 'function', callback);
-      }
-      const prev = enterAlsExit(this._id);
-      const next = native.alsGetSnapshot();
-      try {
-        if (a1 === NO_ARG) return callback();
-        if (a2 === NO_ARG) return callback(a1);
-        return callback(a1, a2);
-      } finally {
-        restoreAlsAfterRun(this._id, prev, next);
-      }
-    }
   }
+  AsyncLocalStorage.prototype.run = native.makeScopedRunner(0, enterAlsRunObj, leaveAlsPair);
+  AsyncLocalStorage.prototype.exit = native.makeScopedRunner(1, enterAlsExitObj, leaveAlsPair);
 
   class AsyncResource {
     constructor(type, options) {
@@ -562,27 +537,6 @@ export function createObservableModules(P, native, globalTimers) {
       return this;
     }
 
-    runInAsyncScope(fn, thisArg = undefined, a1 = NO_ARG, a2 = NO_ARG) {
-      if (typeof fn !== 'function') {
-        throw createNodeError(
-          'ERR_INVALID_ARG_TYPE',
-          'The "fn" argument must be of type function.',
-          TypeErrorCtor,
-        );
-      }
-      const prevSnap = enterAsyncScope(this);
-      try {
-        if (thisArg === undefined) {
-          if (a1 === NO_ARG) return fn();
-          if (a2 === NO_ARG) return fn(a1);
-          return fn(a1, a2);
-        }
-        return reflectApply(fn, thisArg, a1 === NO_ARG ? [] : a2 === NO_ARG ? [a1] : [a1, a2]);
-      } finally {
-        leaveAsyncScope(this, prevSnap);
-      }
-    }
-
     bind(fn, thisArg) {
       if (typeof fn !== 'function') {
         throw createNodeError(
@@ -599,6 +553,11 @@ export function createObservableModules(P, native, globalTimers) {
       return bound;
     }
   }
+  AsyncResource.prototype.runInAsyncScope = native.makeScopedRunner(
+    2,
+    enterAsyncScope,
+    leaveAsyncScope,
+  );
 
   const asyncHooksModule = {
     AsyncLocalStorage,

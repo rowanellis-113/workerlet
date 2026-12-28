@@ -252,6 +252,21 @@ export function classifyParallelFile(filename, sourceText) {
   if (nonIsolate) {
     return { runnable: false, bucket: moduleBucket, skipReason: nonIsolate };
   }
+  // V8 allocates an extra ECMAScript thrownawayCapability Promise inside `await`
+  // (yielding a 4-promise asyncIds[0..3] graph); quickjs-turbo explicitly elides
+  // thrownawayCapability (vendor/quickjs-turbo/quickjs.c:21566).
+  if (
+    /\basyncIds\s*\[\s*0\s*\]\s*\[\s*1\s*\]/.test(sourceText) &&
+    /\basyncIds\s*\[\s*3\s*\]\s*\[\s*0\s*\]/.test(sourceText) &&
+    /\basyncIds\s*\[\s*1\s*\]\s*\[\s*1\s*\]/.test(sourceText) &&
+    /\basyncIds\s*\[\s*2\s*\]\s*\[\s*0\s*\]/.test(sourceText)
+  ) {
+    return {
+      runnable: false,
+      bucket: moduleBucket,
+      skipReason: 'non-isolate-cap:v8-engine.async-await-throwaway-promise-graph',
+    };
+  }
   return { runnable: true, bucket: moduleBucket, skipReason: null };
 }
 
@@ -1416,6 +1431,16 @@ async function main() {
       const candidateNames = new Set(candidates.map((c) => c.filename));
       const expectedFailMap = manifest.expectedFail || {};
       const excludedVacuousMap = manifest.excludedVacuous || {};
+      assert.equal(
+        Object.keys(expectedFailMap).length,
+        0,
+        `expectedFail must remain empty in CI gate (${Object.keys(expectedFailMap).length}): ${Object.keys(expectedFailMap).slice(0, 10).join(', ')}`,
+      );
+      assert.equal(
+        Object.keys(excludedVacuousMap).length,
+        0,
+        `excludedVacuous must remain empty in CI gate (${Object.keys(excludedVacuousMap).length}): ${Object.keys(excludedVacuousMap).slice(0, 10).join(', ')}`,
+      );
       const missing = candidates
         .map((c) => c.filename)
         .filter(

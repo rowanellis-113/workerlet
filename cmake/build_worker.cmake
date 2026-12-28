@@ -432,6 +432,101 @@ if(WORKERLET_BUILD_WORKER)
         list(APPEND WORKERLET_NODE_COMPAT_BYTECODE_SRCS "${WORKERLET_SLICE_C}")
     endforeach()
 
+    # Vendored pure-C compression libraries for node:zlib (ZLIB-QUOTA-01):
+    # zlib 1.3.1 (Z_PREFIX to avoid any symbol collision with miniz/system zlib),
+    # brotli 1.1.0, and zstd 1.5.7 (single-threaded, pure C, no ASM).
+    # All runtime allocations route through QuickJS js_malloc_rt / js_free_rt.
+    add_library(workerlet_compression STATIC
+        vendor/zlib/adler32.c
+        vendor/zlib/compress.c
+        vendor/zlib/crc32.c
+        vendor/zlib/deflate.c
+        vendor/zlib/infback.c
+        vendor/zlib/inffast.c
+        vendor/zlib/inflate.c
+        vendor/zlib/inftrees.c
+        vendor/zlib/trees.c
+        vendor/zlib/uncompr.c
+        vendor/zlib/zutil.c
+        vendor/brotli/c/common/constants.c
+        vendor/brotli/c/common/context.c
+        vendor/brotli/c/common/dictionary.c
+        vendor/brotli/c/common/platform.c
+        vendor/brotli/c/common/shared_dictionary.c
+        vendor/brotli/c/common/transform.c
+        vendor/brotli/c/dec/bit_reader.c
+        vendor/brotli/c/dec/decode.c
+        vendor/brotli/c/dec/huffman.c
+        vendor/brotli/c/dec/state.c
+        vendor/brotli/c/enc/backward_references.c
+        vendor/brotli/c/enc/backward_references_hq.c
+        vendor/brotli/c/enc/bit_cost.c
+        vendor/brotli/c/enc/block_splitter.c
+        vendor/brotli/c/enc/brotli_bit_stream.c
+        vendor/brotli/c/enc/cluster.c
+        vendor/brotli/c/enc/command.c
+        vendor/brotli/c/enc/compound_dictionary.c
+        vendor/brotli/c/enc/compress_fragment.c
+        vendor/brotli/c/enc/compress_fragment_two_pass.c
+        vendor/brotli/c/enc/dictionary_hash.c
+        vendor/brotli/c/enc/encode.c
+        vendor/brotli/c/enc/encoder_dict.c
+        vendor/brotli/c/enc/entropy_encode.c
+        vendor/brotli/c/enc/fast_log.c
+        vendor/brotli/c/enc/histogram.c
+        vendor/brotli/c/enc/literal_cost.c
+        vendor/brotli/c/enc/memory.c
+        vendor/brotli/c/enc/metablock.c
+        vendor/brotli/c/enc/static_dict.c
+        vendor/brotli/c/enc/utf8_util.c
+        vendor/zstd/lib/common/debug.c
+        vendor/zstd/lib/common/entropy_common.c
+        vendor/zstd/lib/common/error_private.c
+        vendor/zstd/lib/common/fse_decompress.c
+        vendor/zstd/lib/common/xxhash.c
+        vendor/zstd/lib/common/zstd_common.c
+        vendor/zstd/lib/compress/fse_compress.c
+        vendor/zstd/lib/compress/hist.c
+        vendor/zstd/lib/compress/huf_compress.c
+        vendor/zstd/lib/compress/zstd_compress.c
+        vendor/zstd/lib/compress/zstd_compress_literals.c
+        vendor/zstd/lib/compress/zstd_compress_sequences.c
+        vendor/zstd/lib/compress/zstd_compress_superblock.c
+        vendor/zstd/lib/compress/zstd_double_fast.c
+        vendor/zstd/lib/compress/zstd_fast.c
+        vendor/zstd/lib/compress/zstd_lazy.c
+        vendor/zstd/lib/compress/zstd_ldm.c
+        vendor/zstd/lib/compress/zstd_opt.c
+        vendor/zstd/lib/compress/zstd_preSplit.c
+        vendor/zstd/lib/decompress/huf_decompress.c
+        vendor/zstd/lib/decompress/zstd_ddict.c
+        vendor/zstd/lib/decompress/zstd_decompress.c
+        vendor/zstd/lib/decompress/zstd_decompress_block.c
+    )
+    target_include_directories(workerlet_compression
+        PUBLIC
+            "${CMAKE_CURRENT_SOURCE_DIR}/vendor/zlib"
+            "${CMAKE_CURRENT_SOURCE_DIR}/vendor/brotli/c/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/vendor/zstd/lib"
+        PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/vendor/zstd/lib/common"
+    )
+    target_compile_definitions(workerlet_compression
+        PUBLIC
+            Z_PREFIX=1
+            ZSTD_STATIC_LINKING_ONLY=1
+        PRIVATE
+            ZSTD_DISABLE_ASM=1
+            ZSTD_LEGACY_SUPPORT=0
+            XXH_NAMESPACE=ZSTD_
+    )
+    if(MSVC)
+        target_compile_options(workerlet_compression PRIVATE /W0)
+    else()
+        target_compile_options(workerlet_compression PRIVATE -w)
+    endif()
+    target_link_libraries(workerlet_compression PRIVATE workerlet_sanitizers)
+
     # Worker engine core (in-tree CMake STATIC target for single-binary
     # source embedders via add_subdirectory/FetchContent; intentionally not
     # added to install(EXPORT workerletTargets)).
@@ -481,7 +576,7 @@ if(WORKERLET_BUILD_WORKER)
             "${WORKERLET_TXIKI_OVERLAY}/deps/miniz"
             "${WORKERLET_TXIKI_OVERLAY}/deps/mbedtls/include"
     )
-    target_link_libraries(workerlet_worker_core PUBLIC tjs workerlet_sanitizers)
+    target_link_libraries(workerlet_worker_core PUBLIC tjs workerlet_compression workerlet_sanitizers)
     if(WIN32)
         target_link_libraries(workerlet_worker_core PUBLIC advapi32 bcrypt)
     endif()

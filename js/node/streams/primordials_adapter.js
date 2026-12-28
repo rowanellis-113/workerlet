@@ -103,6 +103,7 @@ export function buildStreamPrimordials(P) {
     ObjectDefineProperty: P.objectDefineProperty,
     ObjectEntries: P.objectEntries,
     ObjectGetOwnPropertyDescriptor: P.objectGetOwnPropertyDescriptor,
+    ObjectHasOwn: ObjectCtor.hasOwn,
     ObjectKeys: P.objectKeys,
     ObjectSetPrototypeOf: P.objectSetPrototypeOf,
     Promise: PromiseCtor,

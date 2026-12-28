@@ -1765,7 +1765,7 @@ export const NODE_STREAM_FACTORIES = {
       // type: null | Writable | Set<Writable>.
       this.awaitDrainWriters = null;
 
-      if (options?.encoding) {
+      if (options && primordials.ObjectHasOwn(options, 'encoding') && options.encoding) {
         this.decoder = new StringDecoder(options.encoding);
         this.encoding = options.encoding;
       }
@@ -1804,7 +1804,9 @@ export const NODE_STREAM_FACTORIES = {
 
         if (typeof options.construct === 'function') this._construct = options.construct;
 
-        if (options.signal) addAbortSignal(options.signal, this);
+        if (primordials.ObjectHasOwn(options, 'signal') && options.signal) {
+          addAbortSignal(options.signal, this);
+        }
       }
 
       Stream.call(this, options);
@@ -3661,7 +3663,9 @@ export const NODE_STREAM_FACTORIES = {
 
         if (typeof options.construct === 'function') this._construct = options.construct;
 
-        if (options.signal) addAbortSignal(options.signal, this);
+        if (primordials.ObjectHasOwn(options, 'signal') && options.signal) {
+          addAbortSignal(options.signal, this);
+        }
       }
 
       Stream.call(this, options);
@@ -4524,7 +4528,9 @@ export const NODE_STREAM_FACTORIES = {
 
         if (typeof options.construct === 'function') this._construct = options.construct;
 
-        if (options.signal) addAbortSignal(options.signal, this);
+        if (primordials.ObjectHasOwn(options, 'signal') && options.signal) {
+          addAbortSignal(options.signal, this);
+        }
       } else {
         this.allowHalfOpen = true;
       }

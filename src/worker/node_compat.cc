@@ -534,6 +534,105 @@ JSValue js_util_type_check(JSContext* ctx, JSValueConst, int argc, JSValueConst*
     }
 }
 
+// ---- Low-stack C scoped trampoline for AsyncLocalStorage.run/exit & AsyncResource.runInAsyncScope ----
+// Calls leaf enterFn -> JS_Call(callback) -> leaf leaveFn without keeping a JS try/finally
+// frame on the call stack during deep recursion (handles 1000+ nested calls inside 1 MiB stack).
+JSValue js_scoped_runner_trampoline(JSContext* ctx, JSValueConst this_val, int argc,
+                                    JSValueConst* argv, int magic, JSValue* func_data) {
+    JSValueConst enter_fn = func_data[0];
+    JSValueConst leave_fn = func_data[1];
+
+    JSValueConst cb = JS_UNDEFINED;
+    JSValueConst call_this = JS_UNDEFINED;
+    int cb_arg_start = 0;
+    JSValue enter_args[2] = {this_val, JS_UNDEFINED};
+    int enter_argc = 1;
+
+    if (magic == 0) {
+        // AsyncLocalStorage.prototype.run(store, callback, ...args)
+        if (argc < 2 || !JS_IsFunction(ctx, argv[1])) {
+            JSValue err =
+                JS_ThrowTypeError(ctx, "The \"callback\" argument must be of type function.");
+            JSValue exc = JS_GetException(ctx);
+            if (JS_IsObject(exc)) {
+                JS_DefinePropertyValueStr(ctx, exc, "code",
+                                          JS_NewString(ctx, "ERR_INVALID_ARG_TYPE"),
+                                          JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+            }
+            return JS_Throw(ctx, exc);
+        }
+        enter_args[1] = argv[0];
+        enter_argc = 2;
+        cb = argv[1];
+        call_this = JS_UNDEFINED;
+        cb_arg_start = 2;
+    } else if (magic == 1) {
+        // AsyncLocalStorage.prototype.exit(callback, ...args)
+        if (argc < 1 || !JS_IsFunction(ctx, argv[0])) {
+            (void)JS_ThrowTypeError(ctx, "The \"callback\" argument must be of type function.");
+            JSValue exc = JS_GetException(ctx);
+            if (JS_IsObject(exc)) {
+                JS_DefinePropertyValueStr(ctx, exc, "code",
+                                          JS_NewString(ctx, "ERR_INVALID_ARG_TYPE"),
+                                          JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+            }
+            return JS_Throw(ctx, exc);
+        }
+        cb = argv[0];
+        call_this = JS_UNDEFINED;
+        cb_arg_start = 1;
+    } else {
+        // AsyncResource.prototype.runInAsyncScope(fn, thisArg, ...args)
+        if (argc < 1 || !JS_IsFunction(ctx, argv[0])) {
+            (void)JS_ThrowTypeError(ctx, "The \"fn\" argument must be of type function.");
+            JSValue exc = JS_GetException(ctx);
+            if (JS_IsObject(exc)) {
+                JS_DefinePropertyValueStr(ctx, exc, "code",
+                                          JS_NewString(ctx, "ERR_INVALID_ARG_TYPE"),
+                                          JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+            }
+            return JS_Throw(ctx, exc);
+        }
+        cb = argv[0];
+        call_this = (argc >= 2) ? argv[1] : JS_UNDEFINED;
+        cb_arg_start = 2;
+    }
+
+    JSValue token = JS_Call(ctx, enter_fn, JS_UNDEFINED, enter_argc, enter_args);
+    if (JS_IsException(token)) {
+        return JS_EXCEPTION;
+    }
+    JSValue ret = JS_Call(ctx, cb, call_this, argc > cb_arg_start ? (argc - cb_arg_start) : 0,
+                          argc > cb_arg_start ? (argv + cb_arg_start) : nullptr);
+    const bool threw = JS_IsException(ret);
+    JSValue saved_exc = threw ? JS_GetException(ctx) : JS_UNDEFINED;
+
+    JSValue leave_args[2] = {this_val, token};
+    JSValue leave_ret = JS_Call(ctx, leave_fn, JS_UNDEFINED, 2, leave_args);
+    JS_FreeValue(ctx, token);
+    if (JS_IsException(leave_ret)) {
+        JS_FreeValue(ctx, saved_exc);
+        return JS_EXCEPTION;
+    }
+    JS_FreeValue(ctx, leave_ret);
+    if (threw) {
+        return JS_Throw(ctx, saved_exc);
+    }
+    return ret;
+}
+
+JSValue js_make_scoped_runner(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 3 || !JS_IsFunction(ctx, argv[1]) || !JS_IsFunction(ctx, argv[2])) {
+        return JS_ThrowTypeError(ctx, "makeScopedRunner requires kind, enterFn, leaveFn");
+    }
+    int32_t kind = 0;
+    if (JS_ToInt32(ctx, &kind, argv[0]) < 0 || kind < 0 || kind > 2) {
+        return JS_ThrowRangeError(ctx, "invalid scoped runner kind");
+    }
+    JSValue data[2] = {argv[1], argv[2]};
+    return JS_NewCFunctionData(ctx, js_scoped_runner_trampoline, kind == 0 ? 2 : 1, kind, 2, data);
+}
+
 // ---- Dynamic C module init callback for node:* ESM imports ----
 int node_c_module_init(JSContext* ctx, JSModuleDef* m) {
     WorkerRuntime* w = WorkerRuntime::current_instance();
@@ -1152,6 +1251,7 @@ bool WorkerNodeCompatState::init_nodejs_compat(JSContext* ctx, uv_loop_t* loop,
               def_data("withNonPromiseJob", js_with_non_promise_job, 2) &&
               def_fn("alsGetSnapshot", js_als_get_snapshot, 0) &&
               def_fn("alsSwapSnapshot", js_als_swap_snapshot, 1) &&
+              def_fn("makeScopedRunner", js_make_scoped_runner, 3) &&
               def_data("alsIsTopLevel", js_als_is_top_level, 0) &&
               JS_DefinePropertyValueStr(ctx, native_bridge_, "setTimeoutUnref", set_timeout_unref,
                                         0) >= 0 &&
@@ -1372,8 +1472,12 @@ JSModuleDef* WorkerNodeCompatState::load_esm_module(JSContext* ctx, const char* 
         return nullptr;
     }
     bool ok = true;
+    bool has_default = false;
     for (uint32_t i = 0; i < count; ++i) {
         const char* prop_name = JS_AtomToCString(ctx, props[i].atom);
+        if (prop_name && std::strcmp(prop_name, "default") == 0) {
+            has_default = true;
+        }
         if (!prop_name || JS_AddModuleExport(ctx, m, prop_name) < 0) {
             ok = false;
         }
@@ -1383,6 +1487,14 @@ JSModuleDef* WorkerNodeCompatState::load_esm_module(JSContext* ctx, const char* 
             break;
     }
     JS_FreePropertyEnum(ctx, props, count);
+    if (ok && !has_default) {
+        JSAtom def_atom = JS_NewAtom(ctx, "default");
+        int own = JS_GetOwnProperty(ctx, nullptr, mod_obj, def_atom);
+        JS_FreeAtom(ctx, def_atom);
+        if (own > 0 && JS_AddModuleExport(ctx, m, "default") < 0) {
+            ok = false;
+        }
+    }
     return ok ? m : nullptr;
 }
 
@@ -1407,10 +1519,14 @@ JSValue WorkerNodeCompatState::populate_c_module_exports(JSContext* ctx, JSModul
         return JS_EXCEPTION;
     }
     bool ok = true;
+    bool has_default = false;
     const bool prev_canonical = reading_canonical_defaults_;
     reading_canonical_defaults_ = true;
     for (uint32_t i = 0; i < count; ++i) {
         const char* prop_name = JS_AtomToCString(ctx, props[i].atom);
+        if (prop_name && std::strcmp(prop_name, "default") == 0) {
+            has_default = true;
+        }
         JSValue val = JS_GetProperty(ctx, mod_obj, props[i].atom);
         if (!prop_name || JS_IsException(val) || JS_SetModuleExport(ctx, m, prop_name, val) < 0) {
             JS_FreeValue(ctx, val);
@@ -1420,6 +1536,18 @@ JSValue WorkerNodeCompatState::populate_c_module_exports(JSContext* ctx, JSModul
             JS_FreeCString(ctx, prop_name);
         if (!ok)
             break;
+    }
+    if (ok && !has_default) {
+        JSAtom def_atom = JS_NewAtom(ctx, "default");
+        int own = JS_GetOwnProperty(ctx, nullptr, mod_obj, def_atom);
+        if (own > 0) {
+            JSValue val = JS_GetProperty(ctx, mod_obj, def_atom);
+            if (JS_IsException(val) || JS_SetModuleExport(ctx, m, "default", val) < 0) {
+                JS_FreeValue(ctx, val);
+                ok = false;
+            }
+        }
+        JS_FreeAtom(ctx, def_atom);
     }
     reading_canonical_defaults_ = prev_canonical;
     JS_FreePropertyEnum(ctx, props, count);

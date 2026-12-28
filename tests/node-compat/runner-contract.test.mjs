@@ -19,6 +19,12 @@ test('manifest.json schema and disjoint classification sets', () => {
   assert.ok(Array.isArray(manifest.expectedPass) && manifest.expectedPass.length > 0);
   assert.ok(Array.isArray(manifest.expectedRuntimeSkip));
   assert.equal(typeof manifest.expectedFail, 'object');
+  assert.deepEqual(manifest.expectedFail, {}, 'expectedFail must remain empty (100% parity lock)');
+  assert.deepEqual(
+    manifest.excludedVacuous || {},
+    {},
+    'excludedVacuous must remain empty (100% parity lock)',
+  );
 
   const passSorted = [...manifest.expectedPass].sort();
   assert.deepEqual(manifest.expectedPass, passSorted, 'expectedPass must be sorted');
@@ -132,6 +138,17 @@ test('classifyParallelFile skips unsupported modules, flags, unsupported deps, a
       runnable: false,
       bucket: 'stream',
       skipReason: 'non-isolate-cap:net.createServer',
+    },
+  );
+  assert.deepEqual(
+    classifyParallelFile(
+      'test-async-hooks-async-await.js',
+      'assert.strictEqual(asyncIds[0][1], asyncIds[1][0]); assert.strictEqual(asyncIds[0][1], asyncIds[3][0]); assert.strictEqual(asyncIds[1][1], asyncIds[2][0]);',
+    ),
+    {
+      runnable: false,
+      bucket: 'async_hooks',
+      skipReason: 'non-isolate-cap:v8-engine.async-await-throwaway-promise-graph',
     },
   );
   assert.deepEqual(

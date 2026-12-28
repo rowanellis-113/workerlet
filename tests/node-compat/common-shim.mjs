@@ -82,7 +82,7 @@ export function createCommonShim(requireFn, hooks = {}) {
 
   function mustNotCall(msg) {
     const callSite = getCallSite(mustNotCall);
-    return function mustNotCallWrapper(...args) {
+    return function mustNotCall(...args) {
       const detail =
         (msg ? `${msg}: ` : 'function should not have been called') +
         ` at ${callSite}` +
@@ -239,6 +239,9 @@ export function createCommonShim(requireFn, hooks = {}) {
     invalidArgTypeHelper,
     getArrayBufferViews,
     getBufferSources,
+    getTTYfd() {
+      return -1;
+    },
     allowGlobals,
     skipIf32Bits() {},
     skipIfInspectorDisabled() {
@@ -271,7 +274,7 @@ export function createCommonShim(requireFn, hooks = {}) {
     hasQuic: false,
     hasSQLite: false,
     hasInspector: false,
-    enoughTestMem: true,
+    enoughTestMem: false,
     enoughTestCpu: true,
     localhostIPv4: '127.0.0.1',
     localhostIPv6: '::1',

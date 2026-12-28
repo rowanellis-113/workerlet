@@ -107,14 +107,98 @@ export function createPathModules(P) {
     if (pathObject === null || typeof pathObject !== 'object') {
       throw createNodeError(
         'ERR_INVALID_ARG_TYPE',
-        'The "pathObject" argument must be of type object.',
+        `The "pathObject" argument must be of type object.${P.formatReceived(pathObject)}`,
         TypeErrorCtor,
       );
     }
     const dir = pathObject.dir || pathObject.root;
-    const base = pathObject.base || `${pathObject.name || ''}${pathObject.ext || ''}`;
+    let ext = pathObject.ext || '';
+    if (ext && stringCharCodeAt(ext, 0) !== 46) ext = `.${ext}`;
+    const base = pathObject.base || `${pathObject.name || ''}${ext}`;
     if (!dir) return base;
     return dir === pathObject.root ? `${dir}${base}` : `${dir}${sep}${base}`;
+  }
+
+  function matchGlobImpl(pathStr, pattern, isWin) {
+    if (typeof pathStr !== 'string') {
+      throw createNodeError(
+        'ERR_INVALID_ARG_TYPE',
+        `The "path" argument must be of type string.${P.formatReceived(pathStr)}`,
+        TypeErrorCtor,
+      );
+    }
+    if (typeof pattern !== 'string') {
+      throw createNodeError(
+        'ERR_INVALID_ARG_TYPE',
+        `The "pattern" argument must be of type string.${P.formatReceived(pattern)}`,
+        TypeErrorCtor,
+      );
+    }
+    const pNorm = isWin ? P.stringReplace(pathStr, /\\/g, '/') : pathStr;
+    const gNorm = isWin ? P.stringReplace(pattern, /\\/g, '/') : pattern;
+    let re = '^';
+    let i = 0;
+    while (i < gNorm.length) {
+      const ch = gNorm[i];
+      if (ch === '*') {
+        if (gNorm[i + 1] === '*') {
+          if (gNorm[i + 2] === '/') {
+            re += '(?:.*/)?';
+            i += 3;
+          } else {
+            re += '.*';
+            i += 2;
+          }
+        } else {
+          re += '[^/]*';
+          i++;
+        }
+      } else if (ch === '?') {
+        re += '[^/]';
+        i++;
+      } else if (ch === '[') {
+        let j = i + 1;
+        let cls = '[';
+        if (j < gNorm.length && (gNorm[j] === '!' || gNorm[j] === '^')) {
+          cls += '^';
+          j++;
+        }
+        while (j < gNorm.length && gNorm[j] !== ']') {
+          if (gNorm[j] === '\\' && j + 1 < gNorm.length) {
+            cls += `\\${gNorm[j + 1]}`;
+            j += 2;
+          } else {
+            cls += gNorm[j];
+            j++;
+          }
+        }
+        if (j < gNorm.length && gNorm[j] === ']') {
+          re += `${cls}]`;
+          i = j + 1;
+        } else {
+          re += '\\[';
+          i++;
+        }
+      } else if (ch === '{') {
+        const closeIdx = stringIndexOf(gNorm, '}', i + 1);
+        if (closeIdx !== -1) {
+          const alts = stringSplit(stringSlice(gNorm, i + 1, closeIdx), ',');
+          re += `(?:${arrayJoin(alts, '|')})`;
+          i = closeIdx + 1;
+        } else {
+          re += '\\{';
+          i++;
+        }
+      } else if (P.stringIncludes('.+^$()|\\', ch)) {
+        re += `\\${ch}`;
+        i++;
+      } else {
+        re += ch;
+        i++;
+      }
+    }
+    re += '$';
+    return P.regexpTest(new P.RegExp(re), pNorm);
   }
 
   // ---- POSIX implementation ----
@@ -302,23 +386,63 @@ export function createPathModules(P) {
     format(pathObject) {
       return formatPath('/', pathObject);
     },
+    matchesGlob(path, pattern) {
+      return matchGlobImpl(path, pattern, false);
+    },
     parse(path) {
       assertPath(path);
       const ret = { root: '', dir: '', base: '', ext: '', name: '' };
       if (path.length === 0) return ret;
       const isAbsolute = stringCharCodeAt(path, 0) === 47;
-      if (isAbsolute) ret.root = '/';
-      ret.base = posix.basename(path);
-      ret.ext = posix.extname(ret.base);
-      ret.name = stringSlice(ret.base, 0, ret.base.length - ret.ext.length);
-      const dir = posix.dirname(path);
-      ret.dir = dir === '.' && !stringStartsWith(path, './') && path !== '.' ? '' : dir;
-      if (path === '/') {
-        ret.dir = '/';
-        ret.base = '';
-        ret.name = '';
-        ret.ext = '';
+      let start;
+      if (isAbsolute) {
+        ret.root = '/';
+        start = 1;
+      } else {
+        start = 0;
       }
+      let startDot = -1;
+      let startPart = 0;
+      let end = -1;
+      let matchedSlash = true;
+      let i = path.length - 1;
+      let preDotState = 0;
+      for (; i >= start; --i) {
+        const code = stringCharCodeAt(path, i);
+        if (code === 47) {
+          if (!matchedSlash) {
+            startPart = i + 1;
+            break;
+          }
+          continue;
+        }
+        if (end === -1) {
+          matchedSlash = false;
+          end = i + 1;
+        }
+        if (code === 46) {
+          if (startDot === -1) startDot = i;
+          else if (preDotState !== 1) preDotState = 1;
+        } else if (startDot !== -1) {
+          preDotState = -1;
+        }
+      }
+      if (end !== -1) {
+        const s = startPart === 0 && isAbsolute ? 1 : startPart;
+        if (
+          startDot === -1 ||
+          preDotState === 0 ||
+          (preDotState === 1 && startDot === end - 1 && startDot === startPart + 1)
+        ) {
+          ret.base = ret.name = stringSlice(path, s, end);
+        } else {
+          ret.name = stringSlice(path, s, startDot);
+          ret.base = stringSlice(path, s, end);
+          ret.ext = stringSlice(path, startDot, end);
+        }
+      }
+      if (startPart > 0) ret.dir = stringSlice(path, 0, startPart - 1);
+      else if (isAbsolute) ret.dir = '/';
       return ret;
     },
   };
@@ -357,19 +481,22 @@ export function createPathModules(P) {
           while (j < len && !isWinSep(stringCharCodeAt(path, j))) j++;
           if (j < len && j !== last) {
             const firstPart = stringSlice(path, last, j);
-            last = j;
-            while (j < len && isWinSep(stringCharCodeAt(path, j))) j++;
-            if (j < len && j !== last) {
+            if (firstPart === '.' || firstPart === '?') {
+              device = `\\\\${firstPart}`;
+              rootEnd = j;
+            } else {
               last = j;
-              while (j < len && !isWinSep(stringCharCodeAt(path, j))) j++;
-              if (j === len) {
-                return firstPart === '.' || firstPart === '?'
-                  ? `\\\\${firstPart}\\${stringSlice(path, last)}`
-                  : `\\\\${firstPart}\\${stringSlice(path, last)}\\`;
-              }
-              if (j !== last) {
-                device = `\\\\${firstPart}\\${stringSlice(path, last, j)}`;
-                rootEnd = j;
+              while (j < len && isWinSep(stringCharCodeAt(path, j))) j++;
+              if (j < len && j !== last) {
+                last = j;
+                while (j < len && !isWinSep(stringCharCodeAt(path, j))) j++;
+                if (j === len) {
+                  return `\\\\${firstPart}\\${stringSlice(path, last)}\\`;
+                }
+                if (j !== last) {
+                  device = `\\\\${firstPart}\\${stringSlice(path, last, j)}`;
+                  rootEnd = j;
+                }
               }
             }
           }
@@ -390,6 +517,17 @@ export function createPathModules(P) {
           : '';
       if (tail.length === 0 && !isAbsolute) tail = '.';
       if (tail.length > 0 && isWinSep(stringCharCodeAt(path, len - 1))) tail += '\\';
+      if (
+        !isAbsolute &&
+        device === undefined &&
+        ((tail.length >= 2 &&
+          isWindowsDeviceRoot(stringCharCodeAt(tail, 0)) &&
+          stringCharCodeAt(tail, 1) === 58) ||
+          tail === '??' ||
+          stringStartsWith(tail, '??\\'))
+      ) {
+        tail = `.\\${tail}`;
+      }
       if (device === undefined) {
         return isAbsolute ? `\\${tail}` : tail;
       }
@@ -398,14 +536,71 @@ export function createPathModules(P) {
     join(...args) {
       if (args.length === 0) return '.';
       let joined;
+      let firstPart;
       for (let i = 0; i < args.length; ++i) {
         const arg = args[i];
         assertPath(arg);
         if (arg.length > 0) {
-          joined = joined === undefined ? arg : `${joined}\\${arg}`;
+          if (joined === undefined) joined = firstPart = arg;
+          else joined += `\\${arg}`;
         }
       }
       if (joined === undefined) return '.';
+      // Match Node.js lib/path.js win32.join: avoid turning a single leading
+      // slash in the first non-empty arg into a UNC path when joined with '\\'.
+      let needsReplace = true;
+      let slashCount = 0;
+      if (isWinSep(stringCharCodeAt(firstPart, 0))) {
+        ++slashCount;
+        const firstLen = firstPart.length;
+        if (firstLen > 1 && isWinSep(stringCharCodeAt(firstPart, 1))) {
+          ++slashCount;
+          if (firstLen > 2) {
+            if (isWinSep(stringCharCodeAt(firstPart, 2))) ++slashCount;
+            else needsReplace = false;
+          }
+        }
+      }
+      if (needsReplace) {
+        while (slashCount < joined.length && isWinSep(stringCharCodeAt(joined, slashCount))) {
+          ++slashCount;
+        }
+        if (slashCount >= 2) {
+          joined = `\\${stringSlice(joined, slashCount)}`;
+        }
+      }
+      // CVE-2025-27210: Skip normalization when Windows reserved device names
+      // (CON:, PRN:, AUX:, NUL:, COM1:..COM9:, LPT1:..LPT9:) appear in any segment.
+      let segStart = 0;
+      let hasReservedDevice = false;
+      for (let i = 0; i <= joined.length; i++) {
+        if (i === joined.length || joined[i] === '\\') {
+          if (i > segStart) {
+            const seg = stringSlice(joined, segStart, i);
+            const colonIdx = stringIndexOf(seg, ':');
+            if (colonIdx === 3 || colonIdx === 4) {
+              const up = P.stringToUpperCase(stringSlice(seg, 0, colonIdx));
+              if (
+                up === 'CON' ||
+                up === 'PRN' ||
+                up === 'AUX' ||
+                up === 'NUL' ||
+                (colonIdx === 4 &&
+                  (stringStartsWith(up, 'COM') || stringStartsWith(up, 'LPT')) &&
+                  stringCharCodeAt(up, 3) >= 49 &&
+                  stringCharCodeAt(up, 3) <= 57)
+              ) {
+                hasReservedDevice = true;
+                break;
+              }
+            }
+          }
+          segStart = i + 1;
+        }
+      }
+      if (hasReservedDevice) {
+        return P.stringReplace(joined, /\//g, '\\');
+      }
       return win32.normalize(joined);
     },
     resolve(...args) {
@@ -646,58 +841,103 @@ export function createPathModules(P) {
     format(pathObject) {
       return formatPath('\\', pathObject);
     },
+    matchesGlob(path, pattern) {
+      return matchGlobImpl(path, pattern, true);
+    },
     parse(path) {
       assertPath(path);
       const ret = { root: '', dir: '', base: '', ext: '', name: '' };
       if (path.length === 0) return ret;
-      if (
-        path.length >= 2 &&
-        isWindowsDeviceRoot(stringCharCodeAt(path, 0)) &&
-        stringCharCodeAt(path, 1) === 58
-      ) {
-        ret.root =
-          path.length > 2 && isWinSep(stringCharCodeAt(path, 2))
-            ? stringSlice(path, 0, 3)
-            : stringSlice(path, 0, 2);
-      } else if (isWinSep(stringCharCodeAt(path, 0))) {
-        ret.root = stringSlice(path, 0, 1);
-        if (path.length >= 2 && isWinSep(stringCharCodeAt(path, 1))) {
+      const len = path.length;
+      let rootEnd = 0;
+      let code = stringCharCodeAt(path, 0);
+      if (len === 1) {
+        if (isWinSep(code)) {
+          ret.root = ret.dir = path;
+          return ret;
+        }
+        ret.base = ret.name = path;
+        return ret;
+      }
+      if (isWinSep(code)) {
+        rootEnd = 1;
+        if (isWinSep(stringCharCodeAt(path, 1))) {
           let j = 2;
           let last = j;
-          while (j < path.length && !isWinSep(stringCharCodeAt(path, j))) j++;
-          if (j < path.length && j !== last) {
+          while (j < len && !isWinSep(stringCharCodeAt(path, j))) j++;
+          if (j < len && j !== last) {
             last = j;
-            while (j < path.length && isWinSep(stringCharCodeAt(path, j))) j++;
-            if (j < path.length && j !== last) {
+            while (j < len && isWinSep(stringCharCodeAt(path, j))) j++;
+            if (j < len && j !== last) {
               last = j;
-              while (j < path.length && !isWinSep(stringCharCodeAt(path, j))) j++;
-              if (j === path.length) {
-                ret.root = path;
+              while (j < len && !isWinSep(stringCharCodeAt(path, j))) j++;
+              if (j === len) {
+                rootEnd = j;
               } else if (j !== last) {
-                ret.root = stringSlice(path, 0, j + 1);
+                rootEnd = j + 1;
               }
             }
           }
         }
+      } else if (isWindowsDeviceRoot(code) && stringCharCodeAt(path, 1) === 58) {
+        if (len <= 2) {
+          ret.root = ret.dir = path;
+          return ret;
+        }
+        rootEnd = 2;
+        if (isWinSep(stringCharCodeAt(path, 2))) {
+          if (len === 3) {
+            ret.root = ret.dir = path;
+            return ret;
+          }
+          rootEnd = 3;
+        }
       }
-      // PR31-RA-P2-4: compute base directly from the tail after ret.root without
-      // re-running win32.basename (which would strip a drive-like prefix like "C:" in
-      // "\\\\server\\share\\C:bar").
-      let end = path.length;
-      while (end > ret.root.length && isWinSep(stringCharCodeAt(path, end - 1))) end--;
-      let start = end;
-      while (start > ret.root.length && !isWinSep(stringCharCodeAt(path, start - 1))) start--;
-      ret.base = stringSlice(path, start, end);
-      ret.ext = win32.extname(ret.base);
-      ret.name = stringSlice(ret.base, 0, ret.base.length - ret.ext.length);
-      const dir = win32.dirname(path);
-      ret.dir =
-        dir === '.' &&
-        !stringStartsWith(path, '.\\') &&
-        !stringStartsWith(path, './') &&
-        path !== '.'
-          ? ''
-          : dir;
+      if (rootEnd > 0) ret.root = stringSlice(path, 0, rootEnd);
+      let startDot = -1;
+      let startPart = rootEnd;
+      let end = -1;
+      let matchedSlash = true;
+      let i = len - 1;
+      let preDotState = 0;
+      for (; i >= rootEnd; --i) {
+        code = stringCharCodeAt(path, i);
+        if (isWinSep(code)) {
+          if (!matchedSlash) {
+            startPart = i + 1;
+            break;
+          }
+          continue;
+        }
+        if (end === -1) {
+          matchedSlash = false;
+          end = i + 1;
+        }
+        if (code === 46) {
+          if (startDot === -1) startDot = i;
+          else if (preDotState !== 1) preDotState = 1;
+        } else if (startDot !== -1) {
+          preDotState = -1;
+        }
+      }
+      if (end !== -1) {
+        if (
+          startDot === -1 ||
+          preDotState === 0 ||
+          (preDotState === 1 && startDot === end - 1 && startDot === startPart + 1)
+        ) {
+          ret.base = ret.name = stringSlice(path, startPart, end);
+        } else {
+          ret.name = stringSlice(path, startPart, startDot);
+          ret.base = stringSlice(path, startPart, end);
+          ret.ext = stringSlice(path, startDot, end);
+        }
+      }
+      if (startPart > 0 && startPart !== rootEnd) {
+        ret.dir = stringSlice(path, 0, startPart - 1);
+      } else {
+        ret.dir = ret.root;
+      }
       return ret;
     },
   };

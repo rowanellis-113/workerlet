@@ -753,8 +753,15 @@ export function initNodeCompatGlobals(native) {
       const list = map[event];
       if (!list || list.length === 0) return false;
       const snap = arraySlice(list);
-      for (let i = 0; i < snap.length; i++) {
-        reflectApply(snap[i], this, args);
+      const bag = event === 'exit' ? native.getRequestBag(true) : null;
+      const prevExit = bag ? bag.inProcessExit : false;
+      if (bag) bag.inProcessExit = true;
+      try {
+        for (let i = 0; i < snap.length; i++) {
+          reflectApply(snap[i], this, args);
+        }
+      } finally {
+        if (bag) bag.inProcessExit = prevExit;
       }
       return true;
     },
@@ -832,5 +839,9 @@ export function initNodeCompatGlobals(native) {
     clearInterval,
     setImmediate,
     clearImmediate,
+    isInProcessExit() {
+      const bag = native.getRequestBag(false);
+      return Boolean(bag && bag.inProcessExit);
+    },
   };
 }

@@ -283,6 +283,7 @@ export function captureNodePrimordials() {
     textEncoder: new globalThis.TextEncoder(),
     textEncoderEncode: uncurry(globalThis.TextEncoder.prototype.encode),
     textDecoderUtf8: new globalThis.TextDecoder('utf-8'),
+    textDecoderUtf8IgnoreBom: new globalThis.TextDecoder('utf-8', { ignoreBOM: true }),
     textDecoderFatalUtf8: new globalThis.TextDecoder('utf-8', { fatal: true }),
     textDecoderDecode: uncurry(globalThis.TextDecoder.prototype.decode),
 

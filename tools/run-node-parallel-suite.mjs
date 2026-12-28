@@ -135,6 +135,10 @@ function detectNonIsolateCapability(sourceText) {
         found = 'non-isolate-cap:util.getCallSites';
         return;
       }
+      if (obj === 'common' && prop === 'spawnPromisified') {
+        found = 'non-isolate-cap:child_process.spawn';
+        return;
+      }
     }
     if (
       node.type === 'VariableDeclarator' &&

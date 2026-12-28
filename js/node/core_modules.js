@@ -23,11 +23,12 @@ export function initNodeCoreModules(P, native, globalsState) {
     native,
     globalsState.processModule.default,
   );
-  const { urlModule, querystringModule } = createUrlAndQsModules(P);
+  const { urlModule, querystringModule } = createUrlAndQsModules(P, utilModule);
   const { assertModule, assertStrictModule, stringDecoderModule } = createAssertAndDecoderModules(
     P,
     utilModule,
     globalsState.bufferModule,
+    globalsState,
   );
   const {
     asyncHooksModule,

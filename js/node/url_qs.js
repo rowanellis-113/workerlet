@@ -1,6 +1,9 @@
 // workerlet node:url and node:querystring implementations (PROTO-ISO-01).
 
-export function createUrlAndQsModules(P) {
+import { createLegacyUrl } from './url_legacy.js';
+import { installNodeWhatwgUrlSupport } from './url_whatwg_node.js';
+
+export function createUrlAndQsModules(P, utilModule) {
   const {
     URL: URLCtor,
     URLSearchParams: URLSearchParamsCtor,
@@ -198,44 +201,94 @@ export function createUrlAndQsModules(P) {
         const c1 = P.stringCharCodeAt(pathname, i + 1);
         const c2 = P.stringCharCodeAt(pathname, i + 2);
         if (c1 === 50 && (c2 === 102 || c2 === 70)) {
-          throw createNodeError(
+          const err = createNodeError(
             'ERR_INVALID_FILE_URL_PATH',
             'File URL path must not include encoded / characters',
             TypeErrorCtor,
           );
+          err.input = u;
+          throw err;
         }
       }
     }
     const decoded = intrinsicDecodeURIComponent(pathname);
     if (stringIndexOf(decoded, '\0') !== -1) {
-      throw createNodeError(
+      const err = createNodeError(
         'ERR_INVALID_FILE_URL_PATH',
         'File URL path must not contain NUL bytes',
         TypeErrorCtor,
       );
+      err.input = u;
+      throw err;
     }
     return decoded;
   }
 
-  function pathToFileURL(filepath) {
+  function encodePathChars(str) {
+    let out = '';
+    for (let i = 0; i < str.length; i++) {
+      const c = P.stringCharCodeAt(str, i);
+      if (c === 0x25) out += '%25';
+      else if (c === 0x5c) out += '%5C';
+      else if (c === 0x3f) out += '%3F';
+      else if (c === 0x23) out += '%23';
+      else if (c === 0x0d) out += '%0D';
+      else if (c === 0x0a) out += '%0A';
+      else if (c === 0x09) out += '%09';
+      else if (c === 0x08) out += '%08';
+      else if (c === 0x5b) out += '%5B';
+      else if (c === 0x5d) out += '%5D';
+      else if (c === 0x5e) out += '%5E';
+      else if (c === 0x7c) out += '%7C';
+      else if (c === 0x7e) out += '%7E';
+      else if (c === 0x20) out += '%20';
+      else out += str[i];
+    }
+    return out;
+  }
+
+  function pathToFileURL(filepath, options) {
     if (typeof filepath !== 'string') {
       throw createNodeError(
         'ERR_INVALID_ARG_TYPE',
-        'The "path" argument must be of type string.',
+        `The "path" argument must be of type string.${P.formatReceived(filepath)}`,
         TypeErrorCtor,
       );
     }
+    const isWin = Boolean(options && typeof options === 'object' && P.getOpt(options, 'windows'));
+    if (isWin) {
+      let p = filepath;
+      if (stringStartsWith(p, '\\\\?\\UNC\\')) {
+        p = `\\\\${stringSlice(p, 8)}`;
+      } else if (stringStartsWith(p, '\\\\?\\')) {
+        p = stringSlice(p, 4);
+      }
+      if (stringStartsWith(p, '\\\\')) {
+        const rest = stringSlice(p, 2);
+        const sepIdx = stringIndexOf(rest, '\\');
+        if (sepIdx <= 0) {
+          throw createNodeError(
+            'ERR_INVALID_ARG_VALUE',
+            'UNC path must include server and share name',
+            TypeErrorCtor,
+          );
+        }
+        const host = stringSlice(rest, 0, sepIdx);
+        const tail = stringReplace(stringSlice(rest, sepIdx), /\\/g, '/');
+        const u = new URLCtor('file:///');
+        u.hostname = host;
+        u.pathname = encodePathChars(tail);
+        return u;
+      }
+      const norm = stringReplace(p, /\\/g, '/');
+      const withSlash = stringStartsWith(norm, '/') ? norm : `/${norm}`;
+      const u = new URLCtor('file:///');
+      u.pathname = encodePathChars(withSlash);
+      return u;
+    }
     let resolved = stringStartsWith(filepath, '/') ? filepath : `/${filepath}`;
-    // Percent-encode special path characters before setting URL.pathname.
-    resolved = stringReplace(resolved, /%/g, '%25');
-    resolved = stringReplace(resolved, /\\/g, '%5C');
-    resolved = stringReplace(resolved, /\?/g, '%3F');
-    resolved = stringReplace(resolved, /#/g, '%23');
-    resolved = stringReplace(resolved, /\r/g, '%0D');
-    resolved = stringReplace(resolved, /\n/g, '%0A');
-    resolved = stringReplace(resolved, /\t/g, '%09');
     const u = new URLCtor('file:///');
-    u.pathname = resolved;
+    u.pathname = encodePathChars(resolved);
     return u;
   }
 
@@ -312,8 +365,17 @@ export function createUrlAndQsModules(P) {
     return arrayJoin(labels, '.');
   }
 
+  const { Url, urlParse, urlResolve, urlResolveObject } = createLegacyUrl(
+    P,
+    qsParse,
+    qsStringify,
+    domainToASCII,
+  );
+
   function urlFormat(urlObject, options) {
-    if (typeof urlObject === 'string') return new URLCtor(urlObject).href;
+    if (typeof urlObject === 'string') {
+      return urlParse(urlObject).format();
+    }
     if (urlObject instanceof URLCtor) {
       if (!options) return urlObject.href;
       let href = urlObject.href;
@@ -340,104 +402,23 @@ export function createUrlAndQsModules(P) {
       return href;
     }
     if (urlObject && typeof urlObject === 'object') {
-      const protocol = urlObject.protocol
-        ? P.stringEndsWith(urlObject.protocol, ':')
-          ? urlObject.protocol
-          : `${urlObject.protocol}:`
-        : '';
-      const slashes =
-        urlObject.slashes ||
-        protocol === 'http:' ||
-        protocol === 'https:' ||
-        protocol === 'ws:' ||
-        protocol === 'wss:' ||
-        protocol === 'file:'
-          ? '//'
-          : '';
-      const auth = urlObject.auth ? `${urlObject.auth}@` : '';
-      const host =
-        urlObject.host ||
-        (urlObject.hostname
-          ? urlObject.port
-            ? `${urlObject.hostname}:${urlObject.port}`
-            : urlObject.hostname
-          : '');
-      const pathname = urlObject.pathname || '';
-      const search =
-        urlObject.search ||
-        (urlObject.query
-          ? `?${typeof urlObject.query === 'string' ? urlObject.query : qsStringify(urlObject.query)}`
-          : '');
-      const hash = urlObject.hash
-        ? stringStartsWith(urlObject.hash, '#')
-          ? urlObject.hash
-          : `#${urlObject.hash}`
-        : '';
-      return `${protocol}${slashes}${auth}${host}${pathname}${search}${hash}`;
+      return P.reflectApply(Url.prototype.format, urlObject, []);
     }
     throw createNodeError(
       'ERR_INVALID_ARG_TYPE',
-      'The "urlObject" argument must be an object or string.',
+      `The "urlObject" argument must be an instance of Object or string.${P.formatReceived(urlObject)}`,
       TypeErrorCtor,
     );
   }
 
-  function urlParse(urlStr, parseQueryString = false) {
-    if (typeof urlStr !== 'string') {
+  function urlToHttpOptions(u) {
+    if (u === null || typeof u !== 'object') {
       throw createNodeError(
         'ERR_INVALID_ARG_TYPE',
-        'The "url" argument must be of type string.',
+        `The "url" argument must be of type object.${P.formatReceived(u)}`,
         TypeErrorCtor,
       );
     }
-    try {
-      const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(urlStr);
-      const u = hasScheme ? new URLCtor(urlStr) : new URLCtor(urlStr, 'http://workerlet.invalid');
-      const queryRaw = u.search ? stringSlice(u.search, 1) : null;
-      return {
-        protocol: hasScheme ? u.protocol : null,
-        slashes: hasScheme ? stringStartsWith(stringSlice(urlStr, u.protocol.length), '//') : null,
-        auth:
-          hasScheme && (u.username || u.password)
-            ? u.password
-              ? `${u.username}:${u.password}`
-              : u.username
-            : null,
-        host: hasScheme ? u.host : null,
-        port: hasScheme && u.port ? u.port : null,
-        hostname: hasScheme ? u.hostname : null,
-        hash: u.hash || null,
-        search: u.search || null,
-        query: parseQueryString ? qsParse(queryRaw || '') : queryRaw,
-        pathname: u.pathname,
-        path: u.pathname + (u.search || ''),
-        href: hasScheme ? u.href : urlStr,
-      };
-    } catch {
-      return {
-        protocol: null,
-        slashes: null,
-        auth: null,
-        host: null,
-        port: null,
-        hostname: null,
-        hash: null,
-        search: null,
-        query: parseQueryString ? objectCreate(null) : null,
-        pathname: urlStr,
-        path: urlStr,
-        href: urlStr,
-      };
-    }
-  }
-
-  function urlResolve(from, to) {
-    if (typeof from !== 'string') throw P.invalidArgType('from', 'string', from);
-    if (typeof to !== 'string') throw P.invalidArgType('to', 'string', to);
-    return new URLCtor(to, from).href;
-  }
-
-  function urlToHttpOptions(u) {
     let hostname = u.hostname;
     if (
       typeof hostname === 'string' &&
@@ -465,9 +446,17 @@ export function createUrlAndQsModules(P) {
     return options;
   }
 
+  const {
+    URL: NodeURL,
+    URLSearchParams: NodeURLSearchParams,
+    URLPattern,
+  } = installNodeWhatwgUrlSupport(P, utilModule);
+
   const urlModule = {
-    URL: URLCtor,
-    URLSearchParams: URLSearchParamsCtor,
+    Url,
+    URL: NodeURL,
+    URLSearchParams: NodeURLSearchParams,
+    URLPattern,
     fileURLToPath,
     pathToFileURL,
     domainToASCII,
@@ -475,6 +464,7 @@ export function createUrlAndQsModules(P) {
     format: urlFormat,
     parse: urlParse,
     resolve: urlResolve,
+    resolveObject: urlResolveObject,
     urlToHttpOptions,
   };
   urlModule.default = urlModule;

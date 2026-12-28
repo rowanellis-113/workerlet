@@ -103,6 +103,7 @@ export function classifyParallelFile(filename, sourceText) {
   const deps = new Set();
   for (const m of sourceText.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) deps.add(m[1]);
   for (const m of sourceText.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) deps.add(m[1]);
+  for (const m of sourceText.matchAll(/\bimport\s+['"]([^'"]+)['"]/g)) deps.add(m[1]);
   for (const m of sourceText.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) deps.add(m[1]);
 
   for (const dep of deps) {
@@ -149,11 +150,34 @@ function createRunnerHarness(testFilename) {
   const activeImmediates = new Set();
   const allImmediates = new Set();
   let pendingNextTicks = 0;
+  let activePromiseTimers = 0;
   let lastActivityMs = Date.now();
-  let unhandledError = null;
+  let hasUnhandledError = false;
+  let unhandledError = undefined;
 
   const markActivity = () => {
     lastActivityMs = Date.now();
+  };
+
+  const recordUnhandledError = (err) => {
+    if (!hasUnhandledError) {
+      hasUnhandledError = true;
+      unhandledError = err;
+    }
+  };
+
+  const _wlImportNs = (mod) => {
+    if (mod === null || (typeof mod !== 'object' && typeof mod !== 'function')) {
+      return { default: mod };
+    }
+    if (typeof mod === 'function') {
+      const ns = Object.create(null);
+      for (const k of Object.keys(mod)) ns[k] = mod[k];
+      if (!('default' in ns)) ns.default = mod;
+      return ns;
+    }
+    if ('default' in mod) return mod;
+    return Object.assign(Object.create(null), mod, { default: mod });
   };
 
   const trackHandle = (handle, activeSet, allSet, isImmediate) => {
@@ -233,7 +257,7 @@ function createRunnerHarness(testFilename) {
       try {
         return fn.apply(this, args);
       } catch (err) {
-        if (!unhandledError) unhandledError = err;
+        recordUnhandledError(err);
       }
     };
     handle = _origSetTimeout(wrapped, ms);
@@ -258,7 +282,7 @@ function createRunnerHarness(testFilename) {
         activeTimers.delete(handle);
         allTimers.delete(handle);
         _origClearInterval(handle);
-        if (!unhandledError) unhandledError = err;
+        recordUnhandledError(err);
       }
     };
     handle = _origSetInterval(wrapped, ms);
@@ -284,7 +308,7 @@ function createRunnerHarness(testFilename) {
             try {
               return fn.apply(this, args);
             } catch (err) {
-              if (!unhandledError) unhandledError = err;
+              recordUnhandledError(err);
             }
           };
           handle = _origSetImmediate(wrapped);
@@ -300,11 +324,37 @@ function createRunnerHarness(testFilename) {
         }
       : undefined;
 
-  // Preserve [util.promisify.custom] from the original timer functions.
+  const trackPromiseFn = (origFn) => {
+    return function (...args) {
+      activePromiseTimers++;
+      markActivity();
+      let p;
+      try {
+        p = origFn.apply(this, args);
+      } catch (err) {
+        activePromiseTimers--;
+        markActivity();
+        throw err;
+      }
+      if (p && typeof p.then === 'function') {
+        const done = () => {
+          activePromiseTimers--;
+          markActivity();
+        };
+        p.then(done, done);
+      } else {
+        activePromiseTimers--;
+        markActivity();
+      }
+      return p;
+    };
+  };
+
+  // Preserve and track [util.promisify.custom] from the original timer functions.
   const promisifySym = Symbol.for('nodejs.util.promisify.custom');
   if (_origSetTimeout && typeof _origSetTimeout[promisifySym] === 'function') {
     Object.defineProperty(trackedSetTimeout, promisifySym, {
-      value: _origSetTimeout[promisifySym],
+      value: trackPromiseFn(_origSetTimeout[promisifySym]),
       writable: true,
       enumerable: false,
       configurable: true,
@@ -312,7 +362,7 @@ function createRunnerHarness(testFilename) {
   }
   if (_origSetImmediate && typeof _origSetImmediate[promisifySym] === 'function' && trackedSetImmediate) {
     Object.defineProperty(trackedSetImmediate, promisifySym, {
-      value: _origSetImmediate[promisifySym],
+      value: trackPromiseFn(_origSetImmediate[promisifySym]),
       writable: true,
       enumerable: false,
       configurable: true,
@@ -341,37 +391,31 @@ function createRunnerHarness(testFilename) {
         try {
           fn(...args);
         } catch (err) {
-          if (!unhandledError) unhandledError = err;
+          recordUnhandledError(err);
         }
       });
     };
   }
 
-  // PR31-P0-1: capture ALL uncaught errors routed to globalThis ErrorEvent('error')
-  // (including native.enqueueNextTick, queueMicrotask, EventTarget, KDF, and timers).
+  // PR31-P0-1 / PR31-RA-P1-7: capture ALL uncaught errors (including falsy values)
+  // routed to globalThis ErrorEvent('error') / unhandledrejection.
   if (typeof globalThis.addEventListener === 'function') {
     globalThis.addEventListener('error', (event) => {
       event.preventDefault();
-      if (!unhandledError) {
-        unhandledError =
-          event.error instanceof Error
-            ? event.error
-            : event.error !== undefined && event.error !== null
-              ? event.error
-              : new Error(String(event.message || 'Uncaught error'));
+      if ('error' in event && event.error !== undefined) {
+        recordUnhandledError(event.error);
+      } else {
+        recordUnhandledError(new Error(String(event.message || 'Uncaught error')));
       }
     });
     globalThis.addEventListener('unhandledrejection', (event) => {
       event.preventDefault();
-      if (!unhandledError) {
-        unhandledError =
-          event.reason instanceof Error ? event.reason : new Error(String(event.reason));
-      }
+      recordUnhandledError(event.reason);
     });
   }
 
   const baseRequire = _wlModuleMod.createRequire('file:///test/parallel/' + testFilename);
-  // Patch node:timers exports to use the tracked timer wrappers as well.
+  // Patch node:timers and node:timers/promises exports to use tracked wrappers.
   const trackedTimersModule = {
     setTimeout: trackedSetTimeout,
     clearTimeout: trackedClearTimeout,
@@ -382,6 +426,54 @@ function createRunnerHarness(testFilename) {
   };
   trackedTimersModule.default = trackedTimersModule;
 
+  let trackedTimersPromisesModule = null;
+  const getTrackedTimersPromises = () => {
+    if (trackedTimersPromisesModule) return trackedTimersPromisesModule;
+    const baseTp = baseRequire('node:timers/promises');
+    const wrapAsyncIterInterval = (origSetInterval) => {
+      return function setInterval(...args) {
+        const iter = origSetInterval.apply(this, args);
+        if (!iter || typeof iter[Symbol.asyncIterator] !== 'function') return iter;
+        const origGetIter = iter[Symbol.asyncIterator].bind(iter);
+        return {
+          [Symbol.asyncIterator]() {
+            const inner = origGetIter();
+            const origNext = inner.next.bind(inner);
+            return {
+              next: trackPromiseFn(origNext),
+              return: typeof inner.return === 'function' ? inner.return.bind(inner) : undefined,
+              throw: typeof inner.throw === 'function' ? inner.throw.bind(inner) : undefined,
+              [Symbol.asyncIterator]() {
+                return this;
+              },
+            };
+          },
+        };
+      };
+    };
+    const trackedScheduler = baseTp.scheduler
+      ? {
+          wait:
+            typeof baseTp.scheduler.wait === 'function'
+              ? trackPromiseFn(baseTp.scheduler.wait.bind(baseTp.scheduler))
+              : undefined,
+          yield:
+            typeof baseTp.scheduler.yield === 'function'
+              ? trackPromiseFn(baseTp.scheduler.yield.bind(baseTp.scheduler))
+              : undefined,
+        }
+      : undefined;
+    trackedTimersPromisesModule = {
+      setTimeout: trackPromiseFn(baseTp.setTimeout),
+      setImmediate: trackPromiseFn(baseTp.setImmediate),
+      setInterval: wrapAsyncIterInterval(baseTp.setInterval),
+      scheduler: trackedScheduler,
+    };
+    trackedTimersPromisesModule.default = trackedTimersPromisesModule;
+    return trackedTimersPromisesModule;
+  };
+  trackedTimersModule.promises = getTrackedTimersPromises();
+
   let commonShim = null;
   const testRequire = function require(id) {
     if (id === '../common' || id === '../common/index.js' || id === '../common/index.mjs') {
@@ -389,6 +481,9 @@ function createRunnerHarness(testFilename) {
     }
     if (id === 'timers' || id === 'node:timers') {
       return trackedTimersModule;
+    }
+    if (id === 'timers/promises' || id === 'node:timers/promises') {
+      return getTrackedTimersPromises();
     }
     return baseRequire(id);
   };
@@ -401,52 +496,59 @@ function createRunnerHarness(testFilename) {
     }
   };
 
+  const loopEmpty = () =>
+    activeTimers.size === 0 &&
+    activeImmediates.size === 0 &&
+    pendingNextTicks === 0 &&
+    activePromiseTimers === 0;
+
   const settleAsync = async (timeoutMs = 3500) => {
     const deadline = Date.now() + timeoutMs;
     await drainMicrotasks();
-    const waitUntilIdle = async () => {
-      if (
-        !unhandledError &&
-        activeTimers.size === 0 &&
-        activeImmediates.size === 0 &&
-        pendingNextTicks === 0 &&
-        commonShim.__allMustCallsSatisfied()
-      ) {
+    const waitUntilIdle = async (allowBeforeExitBreak) => {
+      if (!hasUnhandledError && loopEmpty() && commonShim.__allMustCallsSatisfied()) {
         await new Promise((r) => _origSetTimeout(r, 5));
         await drainMicrotasks();
       }
       while (Date.now() < deadline) {
-        if (unhandledError) return true;
-        const idle =
-          activeTimers.size === 0 &&
-          activeImmediates.size === 0 &&
-          pendingNextTicks === 0 &&
-          commonShim.__allMustCallsSatisfied();
-        if (idle && Date.now() - lastActivityMs >= 20) {
-          return true;
+        if (hasUnhandledError) return true;
+        if (loopEmpty() && Date.now() - lastActivityMs >= 20) {
+          if (
+            commonShim.__allMustCallsSatisfied() ||
+            (allowBeforeExitBreak &&
+              (process.listenerCount('beforeExit') > 0 || process.listenerCount('exit') > 0))
+          ) {
+            return true;
+          }
         }
         await new Promise((r) => _origSetTimeout(r, 10));
         await drainMicrotasks();
       }
-      return Boolean(unhandledError);
+      return hasUnhandledError;
     };
 
-    let settled = await waitUntilIdle();
-    // PR31-P2-6: emit beforeExit via real process.emit and re-drain if listeners schedule work.
-    if (settled && !unhandledError && process.listenerCount('beforeExit') > 0) {
-      for (let round = 0; round < 4 && !unhandledError && process.listenerCount('beforeExit') > 0; round++) {
-        process.emit('beforeExit', 0);
-        await drainMicrotasks();
-        if (activeTimers.size === 0 && activeImmediates.size === 0 && pendingNextTicks === 0) {
-          break;
-        }
-        settled = await waitUntilIdle();
+    let settled = await waitUntilIdle(true);
+    // PR31-RA-P1-7: emit beforeExit via real process.emit whenever the event loop
+    // drains, looping up to deadline if listeners schedule new work.
+    while (
+      settled &&
+      !hasUnhandledError &&
+      Date.now() < deadline &&
+      loopEmpty() &&
+      process.listenerCount('beforeExit') > 0
+    ) {
+      process.emit('beforeExit', 0);
+      await drainMicrotasks();
+      if (loopEmpty()) {
+        break;
       }
+      settled = await waitUntilIdle(true);
     }
-    if (settled && !unhandledError && process.listenerCount('exit') > 0) {
+    if (settled && !hasUnhandledError && process.listenerCount('exit') > 0) {
       process.emit('exit', 0);
+      await drainMicrotasks();
     }
-    if (unhandledError) {
+    if (hasUnhandledError) {
       throw unhandledError;
     }
     if (!settled) {
@@ -457,6 +559,8 @@ function createRunnerHarness(testFilename) {
           activeImmediates.size +
           ', pendingNextTicks=' +
           pendingNextTicks +
+          ', activePromiseTimers=' +
+          activePromiseTimers +
           ')',
       );
     }
@@ -479,6 +583,7 @@ function createRunnerHarness(testFilename) {
     common: commonShim,
     settleAsync,
     cleanupTimers,
+    importNs: _wlImportNs,
     getUnhandledError: () => unhandledError,
   };
 }
@@ -523,7 +628,7 @@ function rewriteEsmImportsWithAcorn(code) {
       replacements.push({
         start: node.start,
         end: node.end,
-        text: `Promise.resolve(require(${argCode}))`,
+        text: `Promise.resolve().then(() => _wlImportNs(require(${argCode})))`,
       });
       return;
     }
@@ -567,7 +672,7 @@ async function generateWorkerBundle(testPath, filename, outPath) {
     const transformed = built.outputFiles[0].text;
     const rewrittenBody = rewriteEsmImportsWithAcorn(transformed);
     const workerSrc = `${header}
-async function _runUpstreamEsmTest(require) {
+async function _runUpstreamEsmTest(require, _wlImportNs) {
 ${rewrittenBody}
 }
 
@@ -575,7 +680,7 @@ export default {
   async fetch() {
     const h = createRunnerHarness(${JSON.stringify(filename)});
     try {
-      await _runUpstreamEsmTest(h.require);
+      await _runUpstreamEsmTest(h.require, h.importNs);
       await h.settleAsync();
       return Response.json({ status: 'pass' });
     } catch (err) {
@@ -751,53 +856,71 @@ async function runSingleTest({
       '127.0.0.1:0',
       '--ready-fd',
       '1',
+      '--stop-fd',
+      '3',
       '--strict-sandbox',
       strictSandbox ? 'on' : 'off',
     ],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
+    { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] },
   );
-  let stderr = '';
+  const STDERR_TAIL_MAX = 32768;
+  const FATAL_STDERR_RE =
+    /WORKER POISONED|TOKEN LEAK|terminal continuation leak|AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|ThreadSanitizer|runtime error:|Assertion failed/;
+  let stderrTail = '';
+  let fatalStderrSnippet = null;
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (c) => {
-    if (stderr.length < 4096) stderr += c;
+    stderrTail += c;
+    if (!fatalStderrSnippet && FATAL_STDERR_RE.test(stderrTail)) {
+      fatalStderrSnippet = stderrTail.slice(-1200);
+    }
+    if (stderrTail.length > STDERR_TAIL_MAX) {
+      stderrTail = stderrTail.slice(-STDERR_TAIL_MAX);
+    }
   });
 
-  try {
-    const readyLine = await readReadyLine(child.stdout, child, 6000, () => stderr);
-    const ready = JSON.parse(readyLine);
-    const result = await httpGetJson(ready.port, timeoutMs);
-    if (
-      stderr.includes('WORKER POISONED') ||
-      stderr.includes('TOKEN LEAK') ||
-      stderr.includes('terminal continuation leak')
-    ) {
-      return {
-        status: 'fail',
-        name: 'WorkerPoisonedError',
-        code: null,
-        message: 'Worker stderr reported poisoning or token leak',
-        stack: stderr.slice(0, 400),
-      };
-    }
-    return result;
-  } catch (err) {
-    return {
-      status: 'fail',
-      name: 'HostError',
-      code: null,
-      message: err.message,
-      stack: stderr.slice(0, 400),
-    };
-  } finally {
-    child.kill('SIGTERM');
+  const stopChildGracefully = async () => {
+    try {
+      const stopPipe = child.stdio[3];
+      if (stopPipe && !stopPipe.destroyed) {
+        stopPipe.end();
+      }
+    } catch {}
     await Promise.race([new Promise((resolve) => child.once('exit', resolve)), delay(1500)]);
+    if (child.exitCode === null) {
+      try {
+        child.kill('SIGTERM');
+      } catch {}
+      await Promise.race([new Promise((resolve) => child.once('exit', resolve)), delay(1000)]);
+    }
     if (child.exitCode === null) {
       try {
         child.kill('SIGKILL');
       } catch {}
     }
+    // Give stderr pipe one short tick to flush buffered chunks from exiting worker.
+    await delay(10);
     child.stdout.destroy();
     child.stderr.destroy();
+  };
+
+  let outcome;
+  try {
+    const readyLine = await readReadyLine(child.stdout, child, 6000, () => stderrTail);
+    const ready = JSON.parse(readyLine);
+    outcome = await httpGetJson(ready.port, timeoutMs);
+    // Allow post-response terminal-continuation poison checks (>20 ms) to fire before teardown.
+    await delay(30);
+  } catch (err) {
+    outcome = {
+      status: 'fail',
+      name: 'HostError',
+      code: null,
+      message: err.message,
+      stack: stderrTail.slice(-400),
+    };
+  } finally {
+    await stopChildGracefully();
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -807,17 +930,38 @@ async function runSingleTest({
       }
     }
   }
+
+  if (fatalStderrSnippet || FATAL_STDERR_RE.test(stderrTail)) {
+    return {
+      status: 'fail',
+      name: 'WorkerRuntimeError',
+      code: null,
+      message: 'Worker stderr reported poisoning, token leak, assertion, or sanitizer error',
+      stack: (fatalStderrSnippet || stderrTail).slice(-600),
+    };
+  }
+  return outcome;
 }
 
 function checkoutPinnedNode(manifest, targetDir) {
   fs.mkdirSync(targetDir, { recursive: true });
   if (fs.existsSync(path.join(targetDir, '.git'))) {
-    const current = execFileSync('git', ['-C', targetDir, 'rev-parse', 'HEAD'], {
-      encoding: 'utf8',
-    }).trim();
-    if (current === manifest.commit) {
-      console.log(`Already checked out ${manifest.commit} at ${targetDir}`);
-      return;
+    try {
+      const current = execFileSync('git', ['-C', targetDir, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).trim();
+      const porcelain = execFileSync('git', ['-C', targetDir, 'status', '--porcelain'], {
+        encoding: 'utf8',
+      }).trim();
+      const licPath = path.join(targetDir, 'LICENSE');
+      const expectedLic = manifest.corpusFileDigests && manifest.corpusFileDigests['LICENSE'];
+      const licOk = !expectedLic || (fs.existsSync(licPath) && sha256File(licPath) === expectedLic);
+      if (current === manifest.commit && porcelain === '' && licOk) {
+        console.log(`Already checked out ${manifest.commit} at ${targetDir}`);
+        return;
+      }
+    } catch {
+      // Fall through to clean checkout.
     }
   }
   fs.rmSync(targetDir, { recursive: true, force: true });
@@ -826,6 +970,9 @@ function checkoutPinnedNode(manifest, targetDir) {
     stdio: 'inherit',
   });
   execFileSync('git', ['-C', targetDir, 'config', 'core.autocrlf', 'false'], {
+    stdio: 'inherit',
+  });
+  execFileSync('git', ['-C', targetDir, 'config', 'core.eol', 'lf'], {
     stdio: 'inherit',
   });
   execFileSync('git', ['-C', targetDir, 'config', 'core.sparseCheckout', 'true'], {
@@ -865,23 +1012,7 @@ async function runPool(items, concurrency, fn) {
 }
 
 function sha256File(filePath) {
-  const raw = fs.readFileSync(filePath);
-  // Normalize CRLF -> LF so upstream text corpus digests match canonical Git blobs
-  // across Linux, macOS, and Windows regardless of core.autocrlf settings.
-  let crlfCount = 0;
-  for (let i = 0; i + 1 < raw.length; i++) {
-    if (raw[i] === 0x0d && raw[i + 1] === 0x0a) crlfCount++;
-  }
-  if (crlfCount === 0) {
-    return crypto.createHash('sha256').update(raw).digest('hex');
-  }
-  const normalized = Buffer.allocUnsafe(raw.length - crlfCount);
-  let out = 0;
-  for (let i = 0; i < raw.length; i++) {
-    if (raw[i] === 0x0d && i + 1 < raw.length && raw[i + 1] === 0x0a) continue;
-    normalized[out++] = raw[i];
-  }
-  return crypto.createHash('sha256').update(normalized).digest('hex');
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
 function verifyCorpusDigests(manifest, nodeRoot, candidates) {
@@ -890,22 +1021,24 @@ function verifyCorpusDigests(manifest, nodeRoot, candidates) {
     digests && typeof digests === 'object',
     'manifest.corpusFileDigests is required for fail-closed corpus integrity verification',
   );
-  const licensePath = path.join(nodeRoot, 'LICENSE');
-  assert.ok(fs.existsSync(licensePath), `Missing upstream LICENSE at ${licensePath}`);
-  assert.equal(
-    sha256File(licensePath),
-    digests['LICENSE'],
-    'Upstream LICENSE SHA-256 mismatch against manifest.corpusFileDigests',
-  );
+  const digestEntries = Object.entries(digests);
+  assert.ok(digestEntries.length > 0, 'manifest.corpusFileDigests must not be empty');
+  assert.ok('LICENSE' in digests, 'Missing LICENSE entry in manifest.corpusFileDigests');
+  // Verify EVERY pinned file in corpusFileDigests up front so missing or altered
+  // corpus files can never be silently skipped.
+  for (const [rel, expected] of digestEntries) {
+    const fullPath = path.join(nodeRoot, rel);
+    assert.ok(fs.existsSync(fullPath), `Missing pinned upstream corpus file: ${rel}`);
+    const actual = sha256File(fullPath);
+    assert.equal(
+      actual,
+      expected,
+      `Upstream corpus SHA-256 mismatch for ${rel}: expected ${expected}, got ${actual}`,
+    );
+  }
   for (const item of candidates) {
     const rel = `test/parallel/${item.filename}`;
     assert.ok(rel in digests, `Missing corpusFileDigests entry for ${rel}`);
-    const actual = sha256File(item.fullPath);
-    assert.equal(
-      actual,
-      digests[rel],
-      `Upstream corpus SHA-256 mismatch for ${rel}: expected ${digests[rel]}, got ${actual}`,
-    );
   }
 }
 
@@ -1002,23 +1135,42 @@ async function main() {
   if (values.mode === 'gate' && !values.all) {
     const expectedPassSet = new Set(manifest.expectedPass || []);
     const expectedSkipSet = new Set(manifest.expectedRuntimeSkip || []);
-    // Verify manifest covers all candidates (when unfiltered).
+    // Verify manifest covers all candidates and every expectedPass/expectedRuntimeSkip
+    // entry is actually classified and scheduled (when unfiltered).
     if (!values.module && !filterRe) {
+      const candidateNames = new Set(candidates.map((c) => c.filename));
       const expectedFailMap = manifest.expectedFail || {};
+      const excludedVacuousMap = manifest.excludedVacuous || {};
       const missing = candidates
         .map((c) => c.filename)
         .filter(
-          (f) => !expectedPassSet.has(f) && !(f in expectedFailMap) && !expectedSkipSet.has(f),
+          (f) =>
+            !expectedPassSet.has(f) &&
+            !(f in expectedFailMap) &&
+            !(f in excludedVacuousMap) &&
+            !expectedSkipSet.has(f),
         );
       assert.equal(
         missing.length,
         0,
         `Unclassified test/parallel candidates (${missing.length}): ${missing.slice(0, 10).join(', ')}`,
       );
+      const missingExpected = [
+        ...manifest.expectedPass.filter((f) => !candidateNames.has(f)),
+        ...manifest.expectedRuntimeSkip.filter((f) => !candidateNames.has(f)),
+      ];
+      assert.equal(
+        missingExpected.length,
+        0,
+        `Missing expectedPass/expectedRuntimeSkip files in corpus (${missingExpected.length}): ${missingExpected.slice(0, 10).join(', ')}`,
+      );
     }
     toRun = candidates.filter(
       (c) => expectedPassSet.has(c.filename) || expectedSkipSet.has(c.filename),
     );
+  } else if (values.mode === 'gate' && values.all) {
+    const excludedVacuousMap = manifest.excludedVacuous || {};
+    toRun = candidates.filter((c) => !(c.filename in excludedVacuousMap));
   }
 
   const concurrency = Math.max(1, Number(values.concurrency) || 4);
@@ -1137,6 +1289,24 @@ async function main() {
       }
       process.exitCode = 1;
       return;
+    }
+    if (!values.module && !filterRe && !values.all) {
+      assert.equal(
+        results.length,
+        toRun.length,
+        `Executed test count mismatch: expected ${toRun.length}, got ${results.length}`,
+      );
+      assert.equal(
+        passCount,
+        expectedPassSet.size,
+        `expectedPass count mismatch: expected ${expectedPassSet.size}, got ${passCount}`,
+      );
+      assert.equal(
+        skipCount,
+        expectedSkipSet.size,
+        `expectedRuntimeSkip count mismatch: expected ${expectedSkipSet.size}, got ${skipCount}`,
+      );
+      assert.equal(failCount, 0, `Unexpected gate failures: ${failCount}`);
     }
     if (values.all) {
       const expectedFailMap = manifest.expectedFail || {};

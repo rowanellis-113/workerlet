@@ -44,6 +44,14 @@ test('manifest.json schema and disjoint classification sets', () => {
     );
     seen.add(file);
   }
+  if (manifest.excludedVacuous !== undefined) {
+    assert.equal(typeof manifest.excludedVacuous, 'object');
+    for (const [file, reason] of Object.entries(manifest.excludedVacuous)) {
+      assert.ok(!seen.has(file), `overlap with excludedVacuous: ${file}`);
+      assert.ok(typeof reason === 'string' && reason.length > 0, `empty reason for ${file}`);
+      seen.add(file);
+    }
+  }
 
   assert.equal(typeof manifest.corpusFileDigests, 'object');
   assert.match(manifest.corpusFileDigests.LICENSE, /^[0-9a-f]{64}$/);

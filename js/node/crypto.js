@@ -222,6 +222,10 @@ export function initNodeCryptoModule(P, native, globalsState) {
         encoding = undefined;
       }
       const st = ensureStreamMixin(this, flushFn, writeFn);
+      if (st.destroyed) {
+        if (typeof cb === 'function') cb();
+        return this;
+      }
       if (chunk !== undefined) {
         if (!this.write(chunk, encoding) && st.errored) {
           if (typeof cb === 'function') cb(st.errored);
@@ -257,12 +261,15 @@ export function initNodeCryptoModule(P, native, globalsState) {
       st.chunks = [];
       return typeof all[0] === 'string' ? P.arrayJoin(all, '') : Buffer.concat(all);
     };
-    proto.pipe = function pipe(dest) {
+    proto.pipe = function pipe(dest, options) {
       const st = ensureStreamMixin(this, flushFn, writeFn);
+      const shouldEnd = P.getOpt(options, 'end') !== false;
       this.on('data', (chunk) => dest.write(chunk));
-      this.on('end', () => dest.end());
-      if (st.ended && st.chunks.length === 0) {
-        native.enqueueNextTick(() => dest.end());
+      if (shouldEnd) {
+        this.on('end', () => dest.end());
+        if (st.ended && st.chunks.length === 0) {
+          native.enqueueNextTick(() => dest.end());
+        }
       }
       return dest;
     };
@@ -439,8 +446,8 @@ export function initNodeCryptoModule(P, native, globalsState) {
 
   // ---- Cipheriv / Decipheriv ----
   function parseAuthTagLengthOpt(options) {
-    if (!options || options.authTagLength === undefined) return 0;
-    const tl = options.authTagLength;
+    const tl = P.getOpt(options, 'authTagLength');
+    if (tl === undefined) return 0;
     if (typeof tl !== 'number' || !numberIsInteger(tl) || tl <= 0) {
       throw createNodeError(
         'ERR_CRYPTO_INVALID_AUTH_TAG',
@@ -460,8 +467,8 @@ export function initNodeCryptoModule(P, native, globalsState) {
     this._outEncoding = undefined;
   }
   Cipheriv.prototype.setAAD = function setAAD(buffer, options) {
-    const plaintextLen =
-      options && typeof options.plaintextLength === 'number' ? options.plaintextLength : -1;
+    const optLen = P.getOpt(options, 'plaintextLength');
+    const plaintextLen = typeof optLen === 'number' ? optLen : -1;
     native.cryptoCipherSetAAD(this._handle, toBytes(buffer), plaintextLen);
     return this;
   };
@@ -506,8 +513,8 @@ export function initNodeCryptoModule(P, native, globalsState) {
     this._outEncoding = undefined;
   }
   Decipheriv.prototype.setAAD = function setAAD(buffer, options) {
-    const plaintextLen =
-      options && typeof options.plaintextLength === 'number' ? options.plaintextLength : -1;
+    const optLen = P.getOpt(options, 'plaintextLength');
+    const plaintextLen = typeof optLen === 'number' ? optLen : -1;
     native.cryptoCipherSetAAD(this._handle, toBytes(buffer), plaintextLen);
     return this;
   };

@@ -17,7 +17,12 @@ export function initNodeCoreModules(P, native, globalsState) {
     globalsState.bufferModule,
     globalsState.processModule.default,
   );
-  const eventsModule = createEventsModule(P, utilModule);
+  const eventsModule = createEventsModule(
+    P,
+    utilModule,
+    native,
+    globalsState.processModule.default,
+  );
   const { urlModule, querystringModule } = createUrlAndQsModules(P);
   const { assertModule, assertStrictModule, stringDecoderModule } = createAssertAndDecoderModules(
     P,
@@ -32,7 +37,7 @@ export function initNodeCoreModules(P, native, globalsState) {
     perfHooksModule,
   } = createObservableModules(P, native, globalsState);
   const { moduleModule, netModule, osModule, ttyModule, consoleModule, constantsModule } =
-    createMiscModules(P, native, globalsState);
+    createMiscModules(P, native, globalsState, utilModule);
 
   return {
     __proto__: null,

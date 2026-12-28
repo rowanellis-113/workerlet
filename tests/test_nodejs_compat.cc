@@ -12,11 +12,13 @@
 #include "host/policy_compiler.h"
 #include "host/secret_snapshot.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -2115,6 +2117,7 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
         import assert from 'node:assert';
         import bufferMod, { Buffer } from 'node:buffer';
         import dc from 'node:diagnostics_channel';
+        import eventsMod from 'node:events';
         import stream, { Readable, Writable, Duplex } from 'node:stream';
         import util from 'node:util';
         import zlib from 'node:zlib';
@@ -2155,6 +2158,15 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
                     await new Promise((r) => z2.close(() => { closedCount++; r(); }));
                     await new Promise((r) => z2.close(() => { closedCount++; r(); }));
                     assert.strictEqual(closedCount, 2);
+                    // 1-byte Unzip EOF must fail with Z_DATA_ERROR (PR31-RA-P2-1)
+                    const uz = zlib.createUnzip();
+                    const uzErr = await new Promise((resolve) => {
+                        uz.once('error', resolve);
+                        uz.once('end', () => resolve(null));
+                        uz.write(Buffer.from([0x1f]));
+                        uz.end();
+                    });
+                    assert.ok(uzErr && uzErr.code === 'Z_DATA_ERROR', '1-byte Unzip EOF must emit Z_DATA_ERROR');
 
                     // 2. Readable.push() inside _read() must not spin infinitely
                     let produced = 0;
@@ -2181,22 +2193,41 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
                     d0.destroy();
                     d1.destroy();
 
-                    // 4. util.inspect(Buffer) circular + large buffer safety
+                    // 4. util.inspect(Buffer) circular + large buffer + revoked Proxy safety
                     const cb = Buffer.from('ab');
                     cb.self = cb;
                     assert.ok(util.inspect(cb).includes('[Circular]'));
                     const big = Buffer.alloc(1024 * 1024);
+                    big.extraTag = 'kept';
                     const bigStr = util.inspect(big);
                     assert.ok(bigStr.includes('more bytes'));
+                    assert.ok(bigStr.includes('extraTag'));
+                    const rev = Proxy.revocable({}, {});
+                    rev.revoke();
+                    assert.strictEqual(util.inspect(rev.proxy), '<Revoked Proxy>');
 
-                    // 5. Writable[Symbol.hasInstance] for Duplex
+                    // 5. Writable[Symbol.hasInstance] receiver check + Buffer.lastIndexOf edge cases
+                    class SubW1 extends Writable {}
+                    class SubW2 extends Writable {}
                     assert.strictEqual(new Duplex() instanceof Writable, true);
+                    assert.strictEqual(new SubW1() instanceof Writable, true);
+                    assert.strictEqual(new SubW1() instanceof SubW2, false);
+                    assert.strictEqual(new Duplex() instanceof SubW2, false);
+                    assert.strictEqual(Buffer.from('abc').lastIndexOf('c', -Infinity), -1);
+                    assert.strictEqual(Buffer.from('abc').lastIndexOf(''), 3);
+                    assert.strictEqual(Buffer.alloc(0).lastIndexOf(''), 0);
 
-                    // 6. Per-request mutable overrides + unref timer + shared timer for req2
+                    // 6. Per-request mutable overrides + process listener isolation + unref timer
                     bufferMod.INSPECT_MAX_BYTES = 2;
                     stream.setDefaultHighWaterMark(false, 4096);
+                    eventsMod.EventEmitter.defaultMaxListeners = 42;
+                    eventsMod.EventEmitter.captureRejections = true;
                     assert.strictEqual(bufferMod.INSPECT_MAX_BYTES, 2);
                     assert.strictEqual(stream.getDefaultHighWaterMark(false), 4096);
+                    assert.strictEqual(eventsMod.EventEmitter.defaultMaxListeners, 42);
+                    assert.strictEqual(eventsMod.EventEmitter.captureRejections, true);
+                    process.on('uncaughtException', () => {});
+                    assert.strictEqual(process.listenerCount('uncaughtException'), 1);
                     const unrefT = setTimeout(() => {}, 60000);
                     unrefT.unref();
                     assert.strictEqual(unrefT.hasRef(), false);
@@ -2217,9 +2248,12 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
                     return new Response('ok1');
                 }
                 if (url.pathname === '/req2') {
-                    // Per-request overrides from /req1 must NOT leak into /req2
+                    // Per-request overrides and process listeners from /req1 must NOT leak into /req2
                     assert.strictEqual(bufferMod.INSPECT_MAX_BYTES, 50);
                     assert.strictEqual(stream.getDefaultHighWaterMark(false), 16384);
+                    assert.strictEqual(eventsMod.EventEmitter.defaultMaxListeners, 10);
+                    assert.strictEqual(eventsMod.EventEmitter.captureRejections, false);
+                    assert.strictEqual(process.listenerCount('uncaughtException'), 0);
                     // Cross-request refresh() on /req1's timer must be a safe no-op
                     if (sharedTimer) sharedTimer.refresh();
                     await new Promise((r2) => setTimeout(r2, 30));
@@ -2240,6 +2274,34 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
     require(st1 == 200 && body1 == "ok1", "PR31 /req1 failed: " + body1);
     auto [st2, body2] = sess.send_request(2, "GET", "http://local/req2");
     require(st2 == 200 && body2 == "ok2", "PR31 /req2 isolation failed: " + body2);
+
+    // Non-Module-Worker (classic globalThis.fetch handler) C-level .unref() check (PR31-RA-P2-6):
+    // sleep 40 ms past the 20 ms terminal-continuation poison window and verify the Worker
+    // remains healthy for a follow-up request.
+    const char* non_module_src = R"JS(
+        async function fetch(request) {
+            const url = new URL(request.url);
+            if (url.pathname === '/unref') {
+                const t = setTimeout(() => {}, 60000);
+                t.unref();
+                if (t.hasRef() !== false) {
+                    return new Response('still-ref', { status: 500 });
+                }
+                return new Response('unref-ok');
+            }
+            return new Response('alive-ok');
+        }
+    )JS";
+    WorkerSession classic_sess;
+    spawn_worker(worker_path, non_module_src, WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT, false, {},
+                 &classic_sess);
+    require(classic_sess.ready, "PR31 non-module worker failed READY: " + classic_sess.error);
+    auto [cst1, cbody1] = classic_sess.send_request(1, "GET", "http://local/unref");
+    require(cst1 == 200 && cbody1 == "unref-ok", "PR31 non-module /unref failed: " + cbody1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    auto [cst2, cbody2] = classic_sess.send_request(2, "GET", "http://local/alive");
+    require(cst2 == 200 && cbody2 == "alive-ok",
+            "PR31 non-module worker poisoned after unref(): " + cbody2);
 }
 
 } // namespace

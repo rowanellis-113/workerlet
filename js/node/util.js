@@ -104,9 +104,21 @@ export function createUtilModules(P, native, bufferModule, processObj) {
     if (t === 'bigint') return `${val}n`;
     if (t === 'symbol') return P.String(val);
     if (t === 'string') return jsonStringify(val);
+    if (types.isProxy(val)) {
+      try {
+        objectGetPrototypeOf(val);
+      } catch {
+        return '<Revoked Proxy>';
+      }
+    }
     if (t === 'function') {
-      const name = val.name ? `: ${val.name}` : '';
-      return `[Function${name}]`;
+      let fnName = '';
+      try {
+        fnName = val.name ? `: ${val.name}` : '';
+      } catch {
+        fnName = '';
+      }
+      return `[Function${fnName}]`;
     }
     if (setHas(seen, val)) return '[Circular]';
     if (typeof val[symCustomInspect] === 'function') {
@@ -140,16 +152,12 @@ export function createUtilModules(P, native, bufferModule, processObj) {
         arrayPush(parts, `... ${rem} more byte${rem === 1 ? '' : 's'}`);
       }
       const extras = [];
-      if (val.length <= 4096 && depth <= maxDepth) {
+      if (depth <= maxDepth) {
         setAdd(seen, val);
         try {
-          const extraKeys = objectKeys(val);
-          for (let i = 0; i < extraKeys.length; i++) {
+          const extraKeys = native.getNonIndexOwnKeys(val);
+          for (let i = 0; i < extraKeys.length && i < 100; i++) {
             const k = extraKeys[i];
-            const idx = P.Number(k);
-            if (P.numberIsInteger(idx) && idx >= 0 && idx < val.length && P.String(idx) === k) {
-              continue;
-            }
             arrayPush(extras, `${k}: ${inspectValue(val[k], depth + 1, maxDepth, seen)}`);
           }
         } finally {
@@ -222,7 +230,8 @@ export function createUtilModules(P, native, bufferModule, processObj) {
   }
 
   function inspect(value, options) {
-    const maxDepth = options && typeof options.depth === 'number' ? options.depth : 2;
+    const optDepth = P.getOpt(options, 'depth');
+    const maxDepth = typeof optDepth === 'number' ? optDepth : 2;
     return inspectValue(value, 0, maxDepth, new SetCtor());
   }
   inspect.custom = symCustomInspect;
@@ -304,7 +313,9 @@ export function createUtilModules(P, native, bufferModule, processObj) {
   }
 
   function format(...args) {
-    return args.length === 0 ? '' : formatWithOptions({}, ...args);
+    return args.length === 0
+      ? ''
+      : reflectApply(formatWithOptions, undefined, P.arrayConcat([{}], args));
   }
 
   function inherits(ctor, superCtor) {
@@ -409,7 +420,7 @@ export function createUtilModules(P, native, bufferModule, processObj) {
       const envVal = processObj && processObj.env ? processObj.env.NODE_DEBUG : '';
       if (envVal && P.stringIncludes(stringToUpperCase(envVal), key)) {
         if (P.console && typeof P.console.error === 'function') {
-          P.console.error(`${key}: ${format(...args)}`);
+          P.console.error(`${key}: ${reflectApply(format, undefined, args)}`);
         }
       }
     };

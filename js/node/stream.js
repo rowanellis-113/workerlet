@@ -298,19 +298,18 @@ export function initNodeStreamModules(P, native, globalsState) {
     st.encoding = norm;
     const SDCtor = getStringDecoderCtor();
     st.decoder = SDCtor ? new SDCtor(norm) : null;
-    // PR31-P2-5: transcode any pre-buffered Buffer chunks into the new encoding.
+    // PR31-RA-P2-2: transcode and concatenate pre-buffered Buffer chunks into the new encoding.
     if (st.buffer.length > 0 && !st.objectMode) {
-      const transcoded = [];
+      let combined = '';
       for (let i = 0; i < st.buffer.length; i++) {
         const entry = st.buffer[i];
         if (Buffer.isBuffer(entry)) {
-          const text = st.decoder ? st.decoder.write(entry) : entry.toString(norm);
-          if (text.length > 0) arrayPush(transcoded, text);
+          combined += st.decoder ? st.decoder.write(entry) : entry.toString(norm);
         } else {
-          arrayPush(transcoded, entry);
+          combined += P.String(entry);
         }
       }
-      st.buffer = transcoded;
+      st.buffer = combined.length > 0 ? [combined] : [];
     }
     return this;
   };
@@ -332,6 +331,7 @@ export function initNodeStreamModules(P, native, globalsState) {
 
   Readable.prototype.push = function push(chunk, encoding) {
     const st = this._readableState;
+    st.reading = false;
     if (chunk === null) {
       if (st.decoder) {
         const tail = st.decoder.end();
@@ -378,16 +378,24 @@ export function initNodeStreamModules(P, native, globalsState) {
         );
         return false;
       }
+      if (item === undefined || item.length === 0) {
+        return this.readableLength < st.highWaterMark;
+      }
     }
-    // PR31-P0-4: never take the direct synchronous emit shortcut while inside _read()
-    // or when highWaterMark === 0, preventing infinite synchronous push() loops.
-    if (st.flowing && st.buffer.length === 0 && !st.reading && st.highWaterMark > 0) {
+    // PR31-RA-P1-3: allow direct flowing emission even when highWaterMark === 0
+    // (as long as we are not synchronously inside _read() or a scheduled resume),
+    // preventing highWaterMark: 0 flowing streams from deadlocking.
+    if (st.flowing && st.buffer.length === 0 && !st.sync && !st.resumeScheduled) {
       st.didRead = true;
       this.emit('data', item);
-      if (st.flowing && !st.reading && !this.destroyed && !st.ended) {
-        native.enqueueNextTick(() => this._flow());
+      if (st.flowing && !st.sync && !this.destroyed && !st.ended && !st.resumeScheduled) {
+        st.resumeScheduled = true;
+        native.enqueueNextTick(() => {
+          st.resumeScheduled = false;
+          this._flow();
+        });
       }
-      return true;
+      return this.readableLength < st.highWaterMark || (st.flowing && this.readableLength === 0);
     }
     arrayPush(st.buffer, item);
     if (this.listenerCount('readable') > 0) {
@@ -408,8 +416,16 @@ export function initNodeStreamModules(P, native, globalsState) {
         const b = viewToBuffer(chunk);
         item = st.encoding ? b.toString(st.encoding) : b;
       }
+      if (item === undefined || item.length === 0) return;
     }
     arrayUnshift(st.buffer, item);
+    if (st.flowing && !st.sync && !st.resumeScheduled && !this.destroyed) {
+      st.resumeScheduled = true;
+      native.enqueueNextTick(() => {
+        st.resumeScheduled = false;
+        this._flow();
+      });
+    }
   };
 
   Readable.prototype._emitEnd = function _emitEnd() {
@@ -434,10 +450,11 @@ export function initNodeStreamModules(P, native, globalsState) {
     const st = this._readableState;
     if (st.reading || st.ended || this.destroyed) return;
     st.reading = true;
+    st.sync = true;
     try {
       this._read(st.highWaterMark);
     } finally {
-      st.reading = false;
+      st.sync = false;
     }
   };
 
@@ -661,8 +678,23 @@ export function initNodeStreamModules(P, native, globalsState) {
     if (ev === 'data' && this._readableState.flowing !== false) {
       this.resume();
     } else if (ev === 'readable') {
-      this._readableState.readableListening = true;
-      this._readableState.needReadable = true;
+      const st = this._readableState;
+      st.readableListening = true;
+      st.needReadable = true;
+      if (st.flowing) st.flowing = false;
+      native.enqueueNextTick(() => {
+        if (this.destroyed || this.listenerCount('readable') === 0) return;
+        if (st.buffer.length > 0) {
+          if (!st.emittedReadable) {
+            st.emittedReadable = true;
+            this.emit('readable');
+          }
+        } else if (st.ended && !st.endEmitted) {
+          this._emitEnd();
+        } else if (!st.reading && !st.ended) {
+          this.read(0);
+        }
+      });
     }
     return this;
   };
@@ -755,6 +787,8 @@ export function initNodeStreamModules(P, native, globalsState) {
   };
 
   // ---- Readable functional helpers (Node 18+ iterator operators, non-enumerable & non-constructible) ----
+  const noop = () => {};
+
   function parseOperatorOptions(options) {
     if (options === undefined || options === null) return { signal: undefined, concurrency: 1 };
     if (typeof options !== 'object') throw invalidArgType('options', 'Object', options);
@@ -768,139 +802,326 @@ export function initNodeStreamModules(P, native, globalsState) {
     let concurrency = 1;
     if (conc !== undefined) {
       if (typeof conc !== 'number') throw invalidArgType('options.concurrency', 'number', conc);
-      if (!P.numberIsInteger(conc) || conc < 1) {
+      if (!P.numberIsFinite(conc) || conc < 1) {
         throw createNodeError(
           'ERR_OUT_OF_RANGE',
           `The value of "options.concurrency" is out of range. It must be >= 1. Received ${conc}`,
           RangeErrorCtor,
         );
       }
-      concurrency = conc;
+      concurrency = P.mathFloor(conc);
     }
     return { signal, concurrency };
   }
 
-  function checkOperatorSignal(signal) {
-    if (signal && signal.aborted) throw createAbortError(signal);
+  function toLimitInt(limit) {
+    const num = P.Number(limit);
+    if (P.numberIsNaN(num) || num === 0) return 0;
+    if (num === Infinity) return Infinity;
+    if (num < 0) {
+      throw createNodeError(
+        'ERR_OUT_OF_RANGE',
+        `The value of "limit" is out of range. It must be >= 0. Received ${limit}`,
+        RangeErrorCtor,
+      );
+    }
+    return P.mathTrunc(num);
+  }
+
+  function createAbortScope(signal, onAbortNotify) {
+    const ac = new P.AbortController();
+    let abortReject = null;
+    let abortedErr = null;
+    let hasAborted = false;
+    const abortPromise = signal
+      ? new PromiseCtor((_, reject) => {
+          abortReject = reject;
+        })
+      : null;
+    if (abortPromise) P.promiseThen(abortPromise, noop, noop);
+
+    const onAbort = () => {
+      if (hasAborted) return;
+      hasAborted = true;
+      abortedErr = createAbortError(signal);
+      if (!ac.signal.aborted) ac.abort(abortedErr);
+      if (abortReject) abortReject(abortedErr);
+      if (onAbortNotify) onAbortNotify();
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+      } else if (typeof signal.addEventListener === 'function') {
+        signal.addEventListener('abort', onAbort, { __proto__: null, once: true });
+      }
+    }
+    return {
+      signal: ac.signal,
+      check() {
+        if (hasAborted) throw abortedErr;
+        if (signal && signal.aborted) {
+          onAbort();
+          throw abortedErr;
+        }
+      },
+      race(promise) {
+        if (!abortPromise) return promise;
+        if (hasAborted) {
+          P.promiseThen(promise, noop, noop);
+          return P.promiseReject(abortedErr);
+        }
+        P.promiseThen(promise, noop, noop);
+        return new PromiseCtor((resolve, reject) => {
+          P.promiseThen(promise, resolve, reject);
+          P.promiseThen(abortPromise, noop, reject);
+        });
+      },
+      cleanup() {
+        if (signal && typeof signal.removeEventListener === 'function') {
+          signal.removeEventListener('abort', onAbort);
+        }
+        if (!ac.signal.aborted) ac.abort();
+      },
+    };
+  }
+
+  // Bounded FIFO concurrent executor honoring { concurrency, signal }.
+  async function* runConcurrentOperator(self, fn, signal, concurrency) {
+    let wake = null;
+    const notify = () => {
+      if (wake) {
+        const w = wake;
+        wake = null;
+        w();
+      }
+    };
+    const scope = createAbortScope(signal, notify);
+    let iter = null;
+    let stopped = false;
+    let sourceDone = false;
+    let pulling = false;
+    let hasSourceErr = false;
+    let sourceErr = null;
+    const pending = [];
+
+    function pump() {
+      while (!stopped && !sourceDone && !pulling && pending.length < concurrency) {
+        pulling = true;
+        let nextP;
+        try {
+          nextP = P.promiseResolve(iter.next());
+        } catch (e) {
+          pulling = false;
+          hasSourceErr = true;
+          sourceErr = e;
+          sourceDone = true;
+          notify();
+          return;
+        }
+        P.promiseThen(
+          nextP,
+          (step) => {
+            pulling = false;
+            if (stopped) return;
+            if (step.done) {
+              sourceDone = true;
+              notify();
+              return;
+            }
+            const entry = {
+              chunk: step.value,
+              done: false,
+              rejected: false,
+              value: undefined,
+              err: undefined,
+            };
+            arrayPush(pending, entry);
+            let p;
+            try {
+              p = P.promiseResolve(fn(step.value, { signal: scope.signal }));
+            } catch (e) {
+              p = P.promiseReject(e);
+            }
+            P.promiseThen(
+              p,
+              (v) => {
+                entry.value = v;
+                entry.done = true;
+                notify();
+              },
+              (e) => {
+                entry.err = e;
+                entry.rejected = true;
+                entry.done = true;
+                notify();
+              },
+            );
+            pump();
+          },
+          (e) => {
+            pulling = false;
+            hasSourceErr = true;
+            sourceErr = e;
+            sourceDone = true;
+            notify();
+          },
+        );
+      }
+    }
+
+    try {
+      scope.check();
+      iter = self[symAsyncIterator]();
+      pump();
+      while (true) {
+        scope.check();
+        if (pending.length > 0 && pending[0].done) {
+          const item = arrayShift(pending);
+          pump();
+          if (item.rejected) throw item.err;
+          yield item;
+          continue;
+        }
+        if (pending.length === 0 && sourceDone) {
+          if (hasSourceErr) throw sourceErr;
+          return;
+        }
+        await new PromiseCtor((resolve) => {
+          wake = resolve;
+        });
+      }
+    } finally {
+      stopped = true;
+      scope.cleanup();
+      if (iter && typeof iter.return === 'function') {
+        try {
+          P.promiseThen(P.promiseResolve(iter.return()), noop, noop);
+        } catch {
+          // ignore iterator return errors during teardown
+        }
+      }
+      if (!self.destroyed && !self._readableState.endEmitted) self.destroy();
+    }
   }
 
   const readableOperators = {
     async toArray(options) {
       const { signal } = parseOperatorOptions(options);
-      checkOperatorSignal(signal);
+      const scope = createAbortScope(signal);
       const result = [];
+      let iter = null;
       try {
-        for await (const chunk of this) {
-          checkOperatorSignal(signal);
-          arrayPush(result, chunk);
+        scope.check();
+        iter = this[symAsyncIterator]();
+        while (true) {
+          const step = await scope.race(iter.next());
+          scope.check();
+          if (step.done) break;
+          arrayPush(result, step.value);
         }
       } finally {
+        scope.cleanup();
+        if (iter && typeof iter.return === 'function') {
+          try {
+            P.promiseThen(P.promiseResolve(iter.return()), noop, noop);
+          } catch {}
+        }
         if (!this.destroyed && !this._readableState.endEmitted) this.destroy();
       }
       return result;
     },
     async forEach(fn, options) {
       if (typeof fn !== 'function') throw invalidArgType('fn', 'function', fn);
-      const { signal } = parseOperatorOptions(options);
-      checkOperatorSignal(signal);
-      try {
-        for await (const chunk of this) {
-          checkOperatorSignal(signal);
-          await fn(chunk, { signal });
-        }
-      } finally {
-        if (!this.destroyed && !this._readableState.endEmitted) this.destroy();
+      const { signal, concurrency } = parseOperatorOptions(options);
+      for await (const _item of runConcurrentOperator(this, fn, signal, concurrency)) {
+        // consumed for side effects
       }
     },
     map(fn, options) {
       if (typeof fn !== 'function') throw invalidArgType('fn', 'function', fn);
-      const { signal } = parseOperatorOptions(options);
+      const { signal, concurrency } = parseOperatorOptions(options);
       const self = this;
       return Readable.from(
         (async function* () {
-          try {
-            checkOperatorSignal(signal);
-            for await (const chunk of self) {
-              checkOperatorSignal(signal);
-              yield await fn(chunk, { signal });
-            }
-          } finally {
-            if (!self.destroyed && !self._readableState.endEmitted) self.destroy();
+          for await (const item of runConcurrentOperator(self, fn, signal, concurrency)) {
+            yield item.value;
           }
         })(),
       );
     },
     filter(fn, options) {
       if (typeof fn !== 'function') throw invalidArgType('fn', 'function', fn);
-      const { signal } = parseOperatorOptions(options);
+      const { signal, concurrency } = parseOperatorOptions(options);
       const self = this;
       return Readable.from(
         (async function* () {
-          try {
-            checkOperatorSignal(signal);
-            for await (const chunk of self) {
-              checkOperatorSignal(signal);
-              if (await fn(chunk, { signal })) yield chunk;
-            }
-          } finally {
-            if (!self.destroyed && !self._readableState.endEmitted) self.destroy();
+          for await (const item of runConcurrentOperator(self, fn, signal, concurrency)) {
+            if (item.value) yield item.chunk;
           }
         })(),
       );
     },
     take(limit, options) {
-      if (typeof limit !== 'number') throw invalidArgType('limit', 'number', limit);
-      if (P.numberIsNaN(limit) || limit < 0) {
-        throw createNodeError(
-          'ERR_OUT_OF_RANGE',
-          `The value of "limit" is out of range. It must be >= 0. Received ${limit}`,
-          RangeErrorCtor,
-        );
-      }
+      const maxCount = toLimitInt(limit);
       const { signal } = parseOperatorOptions(options);
       const self = this;
       return Readable.from(
         (async function* () {
+          const scope = createAbortScope(signal);
+          let iter = null;
           try {
-            checkOperatorSignal(signal);
-            if (limit === 0) return;
+            scope.check();
+            if (maxCount === 0) return;
+            iter = self[symAsyncIterator]();
             let count = 0;
-            for await (const chunk of self) {
-              checkOperatorSignal(signal);
-              yield chunk;
-              if (++count >= limit) return;
+            while (true) {
+              const step = await scope.race(iter.next());
+              scope.check();
+              if (step.done) return;
+              yield step.value;
+              if (++count >= maxCount) return;
             }
           } finally {
+            scope.cleanup();
+            if (iter && typeof iter.return === 'function') {
+              try {
+                P.promiseThen(P.promiseResolve(iter.return()), noop, noop);
+              } catch {}
+            }
             if (!self.destroyed && !self._readableState.endEmitted) self.destroy();
           }
         })(),
       );
     },
     drop(limit, options) {
-      if (typeof limit !== 'number') throw invalidArgType('limit', 'number', limit);
-      if (P.numberIsNaN(limit) || limit < 0) {
-        throw createNodeError(
-          'ERR_OUT_OF_RANGE',
-          `The value of "limit" is out of range. It must be >= 0. Received ${limit}`,
-          RangeErrorCtor,
-        );
-      }
+      const skipCount = toLimitInt(limit);
       const { signal } = parseOperatorOptions(options);
       const self = this;
       return Readable.from(
         (async function* () {
+          const scope = createAbortScope(signal);
+          let iter = null;
           try {
-            checkOperatorSignal(signal);
+            scope.check();
+            iter = self[symAsyncIterator]();
             let skipped = 0;
-            for await (const chunk of self) {
-              checkOperatorSignal(signal);
-              if (skipped < limit) {
+            while (true) {
+              const step = await scope.race(iter.next());
+              scope.check();
+              if (step.done) return;
+              if (skipped < skipCount) {
                 skipped++;
                 continue;
               }
-              yield chunk;
+              yield step.value;
             }
           } finally {
+            scope.cleanup();
+            if (iter && typeof iter.return === 'function') {
+              try {
+                P.promiseThen(P.promiseResolve(iter.return()), noop, noop);
+              } catch {}
+            }
             if (!self.destroyed && !self._readableState.endEmitted) self.destroy();
           }
         })(),
@@ -910,20 +1131,32 @@ export function initNodeStreamModules(P, native, globalsState) {
       if (typeof fn !== 'function') throw invalidArgType('fn', 'function', fn);
       const hasAccArg = arguments.length >= 2;
       const { signal } = parseOperatorOptions(options);
-      checkOperatorSignal(signal);
+      const scope = createAbortScope(signal);
       let hasAcc = hasAccArg;
       let acc = initialValue;
+      let iter = null;
       try {
-        for await (const chunk of this) {
-          checkOperatorSignal(signal);
+        scope.check();
+        iter = this[symAsyncIterator]();
+        while (true) {
+          const step = await scope.race(iter.next());
+          scope.check();
+          if (step.done) break;
           if (!hasAcc) {
-            acc = chunk;
+            acc = step.value;
             hasAcc = true;
           } else {
-            acc = await fn(acc, chunk, { signal });
+            acc = await scope.race(P.promiseResolve(fn(acc, step.value, { signal: scope.signal })));
+            scope.check();
           }
         }
       } finally {
+        scope.cleanup();
+        if (iter && typeof iter.return === 'function') {
+          try {
+            P.promiseThen(P.promiseResolve(iter.return()), noop, noop);
+          } catch {}
+        }
         if (!this.destroyed && !this._readableState.endEmitted) this.destroy();
       }
       if (!hasAcc) {
@@ -933,43 +1166,25 @@ export function initNodeStreamModules(P, native, globalsState) {
     },
     async some(fn, options) {
       if (typeof fn !== 'function') throw invalidArgType('fn', 'function', fn);
-      const { signal } = parseOperatorOptions(options);
-      checkOperatorSignal(signal);
-      try {
-        for await (const chunk of this) {
-          checkOperatorSignal(signal);
-          if (await fn(chunk, { signal })) return true;
-        }
-      } finally {
-        if (!this.destroyed && !this._readableState.endEmitted) this.destroy();
+      const { signal, concurrency } = parseOperatorOptions(options);
+      for await (const item of runConcurrentOperator(this, fn, signal, concurrency)) {
+        if (item.value) return true;
       }
       return false;
     },
     async find(fn, options) {
       if (typeof fn !== 'function') throw invalidArgType('fn', 'function', fn);
-      const { signal } = parseOperatorOptions(options);
-      checkOperatorSignal(signal);
-      try {
-        for await (const chunk of this) {
-          checkOperatorSignal(signal);
-          if (await fn(chunk, { signal })) return chunk;
-        }
-      } finally {
-        if (!this.destroyed && !this._readableState.endEmitted) this.destroy();
+      const { signal, concurrency } = parseOperatorOptions(options);
+      for await (const item of runConcurrentOperator(this, fn, signal, concurrency)) {
+        if (item.value) return item.chunk;
       }
       return undefined;
     },
     async every(fn, options) {
       if (typeof fn !== 'function') throw invalidArgType('fn', 'function', fn);
-      const { signal } = parseOperatorOptions(options);
-      checkOperatorSignal(signal);
-      try {
-        for await (const chunk of this) {
-          checkOperatorSignal(signal);
-          if (!(await fn(chunk, { signal }))) return false;
-        }
-      } finally {
-        if (!this.destroyed && !this._readableState.endEmitted) this.destroy();
+      const { signal, concurrency } = parseOperatorOptions(options);
+      for await (const item of runConcurrentOperator(this, fn, signal, concurrency)) {
+        if (!item.value) return false;
       }
       return true;
     },
@@ -1006,6 +1221,7 @@ export function initNodeStreamModules(P, native, globalsState) {
       throw invalidArgType('iterable', 'Iterable', iterable);
     }
     const activeIter = asyncIter || syncIter;
+    let iterDone = false;
     let busy = false;
     r._read = function readFromIter() {
       if (busy) return;
@@ -1013,12 +1229,27 @@ export function initNodeStreamModules(P, native, globalsState) {
       (async () => {
         try {
           while (!r.destroyed && !r._readableState.ended) {
-            const step = asyncIter ? await asyncIter.next() : syncIter.next();
+            let step;
+            try {
+              step = asyncIter ? await asyncIter.next() : syncIter.next();
+            } catch (nextErr) {
+              iterDone = true;
+              throw nextErr;
+            }
             if (step.done) {
+              iterDone = true;
               r.push(null);
               break;
             }
-            if (!r.push(step.value)) break;
+            const val =
+              !asyncIter &&
+              step.value !== null &&
+              (typeof step.value === 'object' || typeof step.value === 'function') &&
+              typeof step.value.then === 'function'
+                ? await step.value
+                : step.value;
+            if (r.destroyed || r._readableState.ended) break;
+            if (!r.push(val)) break;
           }
         } catch (err) {
           r.destroy(err);
@@ -1028,7 +1259,8 @@ export function initNodeStreamModules(P, native, globalsState) {
       })();
     };
     r._destroy = function destroyFromIter(err, cb) {
-      if (activeIter && typeof activeIter.return === 'function') {
+      if (!iterDone && activeIter && typeof activeIter.return === 'function') {
+        iterDone = true;
         try {
           const ret = activeIter.return();
           if (ret && typeof ret.then === 'function') {
@@ -1174,8 +1406,9 @@ export function initNodeStreamModules(P, native, globalsState) {
   objectSetPrototypeOf(Writable, Stream);
   objectDefineProperty(Writable, symHasInstance, {
     value(instance) {
-      if (instance === null || typeof instance !== 'object') return false;
-      return P.objectIsPrototypeOf(Writable.prototype, instance) || instance._writableState != null;
+      if (P.fnHasInstance(this, instance)) return true;
+      if (this !== Writable) return false;
+      return instance !== null && typeof instance === 'object' && instance._writableState != null;
     },
     configurable: true,
   });
@@ -1256,19 +1489,23 @@ export function initNodeStreamModules(P, native, globalsState) {
     if (typeof cb === 'function') cb(err);
   };
 
-  Writable.prototype._destroyWritable = function _destroyWritable(err, currentCb, defer) {
+  Writable.prototype._destroyWritable = function _destroyWritable(err, currentCb, defer, hasErr) {
     if (this.destroyed) return this;
     this.destroyed = true;
     const st = this._writableState;
+    const hasError = hasErr === true || (err !== undefined && err !== null);
     st.destroyed = true;
     st.writing = false;
     st.needDrain = false;
     this.writable = false;
-    if (err && !st.errored) st.errored = err;
+    if (hasError && !st.hasErrored) {
+      st.hasErrored = true;
+      st.errored = err;
+    }
     if (this._readableState) {
       this._readableState.destroyed = true;
       this.readable = false;
-      if (err && !this._readableState.errored) this._readableState.errored = err;
+      if (hasError && !this._readableState.errored) this._readableState.errored = err;
     }
     if (this._transformState && this._transformState.writecb) {
       this._transformState.writecb = null;
@@ -1283,7 +1520,7 @@ export function initNodeStreamModules(P, native, globalsState) {
       st.destroyEmitted = true;
       const cbsToRun = st.pendingDestroyEndCbs || endCbs;
       st.pendingDestroyEndCbs = null;
-      if (err) {
+      if (hasError) {
         if (typeof currentCb === 'function') currentCb(err);
         for (let i = 0; i < queued.length; i++) {
           if (typeof queued[i].cb === 'function') queued[i].cb(err);
@@ -1292,9 +1529,10 @@ export function initNodeStreamModules(P, native, globalsState) {
           cbsToRun[i](err);
         }
       }
-      this._destroy(err || null, (dErr) => {
-        const finalErr = dErr || err;
-        if (finalErr) this.emit('error', finalErr);
+      this._destroy(hasError ? err : null, (dErr) => {
+        const hasDestroyErr = dErr !== undefined && dErr !== null;
+        if (hasDestroyErr) this.emit('error', dErr);
+        else if (hasError) this.emit('error', err);
         st.closed = true;
         if (this._readableState) this._readableState.closed = true;
         if (st.emitClose) this.emit('close');
@@ -1308,29 +1546,38 @@ export function initNodeStreamModules(P, native, globalsState) {
     return this;
   };
 
-  Writable.prototype._failWrite = function _failWrite(currentCb, err, defer) {
+  Writable.prototype._failWrite = function _failWrite(currentCb, err, defer, hasErr) {
     const st = this._writableState;
-    if (st.errored) return;
+    if (st.hasErrored || st.errored) return;
+    st.hasErrored = true;
     st.errored = err;
-    this._destroyWritable(err, currentCb, defer || st.pendingcb > 0);
+    this._destroyWritable(err, currentCb, defer || st.pendingcb > 0, hasErr !== false);
   };
 
   Writable.prototype._drainWrites = function _drainWrites(allowSyncDrain) {
     const st = this._writableState;
     const deferredCbs = [];
-    while (!st.writing && st.corked === 0 && st.buffer.length > 0 && !st.destroyed && !st.errored) {
+    while (
+      !st.writing &&
+      st.corked === 0 &&
+      st.buffer.length > 0 &&
+      !st.destroyed &&
+      !st.errored &&
+      !st.hasErrored
+    ) {
       const entry = arrayShift(st.buffer);
       st.writing = true;
       let sync = true;
       let done = false;
       let syncCompleted = false;
-      const onDone = (err) => {
+      const onDone = (err, threw) => {
         if (done) return;
         done = true;
         st.writing = false;
         st.length -= entry.size;
         if (st.length < 0) st.length = 0;
-        if (err) {
+        const failed = threw === true || (err !== undefined && err !== null);
+        if (failed) {
           if (deferredCbs.length > 0) {
             const snap = arraySlice(deferredCbs);
             deferredCbs.length = 0;
@@ -1340,7 +1587,7 @@ export function initNodeStreamModules(P, native, globalsState) {
               for (let i = 0; i < snap.length; i++) snap[i]();
             });
           }
-          this._failWrite(entry.cb, err, sync);
+          this._failWrite(entry.cb, err, sync, true);
           return;
         }
         if (sync) {
@@ -1356,6 +1603,7 @@ export function initNodeStreamModules(P, native, globalsState) {
           !st.ending &&
           !st.destroyed &&
           !st.errored &&
+          !st.hasErrored &&
           st.needDrain &&
           st.length === 0
         ) {
@@ -1368,7 +1616,7 @@ export function initNodeStreamModules(P, native, globalsState) {
       try {
         this._write(entry.chunk, entry.encoding, onDone);
       } catch (err) {
-        onDone(err);
+        onDone(err, true);
         return;
       }
       sync = false;
@@ -1504,11 +1752,12 @@ export function initNodeStreamModules(P, native, globalsState) {
         this.destroy();
       }
     };
-    const finishCb = (err) => {
+    const finishCb = (err, threw) => {
       if (finalDone) return;
       finalDone = true;
-      if (err) {
-        this._failWrite(null, err, syncFinal);
+      const failed = threw === true || (err !== undefined && err !== null);
+      if (failed) {
+        this._failWrite(null, err, syncFinal, true);
         return;
       }
       if (syncFinal) {
@@ -1520,7 +1769,7 @@ export function initNodeStreamModules(P, native, globalsState) {
     try {
       this._final(finishCb);
     } catch (err) {
-      finishCb(err);
+      finishCb(err, true);
     }
     syncFinal = false;
   };
@@ -1925,16 +2174,18 @@ export function initNodeStreamModules(P, native, globalsState) {
         cb();
       },
       destroy(err, cb) {
+        const destroyErr =
+          err ||
+          createNodeError('ERR_STREAM_DESTROYED', 'Cannot call write after a stream was destroyed');
+        if (pendingCb0) {
+          const p0 = pendingCb0;
+          pendingCb0 = null;
+          p0(destroyErr);
+        }
         if (pendingCb1) {
-          const p = pendingCb1;
+          const p1 = pendingCb1;
           pendingCb1 = null;
-          p(
-            err ||
-              createNodeError(
-                'ERR_STREAM_DESTROYED',
-                'Cannot call write after a stream was destroyed',
-              ),
-          );
+          p1(destroyErr);
         }
         cb(err);
       },
@@ -1966,16 +2217,18 @@ export function initNodeStreamModules(P, native, globalsState) {
         cb();
       },
       destroy(err, cb) {
+        const destroyErr =
+          err ||
+          createNodeError('ERR_STREAM_DESTROYED', 'Cannot call write after a stream was destroyed');
+        if (pendingCb1) {
+          const p1 = pendingCb1;
+          pendingCb1 = null;
+          p1(destroyErr);
+        }
         if (pendingCb0) {
-          const p = pendingCb0;
+          const p0 = pendingCb0;
           pendingCb0 = null;
-          p(
-            err ||
-              createNodeError(
-                'ERR_STREAM_DESTROYED',
-                'Cannot call write after a stream was destroyed',
-              ),
-          );
+          p0(destroyErr);
         }
         cb(err);
       },
@@ -2048,7 +2301,7 @@ export function initNodeStreamModules(P, native, globalsState) {
         native.enqueueNextTick(() => onDone(createAbortError(signal)));
         return cleanup;
       }
-      signal.addEventListener('abort', onAbort, { once: true });
+      signal.addEventListener('abort', onAbort, { __proto__: null, once: true });
     }
 
     stream.once('end', onEnd);
@@ -2146,7 +2399,7 @@ export function initNodeStreamModules(P, native, globalsState) {
         native.enqueueNextTick(() => finishAll(createAbortError(signal)));
         return streams[streams.length - 1];
       }
-      signal.addEventListener('abort', onAbort, { once: true });
+      signal.addEventListener('abort', onAbort, { __proto__: null, once: true });
     }
 
     const lastIdx = streams.length - 1;
@@ -2198,6 +2451,9 @@ export function initNodeStreamModules(P, native, globalsState) {
         TypeErrorCtor,
       );
     }
+    if (!stream || typeof stream !== 'object') {
+      throw invalidArgType('stream', 'Stream', stream);
+    }
     if (stream.destroyed) return stream;
     const onAbort = () => {
       const err = createAbortError(signal);
@@ -2206,7 +2462,7 @@ export function initNodeStreamModules(P, native, globalsState) {
     if (signal.aborted) {
       onAbort();
     } else {
-      signal.addEventListener('abort', onAbort, { once: true });
+      signal.addEventListener('abort', onAbort, { __proto__: null, once: true });
       finished(stream, () => signal.removeEventListener('abort', onAbort));
     }
     return stream;

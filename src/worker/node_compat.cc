@@ -259,6 +259,64 @@ JSValue js_set_compat_override(JSContext* ctx, JSValueConst, int argc, JSValueCo
     return JS_UNDEFINED;
 }
 
+JSValue js_get_request_bag(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
+                           JSValue* func_data) {
+    WorkerNodeCompatState* st = get_compat_state(func_data[0]);
+    if (!st)
+        return JS_UNDEFINED;
+    const bool create = argc > 0 && JS_ToBool(ctx, argv[0]) > 0;
+    return st->get_request_bag(ctx, create);
+}
+
+JSValue js_get_non_index_own_keys(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    JSValue arr = JS_NewArray(ctx);
+    if (JS_IsException(arr))
+        return arr;
+    if (argc < 1 || !JS_IsObject(argv[0]))
+        return arr;
+    JSValueConst obj = argv[0];
+    if (JS_GetTypedArrayType(obj) < 0)
+        return arr;
+
+    size_t byte_offset = 0;
+    size_t byte_length = 0;
+    size_t bytes_per_element = 1;
+    JSValue ab = JS_GetTypedArrayBuffer(ctx, obj, &byte_offset, &byte_length, &bytes_per_element);
+    if (JS_IsException(ab)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return arr;
+    }
+    JS_FreeValue(ctx, ab);
+
+    // Avoid allocating huge temporary JSPropertyEnum arrays for multi-megabyte buffers.
+    constexpr size_t kMaxEnumeratedTypedArrayElements = 1024 * 1024;
+    const size_t elem_len = bytes_per_element > 0 ? (byte_length / bytes_per_element) : byte_length;
+    if (elem_len > kMaxEnumeratedTypedArrayElements)
+        return arr;
+
+    JSPropertyEnum* props = nullptr;
+    uint32_t count = 0;
+    if (JS_GetOwnPropertyNames(ctx, &props, &count, obj, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) <
+        0) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return arr;
+    }
+
+    uint32_t out_idx = 0;
+    const uint32_t start =
+        elem_len < static_cast<size_t>(count) ? static_cast<uint32_t>(elem_len) : count;
+    for (uint32_t i = start; i < count; ++i) {
+        JSValue k = JS_AtomToValue(ctx, props[i].atom);
+        if (JS_IsException(k)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            break;
+        }
+        JS_SetPropertyUint32(ctx, arr, out_idx++, k);
+    }
+    JS_FreePropertyEnum(ctx, props, count);
+    return arr;
+}
+
 // ---- node:module & process.getBuiltinModule C++ bridge ----
 JSValue js_list_builtin_modules(JSContext* ctx, JSValueConst, int, JSValueConst*) {
     JSValue arr = JS_NewArray(ctx);
@@ -611,22 +669,68 @@ void WorkerNodeCompatState::shutdown(JSContext* ctx) {
     native_bridge_ = JS_UNDEFINED;
     env_cow_by_generation_.clear();
     compat_overrides_by_generation_.clear();
+    for (auto& kv : request_js_bag_by_generation_) {
+        JS_FreeValue(active_ctx, kv.second);
+    }
+    request_js_bag_by_generation_.clear();
+    JS_FreeValue(active_ctx, top_level_js_bag_);
+    top_level_js_bag_ = JS_UNDEFINED;
     ctx_ = nullptr;
 }
 
 void WorkerNodeCompatState::clear_request_env(uint64_t token_generation) {
     env_cow_by_generation_.erase(token_generation);
     compat_overrides_by_generation_.erase(token_generation);
+    auto bag_it = request_js_bag_by_generation_.find(token_generation);
+    if (bag_it != request_js_bag_by_generation_.end()) {
+        if (ctx_) {
+            JS_FreeValue(ctx_, bag_it->second);
+        }
+        request_js_bag_by_generation_.erase(bag_it);
+    }
+}
+
+JSValue WorkerNodeCompatState::get_request_bag(JSContext* ctx, bool create) {
+    const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
+    if (tok != nullptr) {
+        auto it = request_js_bag_by_generation_.find(tok->generation);
+        if (it != request_js_bag_by_generation_.end()) {
+            return JS_DupValue(ctx, it->second);
+        }
+        if (!create) {
+            return JS_UNDEFINED;
+        }
+        JSValue bag = JS_NewObjectProto(ctx, JS_NULL);
+        if (JS_IsException(bag)) {
+            return JS_EXCEPTION;
+        }
+        request_js_bag_by_generation_[tok->generation] = bag;
+        return JS_DupValue(ctx, bag);
+    }
+    if (!JS_IsUndefined(top_level_js_bag_)) {
+        return JS_DupValue(ctx, top_level_js_bag_);
+    }
+    if (!create) {
+        return JS_UNDEFINED;
+    }
+    JSValue bag = JS_NewObjectProto(ctx, JS_NULL);
+    if (JS_IsException(bag)) {
+        return JS_EXCEPTION;
+    }
+    top_level_js_bag_ = bag;
+    return JS_DupValue(ctx, bag);
 }
 
 double WorkerNodeCompatState::get_compat_override(int slot, double fallback) const {
-    if (slot < 0 || slot >= 3)
+    if (slot < 0 || slot >= kCompatOverrideSlots)
         return fallback;
-    const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
-    if (tok != nullptr) {
-        auto it = compat_overrides_by_generation_.find(tok->generation);
-        if (it != compat_overrides_by_generation_.end() && it->second.has[slot]) {
-            return it->second.values[slot];
+    if (!reading_canonical_defaults_) {
+        const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
+        if (tok != nullptr) {
+            auto it = compat_overrides_by_generation_.find(tok->generation);
+            if (it != compat_overrides_by_generation_.end() && it->second.has[slot]) {
+                return it->second.values[slot];
+            }
         }
     }
     if (compat_defaults_.has[slot]) {
@@ -636,7 +740,7 @@ double WorkerNodeCompatState::get_compat_override(int slot, double fallback) con
 }
 
 void WorkerNodeCompatState::set_compat_override(int slot, double value) {
-    if (slot < 0 || slot >= 3)
+    if (slot < 0 || slot >= kCompatOverrideSlots)
         return;
     const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
     if (tok != nullptr) {
@@ -748,6 +852,8 @@ bool WorkerNodeCompatState::init_nodejs_compat(JSContext* ctx, uv_loop_t* loop,
         def_data("isRequestActive", js_is_request_active, 0) &&
         def_data("getCompatOverride", js_get_compat_override, 2) &&
         def_data("setCompatOverride", js_set_compat_override, 2) &&
+        def_data("getRequestBag", js_get_request_bag, 1) &&
+        def_fn("getNonIndexOwnKeys", js_get_non_index_own_keys, 1) &&
         def_fn("listBuiltinModules", js_list_builtin_modules, 0) &&
         def_fn("isBuiltinModule", js_is_builtin_module, 1) &&
         def_data("getBuiltinModule", js_get_builtin_module, 1) &&
@@ -986,6 +1092,8 @@ JSValue WorkerNodeCompatState::populate_c_module_exports(JSContext* ctx, JSModul
         return JS_EXCEPTION;
     }
     bool ok = true;
+    const bool prev_canonical = reading_canonical_defaults_;
+    reading_canonical_defaults_ = true;
     for (uint32_t i = 0; i < count; ++i) {
         const char* prop_name = JS_AtomToCString(ctx, props[i].atom);
         JSValue val = JS_GetProperty(ctx, mod_obj, props[i].atom);
@@ -998,6 +1106,7 @@ JSValue WorkerNodeCompatState::populate_c_module_exports(JSContext* ctx, JSModul
         if (!ok)
             break;
     }
+    reading_canonical_defaults_ = prev_canonical;
     JS_FreePropertyEnum(ctx, props, count);
     return ok ? JS_UNDEFINED : JS_EXCEPTION;
 }

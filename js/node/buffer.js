@@ -540,8 +540,15 @@ export function createBufferModule(P, native) {
           return Buffer.from(prim, encodingOrOffset, length);
         }
       }
-      if (typeof value.length === 'number') {
-        const len = mathMax(0, mathFloor(value.length));
+      if (
+        typeof value.length === 'number' ||
+        value.buffer instanceof ArrayBufferCtor ||
+        isSharedArrayBuffer(value.buffer)
+      ) {
+        const len =
+          typeof value.length === 'number' && numberIsFinite(value.length) && value.length > 0
+            ? mathFloor(value.length)
+            : 0;
         const out = new Uint8ArrayCtor(len);
         for (let i = 0; i < len; i++) {
           out[i] = value[i] & 0xff;
@@ -955,20 +962,23 @@ export function createBufferModule(P, native) {
   Buffer.prototype.lastIndexOf = function lastIndexOf(val, byteOffset, encoding) {
     if (typeof byteOffset === 'string') {
       encoding = byteOffset;
-      byteOffset = this.length - 1;
+      byteOffset = this.length;
     }
     const len = this.length;
-    let start = len - 1;
+    let start = len;
     if (byteOffset !== undefined) {
       const n = P.Number(byteOffset);
-      if (P.numberIsNaN(n)) start = len - 1;
-      else if (n === Infinity) start = len - 1;
-      else if (n === -Infinity) start = -1;
-      else start = mathTrunc(n);
+      if (P.numberIsNaN(n) || n === Infinity) {
+        start = len;
+      } else if (n === -Infinity) {
+        start = -1;
+      } else {
+        start = mathTrunc(n);
+        if (start < 0) start = len + start;
+      }
     }
-    if (start < 0) start = len + start;
-    if (start < 0) return -1;
     if (typeof val === 'number') {
+      if (start < 0) return -1;
       const needle = val & 0xff;
       for (let i = mathMin(start, len - 1); i >= 0; i--) {
         if (this[i] === needle) return i;
@@ -979,6 +989,7 @@ export function createBufferModule(P, native) {
       typeof val === 'string' ? encodeStringToBytes(val, assertValidEncoding(encoding)) : val;
     if (!arrayBufferIsView(needle)) return -1;
     if (needle.length === 0) return mathMin(mathMax(0, start), len);
+    if (start < 0) return -1;
     const maxStart = mathMin(start, len - needle.length);
     outer: for (let i = maxStart; i >= 0; i--) {
       for (let j = 0; j < needle.length; j++) {

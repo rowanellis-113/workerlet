@@ -132,6 +132,7 @@ export function captureNodePrimordials() {
     fnCall,
     fnApply,
     fnBind,
+    fnHasInstance: uncurry(FunctionCtor.prototype[SymbolCtor.hasInstance]),
     uncurry,
 
     // Object helpers

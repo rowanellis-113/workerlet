@@ -122,6 +122,7 @@ returns `undefined`.
 | `node:crypto` | Load existing keys for signing and verification. Check each operation. Key-pair generation, DH/ECDH and `X509Certificate` are unavailable. |
 | `FetchEvent.passThroughOnException()` | Return an explicit response on failure. workerlet has no implicit upstream origin. |
 | `process.env` and `AsyncLocalStorage` | Move writes and `enterWith()` into request scope. Top-level environment reads are allowed. |
+| Global timers (`setTimeout` / `setInterval`) | Under `nodejs_compat`, `globalThis.setTimeout` and `setInterval` return Node `Timeout` handles with `.unref()`, `.ref()`, `.refresh()`, and numeric `[Symbol.toPrimitive]` coercion (while pure-Web workers retain numeric WHATWG IDs). Unrefed timers do not hold a request open past response completion. |
 | `Buffer.allocUnsafe()` | The buffer is zero-filled and has independent backing storage. |
 
 [Supported modules](../../guides/use-nodejs-compat.md#check-your-dependencies) ·

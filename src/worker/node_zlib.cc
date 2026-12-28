@@ -611,7 +611,10 @@ struct ZlibStreamState {
                     strm.next_out = chunk;
                     strm.avail_out = static_cast<unsigned int>(sizeof(chunk));
                     const unsigned int before_in = strm.avail_in;
-                    const int status = mz_inflate(&strm, MZ_NO_FLUSH);
+                    const int inflate_flush =
+                        (flush_flag == MZ_SYNC_FLUSH || flush_flag == MZ_FULL_FLUSH) ? MZ_SYNC_FLUSH
+                                                                                     : MZ_NO_FLUSH;
+                    const int status = mz_inflate(&strm, inflate_flush);
                     const size_t consumed = static_cast<size_t>(before_in - strm.avail_in);
                     const size_t produced = sizeof(chunk) - strm.avail_out;
                     if (status != MZ_OK && status != MZ_STREAM_END && status != MZ_BUF_ERROR) {
@@ -723,7 +726,10 @@ struct ZlibStreamState {
             strm.next_out = chunk;
             strm.avail_out = static_cast<unsigned int>(sizeof(chunk));
             const unsigned int before_in = strm.avail_in;
-            const int status = mz_inflate(&strm, MZ_NO_FLUSH);
+            const int inflate_flush = (flush_flag == MZ_SYNC_FLUSH || flush_flag == MZ_FULL_FLUSH)
+                                          ? MZ_SYNC_FLUSH
+                                          : MZ_NO_FLUSH;
+            const int status = mz_inflate(&strm, inflate_flush);
             const size_t consumed = static_cast<size_t>(before_in - strm.avail_in);
             pos += consumed;
             const size_t produced = sizeof(chunk) - strm.avail_out;
@@ -763,8 +769,11 @@ struct ZlibStreamState {
             }
         }
 
-        // Handle finish check if we stopped in an incomplete gzip member state.
+        // Handle finish check if we stopped in an incomplete unzip/gzip member state.
         if (flush_flag == MZ_FINISH && !stream_ended && saw_input) {
+            if (phase == DecompPhase::kSniffUnzip && sniff_len > 0) {
+                return throw_coded_error(ctx, "Z_DATA_ERROR", "unexpected end of file");
+            }
             if (phase == DecompPhase::kGzipHeader && header_buf.size() > 0) {
                 return throw_coded_error(ctx, "Z_DATA_ERROR", "unexpected end of file");
             }

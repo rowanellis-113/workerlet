@@ -529,12 +529,18 @@ export function initNodeCompatGlobals(native) {
     workerlet: native.workerletVersion || '0.7.2',
   });
 
-  // PR31-P0-3: error-channel process listeners ('uncaughtException' / 'unhandledRejection')
-  // are tagged with their registering RequestToken generation so errors never leak
-  // across concurrent requests.
-  const processListeners = { __proto__: null };
-  function isRequestScopedProcessEvent(ev) {
-    return ev === 'uncaughtException' || ev === 'unhandledRejection';
+  // PR31-RA-P0-2: store all process event listeners inside the C++-owned
+  // per-RequestToken bag (native.getRequestBag) so retired request generations
+  // are reclaimed O(1) in WorkerNodeCompatState::clear_request_env with zero
+  // cross-request leakage or closure retention.
+  function getProcessListenersMap(create) {
+    const bag = native.getRequestBag(create);
+    if (!bag) return null;
+    if (!bag.listeners) {
+      if (!create) return null;
+      bag.listeners = { __proto__: null };
+    }
+    return bag.listeners;
   }
 
   const processObj = {
@@ -603,11 +609,9 @@ export function initNodeCompatGlobals(native) {
     },
     on(event, fn) {
       if (typeof fn !== 'function') return this;
-      const list = processListeners[event] || (processListeners[event] = []);
-      const entry = isRequestScopedProcessEvent(event)
-        ? { fn, gen: native.currentRequestGeneration() }
-        : fn;
-      P.arrayPush(list, entry);
+      const map = getProcessListenersMap(true);
+      const list = map[event] || (map[event] = []);
+      P.arrayPush(list, fn);
       return this;
     },
     addListener(event, fn) {
@@ -623,17 +627,15 @@ export function initNodeCompatGlobals(native) {
       return this.on(event, wrapped);
     },
     off(event, fn) {
-      const list = processListeners[event];
+      const map = getProcessListenersMap(false);
+      if (!map) return this;
+      const list = map[event];
       if (!list) return this;
-      const scoped = isRequestScopedProcessEvent(event);
-      const curGen = scoped ? native.currentRequestGeneration() : 0;
       for (let i = list.length - 1; i >= 0; i--) {
-        const entry = list[i];
-        const lfn = scoped ? entry.fn : entry;
-        if (scoped && entry.gen !== curGen) continue;
+        const lfn = list[i];
         if (lfn === fn || lfn.listener === fn) {
           P.arraySplice(list, i, 1);
-          if (list.length === 0) delete processListeners[event];
+          if (list.length === 0) delete map[event];
           break;
         }
       }
@@ -643,62 +645,40 @@ export function initNodeCompatGlobals(native) {
       return this.off(event, fn);
     },
     removeAllListeners(event) {
+      const map = getProcessListenersMap(false);
+      if (!map) return this;
       if (event === undefined) {
-        const keys = P.objectKeys(processListeners);
+        const keys = P.objectKeys(map);
         for (let i = 0; i < keys.length; i++) {
-          this.removeAllListeners(keys[i]);
+          delete map[keys[i]];
         }
-      } else if (isRequestScopedProcessEvent(event)) {
-        const list = processListeners[event];
-        if (!list) return this;
-        const curGen = native.currentRequestGeneration();
-        const kept = [];
-        for (let i = 0; i < list.length; i++) {
-          if (list[i].gen !== curGen) P.arrayPush(kept, list[i]);
-        }
-        if (kept.length === 0) delete processListeners[event];
-        else processListeners[event] = kept;
       } else {
-        delete processListeners[event];
+        delete map[event];
       }
       return this;
     },
     listeners(event) {
-      const list = processListeners[event];
-      if (!list) return [];
-      if (!isRequestScopedProcessEvent(event)) return arraySlice(list);
-      const curGen = native.currentRequestGeneration();
-      const out = [];
-      for (let i = 0; i < list.length; i++) {
-        if (list[i].gen === curGen) P.arrayPush(out, list[i].fn);
-      }
-      return out;
+      const map = getProcessListenersMap(false);
+      if (!map) return [];
+      const list = map[event];
+      return list ? arraySlice(list) : [];
     },
     listenerCount(event) {
-      const list = processListeners[event];
-      if (!list) return 0;
-      if (!isRequestScopedProcessEvent(event)) return list.length;
-      const curGen = native.currentRequestGeneration();
-      let count = 0;
-      for (let i = 0; i < list.length; i++) {
-        if (list[i].gen === curGen) count++;
-      }
-      return count;
+      const map = getProcessListenersMap(false);
+      if (!map) return 0;
+      const list = map[event];
+      return list ? list.length : 0;
     },
     emit(event, ...args) {
-      const list = processListeners[event];
+      const map = getProcessListenersMap(false);
+      if (!map) return false;
+      const list = map[event];
       if (!list || list.length === 0) return false;
-      const scoped = isRequestScopedProcessEvent(event);
-      const curGen = scoped ? native.currentRequestGeneration() : 0;
       const snap = arraySlice(list);
-      let invoked = false;
       for (let i = 0; i < snap.length; i++) {
-        const entry = snap[i];
-        if (scoped && entry.gen !== curGen) continue;
-        invoked = true;
-        reflectApply(scoped ? entry.fn : entry, this, args);
+        reflectApply(snap[i], this, args);
       }
-      return invoked;
+      return true;
     },
   };
 

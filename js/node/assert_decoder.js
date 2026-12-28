@@ -176,27 +176,19 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule) {
     let threw = false;
     let caught;
     if (typeof asyncFn === 'function') {
-      let ret;
+      const ret = asyncFn();
+      if (!isValidThenable(ret)) {
+        throw createNodeError(
+          'ERR_INVALID_RETURN_VALUE',
+          `Expected instance of Promise to be returned from the "promiseFn" function but got ${ret === null ? 'null' : typeof ret === 'undefined' ? 'undefined' : typeof ret}.`,
+          TypeErrorCtor,
+        );
+      }
       try {
-        ret = asyncFn();
+        await ret;
       } catch (e) {
         threw = true;
         caught = e;
-      }
-      if (!threw) {
-        if (!isValidThenable(ret)) {
-          throw createNodeError(
-            'ERR_INVALID_RETURN_VALUE',
-            `Expected instance of Promise to be returned from the "promiseFn" function but got ${ret === null ? 'null' : typeof ret === 'undefined' ? 'undefined' : typeof ret}.`,
-            TypeErrorCtor,
-          );
-        }
-        try {
-          await ret;
-        } catch (e) {
-          threw = true;
-          caught = e;
-        }
       }
     } else if (isValidThenable(asyncFn)) {
       try {
@@ -226,14 +218,7 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule) {
     }
     let promise;
     if (typeof asyncFn === 'function') {
-      try {
-        promise = asyncFn();
-      } catch (e) {
-        if (error === undefined || matchesError(e, error)) {
-          failAssert(e, undefined, message || `Got unwanted rejection: ${e}`, 'doesNotReject');
-        }
-        throw e;
-      }
+      promise = asyncFn();
       if (!isValidThenable(promise)) {
         throw createNodeError(
           'ERR_INVALID_RETURN_VALUE',

@@ -680,7 +680,14 @@ export function createPathModules(P) {
           }
         }
       }
-      ret.base = win32.basename(stringSlice(path, ret.root.length));
+      // PR31-RA-P2-4: compute base directly from the tail after ret.root without
+      // re-running win32.basename (which would strip a drive-like prefix like "C:" in
+      // "\\\\server\\share\\C:bar").
+      let end = path.length;
+      while (end > ret.root.length && isWinSep(stringCharCodeAt(path, end - 1))) end--;
+      let start = end;
+      while (start > ret.root.length && !isWinSep(stringCharCodeAt(path, start - 1))) start--;
+      ret.base = stringSlice(path, start, end);
       ret.ext = win32.extname(ret.base);
       ret.name = stringSlice(ret.base, 0, ret.base.length - ret.ext.length);
       const dir = win32.dirname(path);

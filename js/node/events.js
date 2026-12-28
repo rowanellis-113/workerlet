@@ -1,6 +1,6 @@
 // workerlet node:events implementation (PROTO-ISO-01).
 
-export function createEventsModule(P, utilModule) {
+export function createEventsModule(P, utilModule, native, processObj) {
   const {
     Symbol: SymbolCtor,
     Promise: PromiseCtor,
@@ -29,8 +29,8 @@ export function createEventsModule(P, utilModule) {
   const errorMonitor = SymbolCtor.for('events.errorMonitor');
   const captureRejectionSymbol = SymbolCtor.for('nodejs.rejection');
   const eventTargetMaxListeners = new WeakMapCtor();
-  let defaultMaxListenersValue = 10;
-  let captureRejectionsValue = false;
+  const SLOT_DEFAULT_MAX_LISTENERS = 3;
+  const SLOT_CAPTURE_REJECTIONS = 4;
 
   function checkListener(listener) {
     if (typeof listener !== 'function') {
@@ -72,11 +72,11 @@ export function createEventsModule(P, utilModule) {
     enumerable: true,
     configurable: true,
     get() {
-      return defaultMaxListenersValue;
+      return native.getCompatOverride(SLOT_DEFAULT_MAX_LISTENERS, 10);
     },
     set(v) {
       validateMaxListeners(v, 'defaultMaxListeners');
-      defaultMaxListenersValue = v;
+      native.setCompatOverride(SLOT_DEFAULT_MAX_LISTENERS, v);
     },
   });
   EventEmitter.errorMonitor = errorMonitor;
@@ -85,13 +85,13 @@ export function createEventsModule(P, utilModule) {
     enumerable: true,
     configurable: true,
     get() {
-      return captureRejectionsValue;
+      return native.getCompatOverride(SLOT_CAPTURE_REJECTIONS, 0) !== 0;
     },
     set(v) {
       if (typeof v !== 'boolean') {
         throw invalidArgType('captureRejections', 'boolean', v);
       }
-      captureRejectionsValue = v;
+      native.setCompatOverride(SLOT_CAPTURE_REJECTIONS, v ? 1 : 0);
     },
   });
 
@@ -132,7 +132,7 @@ export function createEventsModule(P, utilModule) {
     const capture =
       typeof that._captureRejections === 'boolean'
         ? that._captureRejections
-        : captureRejectionsValue;
+        : native.getCompatOverride(SLOT_CAPTURE_REJECTIONS, 0) !== 0;
     if (!capture) return;
     if (promise !== null && (typeof promise === 'object' || typeof promise === 'function')) {
       const then = promise.then;
@@ -141,18 +141,19 @@ export function createEventsModule(P, utilModule) {
           undefined,
           (err) => {
             P.queueMicrotask(() => {
-              if (typeof that[captureRejectionSymbol] === 'function') {
-                reflectApply(that[captureRejectionSymbol], that, arrayConcat([err, type], args));
-              } else {
-                that._inCaptureRejection = true;
-                try {
+              that._inCaptureRejection = true;
+              try {
+                if (typeof that[captureRejectionSymbol] === 'function') {
+                  reflectApply(that[captureRejectionSymbol], that, arrayConcat([err, type], args));
+                } else {
                   that.emit('error', err);
-                } catch (e) {
-                  if (P.reportError) P.reportError(e);
-                  else throw e;
-                } finally {
-                  that._inCaptureRejection = false;
                 }
+              } catch (e) {
+                if (processObj && processObj.emit('uncaughtException', e)) return;
+                if (P.reportError) P.reportError(e);
+                else throw e;
+              } finally {
+                that._inCaptureRejection = false;
               }
             });
           },
@@ -166,7 +167,7 @@ export function createEventsModule(P, utilModule) {
     const events = this._events;
     if (events !== undefined) {
       if (doError && events[errorMonitor] !== undefined) {
-        this.emit(errorMonitor, ...args);
+        reflectApply(this.emit, this, arrayConcat([errorMonitor], args));
       }
       doError = doError && events.error === undefined;
     } else if (!doError) {
@@ -391,7 +392,7 @@ export function createEventsModule(P, utilModule) {
   EventEmitter.listenerCount = function listenerCount(emitter, type) {
     return typeof emitter.listenerCount === 'function'
       ? emitter.listenerCount(type)
-      : EventEmitter.prototype.listenerCount.call(emitter, type);
+      : reflectApply(EventEmitter.prototype.listenerCount, emitter, [type]);
   };
 
   EventEmitter.getEventListeners = function getEventListeners(emitter, name) {
@@ -476,9 +477,9 @@ export function createEventsModule(P, utilModule) {
         emitter.once(name, onEvent);
         if (name !== 'error') emitter.once('error', onError);
       } else if (typeof emitter.addEventListener === 'function') {
-        emitter.addEventListener(name, onEvent, { once: true });
+        emitter.addEventListener(name, onEvent, { __proto__: null, once: true });
       }
-      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      if (signal) signal.addEventListener('abort', onAbort, { __proto__: null, once: true });
     });
   };
 
@@ -543,7 +544,7 @@ export function createEventsModule(P, utilModule) {
       } else if (isEventTarget) {
         emitter.addEventListener(event, handler);
       }
-      if (signal) signal.addEventListener('abort', abortHandler, { once: true });
+      if (signal) signal.addEventListener('abort', abortHandler, { __proto__: null, once: true });
     }
 
     return {

@@ -14,7 +14,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "0789813ac66f4fb6adf8aca334f94bd7da2abe65"
       }
     },
-    "changeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, implement stateful miniz ZLIB-STREAM-01 streaming, add upstream nodejs/node v24.14.0 test/parallel AST capability gate, port Node.js v24.14.0 MIT streams/webstreams adapters with structuredClone stream transfer, bring assert/buffer/path/string_decoder/url/util to 100% parity, and implement per-request async_hooks createHook via JS_SetPromiseHook (HOOK-ISO-01) plus 100% parity on console, diagnostics_channel, events, os, process, timers, and tty.",
+    "changeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, implement stateful miniz ZLIB-STREAM-01 streaming, add upstream nodejs/node v24.14.0 test/parallel AST capability gate, port Node.js v24.14.0 MIT streams/webstreams adapters with structuredClone stream transfer, bring assert/buffer/path/string_decoder/url/util to 100% parity, implement per-request async_hooks createHook via JS_SetPromiseHook (HOOK-ISO-01) plus 100% parity on console/diagnostics_channel/events/os/process/timers/tty, and bring perf_hooks to 100% parity (20/20).",
     "headerSHA256": "b01cecec8841e1c792af4c9643ee7629276dcd12c9c789fa433f2576d3792171",
     "inputManifest": "docs/data/runtime-source-manifest.json",
     "kind": "runtime-feature-successor",
@@ -26,7 +26,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "88136b5628a9b454200193506cc2c688a15f50ae"
       },
       "js/dom-exception.js": {
-        "currentGitObject": "74d71b61440bef1f20543cfc67e9634608cde46a",
+        "currentGitObject": "6d27d26d15e34ab49b27552b992a7ad645b3858e",
         "qualifiedGitObject": "ccf0d8886ac04dab1b799c7ba8f45a40cee58cd0"
       },
       "js/node/assert_decoder.js": {
@@ -42,7 +42,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": null
       },
       "js/node/core_modules.js": {
-        "currentGitObject": "73fdc31f6bc8dbe0763dc57777ad7f10d8e056d5",
+        "currentGitObject": "e57ebdd7cbe25c3175b4ee84bed77be464c54714",
         "qualifiedGitObject": "1d696c6540223e0e7efe5915cd80174ecfec5b5a"
       },
       "js/node/crypto.js": {
@@ -62,12 +62,16 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "a821f0cd9715cc013f5552745c37b5ea7ca0c50d"
       },
       "js/node/observables.js": {
-        "currentGitObject": "250694c310b319015189400f16f7e377e84dcfa0",
+        "currentGitObject": "ef7f3169e452697318a50f14f908a72b1cb0d960",
         "qualifiedGitObject": "448b113889548e771518712f0d3c5fafa21a211c"
       },
       "js/node/path.js": {
         "currentGitObject": "1aab167058cda03499669cdafcea6ad038312570",
         "qualifiedGitObject": "bbedaa0d523eac41d10df30e1b858a7677e5784f"
+      },
+      "js/node/perf_hooks.js": {
+        "currentGitObject": "6ddcece718ab773c8e78f212952edb80d25156b0",
+        "qualifiedGitObject": null
       },
       "js/node/primordials.js": {
         "currentGitObject": "8824a5357bf5c14fe48168d0c0733f15e8dc8b86",
@@ -609,7 +613,7 @@ window.WORKERLET_SITE_STATUS = {
     "version": "0.7.2"
   },
   "schema": 1,
-  "sourceChangeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, implement stateful miniz ZLIB-STREAM-01 streaming, add upstream nodejs/node v24.14.0 test/parallel AST capability gate, port Node.js v24.14.0 MIT streams/webstreams adapters with structuredClone stream transfer, bring assert/buffer/path/string_decoder/url/util to 100% parity, and implement per-request async_hooks createHook via JS_SetPromiseHook (HOOK-ISO-01) plus 100% parity on console, diagnostics_channel, events, os, process, timers, and tty.",
+  "sourceChangeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, implement stateful miniz ZLIB-STREAM-01 streaming, add upstream nodejs/node v24.14.0 test/parallel AST capability gate, port Node.js v24.14.0 MIT streams/webstreams adapters with structuredClone stream transfer, bring assert/buffer/path/string_decoder/url/util to 100% parity, implement per-request async_hooks createHook via JS_SetPromiseHook (HOOK-ISO-01) plus 100% parity on console/diagnostics_channel/events/os/process/timers/tty, and bring perf_hooks to 100% parity (20/20).",
   "stable": {
     "assets": [
       {

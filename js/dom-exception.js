@@ -248,6 +248,11 @@ export function installStructuredCloneDomExceptionSupport() {
       if (isTransferableStream(source)) {
         throw cloneError('Stream must be listed in the transfer list');
       }
+      const customCloneSym = Symbol.for('workerlet.internal.structuredClone');
+      if (typeof source[customCloneSym] === 'function') {
+        record.copy = source[customCloneSym]();
+        return record;
+      }
       const kind = classOf(source);
       if (kind === ordinary || kind === array) {
         const copy = kind === array ? new Array(source.length) : {};

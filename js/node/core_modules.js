@@ -7,6 +7,7 @@ import { createUtilModules } from './util.js';
 import { createUrlAndQsModules } from './url_qs.js';
 import { createAssertAndDecoderModules } from './assert_decoder.js';
 import { createObservableModules } from './observables.js';
+import { createPerfHooksModule } from './perf_hooks.js';
 import { createMiscModules } from './misc_modules.js';
 
 export function initNodeCoreModules(P, native, globalsState) {
@@ -17,13 +18,9 @@ export function initNodeCoreModules(P, native, globalsState) {
     globalsState.bufferModule,
     globalsState.processModule.default,
   );
-  const {
-    asyncHooksModule,
-    diagnosticsChannelModule,
-    timersModule,
-    timersPromisesModule,
-    perfHooksModule,
-  } = createObservableModules(P, native, globalsState);
+  const { asyncHooksModule, diagnosticsChannelModule, timersModule, timersPromisesModule } =
+    createObservableModules(P, native, globalsState);
+  const perfHooksModule = createPerfHooksModule(P, native, utilModule);
   const eventsModule = createEventsModule(
     P,
     utilModule,

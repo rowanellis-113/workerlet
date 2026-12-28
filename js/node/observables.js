@@ -1052,30 +1052,10 @@ export function createObservableModules(P, native, globalTimers) {
   };
   timersPromisesModule.default = timersPromisesModule;
 
-  // ---- node:perf_hooks ----
-  class PerformanceObserver {
-    constructor(callback) {
-      this._callback = callback;
-    }
-    observe() {}
-    disconnect() {}
-    takeRecords() {
-      return [];
-    }
-  }
-
-  const perfHooksModule = {
-    performance,
-    PerformanceObserver,
-    constants: objectFreeze({}),
-  };
-  perfHooksModule.default = perfHooksModule;
-
   return {
     asyncHooksModule,
     diagnosticsChannelModule,
     timersModule,
     timersPromisesModule,
-    perfHooksModule,
   };
 }

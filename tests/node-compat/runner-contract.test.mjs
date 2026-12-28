@@ -52,6 +52,14 @@ test('manifest.json schema and disjoint classification sets', () => {
       seen.add(file);
     }
   }
+  if (manifest.expectedSandboxLimitSkip !== undefined) {
+    assert.equal(typeof manifest.expectedSandboxLimitSkip, 'object');
+    for (const [file, reason] of Object.entries(manifest.expectedSandboxLimitSkip)) {
+      assert.ok(!seen.has(file), `overlap with expectedSandboxLimitSkip: ${file}`);
+      assert.ok(typeof reason === 'string' && reason.length > 0, `empty reason for ${file}`);
+      seen.add(file);
+    }
+  }
 
   assert.equal(typeof manifest.corpusFileDigests, 'object');
   assert.match(manifest.corpusFileDigests.LICENSE, /^[0-9a-f]{64}$/);
@@ -105,6 +113,28 @@ test('classifyParallelFile skips unsupported modules, flags, unsupported deps, a
       runnable: false,
       bucket: 'crypto',
       skipReason: 'helper-fixture:../common/fixtures',
+    },
+  );
+  assert.deepEqual(
+    classifyParallelFile(
+      'test-process-exit.js',
+      "require('../common'); process.exit(0);",
+    ),
+    {
+      runnable: false,
+      bucket: 'process',
+      skipReason: 'non-isolate-cap:process.exit',
+    },
+  );
+  assert.deepEqual(
+    classifyParallelFile(
+      'test-stream-base-typechecking.js',
+      "const net = require('net'); net.createServer();",
+    ),
+    {
+      runnable: false,
+      bucket: 'stream',
+      skipReason: 'non-isolate-cap:net.createServer',
     },
   );
   assert.deepEqual(

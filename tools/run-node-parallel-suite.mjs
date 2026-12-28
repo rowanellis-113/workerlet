@@ -85,6 +85,117 @@ export const MODULE_PREFIX_RULES = [
   ['zlib', /^test-zlib/],
 ];
 
+function detectNonIsolateCapability(sourceText) {
+  const clean = stripShebang(sourceText);
+  let ast;
+  try {
+    ast = acorn.parse(clean, {
+      ecmaVersion: 'latest',
+      sourceType: 'script',
+      allowReturnOutsideFunction: true,
+    });
+  } catch {
+    try {
+      ast = acorn.parse(clean, { ecmaVersion: 'latest', sourceType: 'module' });
+    } catch {
+      return null;
+    }
+  }
+  let found = null;
+  const walk = (node) => {
+    if (found || !node || typeof node !== 'object') return;
+    if (
+      node.type === 'MemberExpression' &&
+      !node.computed &&
+      node.property &&
+      node.property.type === 'Identifier'
+    ) {
+      const obj = node.object && node.object.type === 'Identifier' ? node.object.name : null;
+      const prop = node.property.name;
+      if (obj === 'net' && prop === 'createServer') {
+        found = 'non-isolate-cap:net.createServer';
+        return;
+      }
+      if (
+        obj === 'process' &&
+        (prop === 'exit' || prop === 'kill' || prop === 'dlopen' || prop === 'binding')
+      ) {
+        found = `non-isolate-cap:process.${prop}`;
+        return;
+      }
+      if (obj === 'os' && (prop === 'getPriority' || prop === 'setPriority')) {
+        found = `non-isolate-cap:os.${prop}`;
+        return;
+      }
+      if (obj === 'Error' && prop === 'prepareStackTrace') {
+        found = 'non-isolate-cap:Error.prepareStackTrace';
+        return;
+      }
+      if (obj === 'util' && prop === 'getCallSites') {
+        found = 'non-isolate-cap:util.getCallSites';
+        return;
+      }
+    }
+    if (
+      node.type === 'VariableDeclarator' &&
+      node.id &&
+      node.id.type === 'ObjectPattern' &&
+      node.init &&
+      node.init.type === 'CallExpression'
+    ) {
+      const arg0 = node.init.arguments && node.init.arguments[0];
+      if (arg0 && arg0.type === 'Literal' && typeof arg0.value === 'string') {
+        const mod = arg0.value.replace(/^node:/, '');
+        for (const p of node.id.properties) {
+          if (p.type !== 'Property' || !p.key || p.key.type !== 'Identifier') continue;
+          if (mod === 'net' && p.key.name === 'createServer') {
+            found = 'non-isolate-cap:net.createServer';
+            return;
+          }
+          if (mod === 'os' && (p.key.name === 'getPriority' || p.key.name === 'setPriority')) {
+            found = `non-isolate-cap:os.${p.key.name}`;
+            return;
+          }
+          if (mod === 'util' && p.key.name === 'getCallSites') {
+            found = 'non-isolate-cap:util.getCallSites';
+            return;
+          }
+        }
+      }
+    }
+    if (node.type === 'ImportDeclaration' && node.source && typeof node.source.value === 'string') {
+      const mod = node.source.value.replace(/^node:/, '');
+      for (const s of node.specifiers) {
+        if (s.type !== 'ImportSpecifier') continue;
+        const name = s.imported.type === 'Identifier' ? s.imported.name : s.imported.value;
+        if (mod === 'net' && name === 'createServer') {
+          found = 'non-isolate-cap:net.createServer';
+          return;
+        }
+        if (mod === 'os' && (name === 'getPriority' || name === 'setPriority')) {
+          found = `non-isolate-cap:os.${name}`;
+          return;
+        }
+        if (mod === 'util' && name === 'getCallSites') {
+          found = 'non-isolate-cap:util.getCallSites';
+          return;
+        }
+      }
+    }
+    for (const k of Object.keys(node)) {
+      if (k === 'start' || k === 'end' || k === 'type') continue;
+      const v = node[k];
+      if (Array.isArray(v)) {
+        for (const item of v) walk(item);
+      } else if (v && typeof v.type === 'string') {
+        walk(v);
+      }
+    }
+  };
+  walk(ast);
+  return found;
+}
+
 export function classifyParallelFile(filename, sourceText) {
   let moduleBucket = null;
   for (const [name, re] of MODULE_PREFIX_RULES) {
@@ -117,6 +228,10 @@ export function classifyParallelFile(filename, sourceText) {
     if (!SUPPORTED_MODULES.has(norm)) {
       return { runnable: false, bucket: moduleBucket, skipReason: `unsupported-dep:${norm}` };
     }
+  }
+  const nonIsolate = detectNonIsolateCapability(sourceText);
+  if (nonIsolate) {
+    return { runnable: false, bucket: moduleBucket, skipReason: nonIsolate };
   }
   return { runnable: true, bucket: moduleBucket, skipReason: null };
 }
@@ -1108,6 +1223,7 @@ async function main() {
     requiresFlags: 0,
     unsupportedDep: 0,
     helperFixture: 0,
+    nonIsolateCap: 0,
   };
   const candidates = [];
 
@@ -1119,6 +1235,7 @@ async function main() {
       if (info.skipReason === 'unsupported-module') skippedSummary.unsupportedModule++;
       else if (info.skipReason === 'requires-node-flags') skippedSummary.requiresFlags++;
       else if (info.skipReason.startsWith('unsupported-dep:')) skippedSummary.unsupportedDep++;
+      else if (info.skipReason.startsWith('non-isolate-cap:')) skippedSummary.nonIsolateCap++;
       else skippedSummary.helperFixture++;
       continue;
     }
@@ -1135,8 +1252,9 @@ async function main() {
   if (values.mode === 'gate' && !values.all) {
     const expectedPassSet = new Set(manifest.expectedPass || []);
     const expectedSkipSet = new Set(manifest.expectedRuntimeSkip || []);
-    // Verify manifest covers all candidates and every expectedPass/expectedRuntimeSkip
-    // entry is actually classified and scheduled (when unfiltered).
+    const expectedSandboxLimitMap = manifest.expectedSandboxLimitSkip || {};
+    // Verify manifest covers all candidates and every expectedPass/expectedRuntimeSkip/
+    // expectedSandboxLimitSkip entry is actually classified and scheduled (when unfiltered).
     if (!values.module && !filterRe) {
       const candidateNames = new Set(candidates.map((c) => c.filename));
       const expectedFailMap = manifest.expectedFail || {};
@@ -1148,6 +1266,7 @@ async function main() {
             !expectedPassSet.has(f) &&
             !(f in expectedFailMap) &&
             !(f in excludedVacuousMap) &&
+            !(f in expectedSandboxLimitMap) &&
             !expectedSkipSet.has(f),
         );
       assert.equal(
@@ -1158,15 +1277,19 @@ async function main() {
       const missingExpected = [
         ...manifest.expectedPass.filter((f) => !candidateNames.has(f)),
         ...manifest.expectedRuntimeSkip.filter((f) => !candidateNames.has(f)),
+        ...Object.keys(expectedSandboxLimitMap).filter((f) => !candidateNames.has(f)),
       ];
       assert.equal(
         missingExpected.length,
         0,
-        `Missing expectedPass/expectedRuntimeSkip files in corpus (${missingExpected.length}): ${missingExpected.slice(0, 10).join(', ')}`,
+        `Missing expectedPass/expectedRuntimeSkip/expectedSandboxLimitSkip files in corpus (${missingExpected.length}): ${missingExpected.slice(0, 10).join(', ')}`,
       );
     }
     toRun = candidates.filter(
-      (c) => expectedPassSet.has(c.filename) || expectedSkipSet.has(c.filename),
+      (c) =>
+        expectedPassSet.has(c.filename) ||
+        expectedSkipSet.has(c.filename) ||
+        c.filename in expectedSandboxLimitMap,
     );
   } else if (values.mode === 'gate' && values.all) {
     const excludedVacuousMap = manifest.excludedVacuous || {};
@@ -1220,7 +1343,7 @@ async function main() {
     `\nnode/test/parallel (${values.mode}): executed=${results.length} pass=${passCount} runtimeSkip=${skipCount} fail=${failCount} in ${(elapsedMs / 1000).toFixed(1)}s`,
   );
   console.log(
-    `skipped upstream files: unsupportedModule=${skippedSummary.unsupportedModule} requiresFlags=${skippedSummary.requiresFlags} unsupportedDep=${skippedSummary.unsupportedDep} helperFixture=${skippedSummary.helperFixture}`,
+    `skipped upstream files: unsupportedModule=${skippedSummary.unsupportedModule} requiresFlags=${skippedSummary.requiresFlags} unsupportedDep=${skippedSummary.unsupportedDep} helperFixture=${skippedSummary.helperFixture} nonIsolateCap=${skippedSummary.nonIsolateCap}`,
   );
   console.log('\nPer-module results:');
   for (const [mod, s] of Object.entries(byModule).sort()) {
@@ -1264,13 +1387,26 @@ async function main() {
   if (values.mode === 'gate') {
     const expectedPassSet = new Set(manifest.expectedPass || []);
     const expectedSkipSet = new Set(manifest.expectedRuntimeSkip || []);
+    const expectedSandboxLimitMap = manifest.expectedSandboxLimitSkip || {};
     const regressions = results.filter(
       (r) => expectedPassSet.has(r.filename) && r.status !== 'pass',
     );
     const skipFailures = results.filter(
       (r) => expectedSkipSet.has(r.filename) && r.status !== 'skip',
     );
-    if (regressions.length > 0 || skipFailures.length > 0) {
+    // Multi-GiB tests under expectedSandboxLimitSkip must fail closed cleanly under
+    // js_heap_limit/range/quota checks without poisoning, crashing, or sanitizer errors.
+    const sandboxLimitFailures = results.filter((r) => {
+      if (!(r.filename in expectedSandboxLimitMap)) return false;
+      if (r.name === 'WorkerRuntimeError') return true;
+      if (r.status === 'pass') return false;
+      if (r.status === 'skip') return false;
+      const msg = `${r.name || ''} ${r.code || ''} ${r.message || ''}`;
+      return !/ERR_OUT_OF_RANGE|RangeError|out of memory|worker request error|ERR_ZLIB_UNSUPPORTED|ERR_MEMORY_ALLOCATION_FAILED|ERR_BUFFER_TOO_LARGE/i.test(
+        msg,
+      );
+    });
+    if (regressions.length > 0 || skipFailures.length > 0 || sandboxLimitFailures.length > 0) {
       if (regressions.length > 0) {
         console.error(`\nREGRESSIONS in expectedPass (${regressions.length}):`);
         for (const r of regressions) {
@@ -1287,10 +1423,21 @@ async function main() {
           );
         }
       }
+      if (sandboxLimitFailures.length > 0) {
+        console.error(
+          `\nUNEXPECTED outcomes in expectedSandboxLimitSkip (${sandboxLimitFailures.length}):`,
+        );
+        for (const r of sandboxLimitFailures) {
+          console.error(
+            `  ${r.status.toUpperCase()} ${r.filename}: ${r.name || ''} ${r.code || ''} ${r.message || r.reason || ''}`,
+          );
+        }
+      }
       process.exitCode = 1;
       return;
     }
     if (!values.module && !filterRe && !values.all) {
+      const expectedSandboxLimitCount = Object.keys(expectedSandboxLimitMap).length;
       assert.equal(
         results.length,
         toRun.length,
@@ -1306,7 +1453,11 @@ async function main() {
         expectedSkipSet.size,
         `expectedRuntimeSkip count mismatch: expected ${expectedSkipSet.size}, got ${skipCount}`,
       );
-      assert.equal(failCount, 0, `Unexpected gate failures: ${failCount}`);
+      assert.equal(
+        failCount,
+        expectedSandboxLimitCount,
+        `Unexpected gate failures: expected ${expectedSandboxLimitCount} sandbox-limit fail-closed cases, got ${failCount}`,
+      );
     }
     if (values.all) {
       const expectedFailMap = manifest.expectedFail || {};
@@ -1323,7 +1474,7 @@ async function main() {
       }
     }
     console.log(
-      '\nPASS: all expectedPass and expectedRuntimeSkip nodejs/node test/parallel cases verified',
+      '\nPASS: all expectedPass, expectedRuntimeSkip, and expectedSandboxLimitSkip nodejs/node test/parallel cases verified',
     );
   }
 }

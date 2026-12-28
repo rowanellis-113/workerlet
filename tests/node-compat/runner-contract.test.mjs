@@ -174,7 +174,14 @@ test('common-shim tracks mustCall, mustCallAtLeast, mustNotCall, expectsError, a
   common2.__verifyMustCalls();
 
   assert.throws(() => common2.skip('not supported'), NodeTestSkip);
-  assert.throws(() => common2.expectWarning('DeprecationWarning', 'msg'), NodeTestSkip);
+  common2.expectWarning('DeprecationWarning', 'expected test warning', 'DEP9999');
+  assert.equal(common2.__allMustCallsSatisfied(), false);
+  const w = new Error('expected test warning');
+  w.name = 'DeprecationWarning';
+  w.code = 'DEP9999';
+  process.emit('warning', w);
+  assert.equal(common2.__allMustCallsSatisfied(), true);
+  common2.__verifyMustCalls();
   assert.ok(common2.getBufferSources(Buffer.from('abcd')).length >= 5);
   assert.equal(common2.invalidArgTypeHelper(null), ' Received null');
 });

@@ -1340,6 +1340,42 @@ export function initNodeCompatGlobals(native) {
     }
   }
 
+  // Align WebCrypto AES-GCM short-ciphertext OperationError message with Node.js.
+  if (P.crypto && P.crypto.subtle && typeof P.crypto.subtle.decrypt === 'function') {
+    const subtleProto = P.objectGetPrototypeOf(P.crypto.subtle);
+    const origDecrypt = subtleProto && subtleProto.decrypt;
+    if (typeof origDecrypt === 'function') {
+      subtleProto.decrypt = function decrypt(algorithm, key, data) {
+        const res = reflectApply(origDecrypt, this, [algorithm, key, data]);
+        const algoName =
+          typeof algorithm === 'string'
+            ? algorithm
+            : algorithm && typeof algorithm === 'object'
+              ? algorithm.name
+              : undefined;
+        if (typeof algoName === 'string' && P.stringToUpperCase(algoName) === 'AES-GCM') {
+          const tagBits =
+            algorithm && typeof algorithm === 'object' && algorithm.tagLength !== undefined
+              ? algorithm.tagLength
+              : 128;
+          const dataLen = data && typeof data.byteLength === 'number' ? data.byteLength : -1;
+          if (dataLen >= 0 && dataLen < tagBits / 8) {
+            return P.promiseThen(res, undefined, (err) => {
+              if (err && err.name === 'OperationError') {
+                throw new globalThis.DOMException(
+                  'The provided data is too small.',
+                  'OperationError',
+                );
+              }
+              throw err;
+            });
+          }
+        }
+        return res;
+      };
+    }
+  }
+
   // Install Node Console instance on globalThis.console so globalThis.console === require('console')
   // and globalThis.console instanceof Console.
   const { Console: NodeConsole, globalConsoleInst } = createConsoleFactory(

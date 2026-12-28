@@ -1664,6 +1664,19 @@ export function createBufferModule(P, native) {
   Buffer.prototype[P.symCustomInspect] = Buffer.prototype.inspect;
 
   function SlowBuffer(size) {
+    const bag =
+      native && typeof native.getRequestBag === 'function' ? native.getRequestBag(true) : null;
+    if (!bag || !bag.warnedDep0030) {
+      if (bag) bag.warnedDep0030 = true;
+      const proc = globalThis.process;
+      if (proc && typeof proc.emitWarning === 'function') {
+        proc.emitWarning(
+          'SlowBuffer() is deprecated. Please use Buffer.allocUnsafeSlow()',
+          'DeprecationWarning',
+          'DEP0030',
+        );
+      }
+    }
     return Buffer.allocUnsafeSlow(size);
   }
   SlowBuffer.prototype = Buffer.prototype;

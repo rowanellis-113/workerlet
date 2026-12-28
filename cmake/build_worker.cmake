@@ -450,6 +450,7 @@ if(WORKERLET_BUILD_WORKER)
         src/worker/fetch_url.cc
         src/worker/node_compat.cc
         src/worker/node_crypto.cc
+        src/worker/node_crypto_keygen.cc
         src/worker/node_zlib.cc
         src/worker/sandbox.cc
         src/worker/sandbox_darwin.cc

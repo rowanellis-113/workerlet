@@ -6,6 +6,7 @@
 // +0.0 KiB vs main while working inside strict Linux/macOS/Windows sandboxes.
 
 #include "worker/node_crypto.h"
+#include "worker/node_crypto_internal.h"
 
 extern "C" {
 #include "ed25519.h"
@@ -71,6 +72,8 @@ enum class HashAlgoKind {
     kMbedMd,
     kBlake2b512,
     kBlake2s256,
+    kShake128,
+    kShake256,
 };
 
 struct HashAlgoSpec {
@@ -88,8 +91,10 @@ struct AsyncKdfWork {
     uv_work_t req{};
     AsyncKdfKind kind = AsyncKdfKind::kPbkdf2;
     JSContext* ctx = nullptr;
+    uv_loop_t* loop = nullptr;
     std::shared_ptr<NodeCryptoQuotaState> quota;
     uint64_t reserved_bytes = 0;
+    bool queued_in_uv = false;
     JSValue callback = JS_UNDEFINED;
     JSValue als_snapshot = JS_UNDEFINED;
     void* ctx_data = nullptr;
@@ -111,6 +116,95 @@ struct AsyncKdfWork {
     bool ok = false;
     std::string error;
 };
+
+// ---- FIPS 202 Keccak-f[1600] & SHAKE128 / SHAKE256 XOF ----
+namespace {
+
+static constexpr uint64_t kKeccakRC[24] = {
+    0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL, 0x8000000080008000ULL,
+    0x000000000000808bULL, 0x0000000080000001ULL, 0x8000000080008081ULL, 0x8000000000008009ULL,
+    0x000000000000008aULL, 0x0000000000000088ULL, 0x0000000080008009ULL, 0x000000008000000aULL,
+    0x000000008000808bULL, 0x800000000000008bULL, 0x8000000000008089ULL, 0x8000000000008003ULL,
+    0x8000000000008002ULL, 0x8000000000000080ULL, 0x000000000000800aULL, 0x800000008000000aULL,
+    0x8000000080008081ULL, 0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL,
+};
+static constexpr unsigned kKeccakRho[24] = {
+    1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44,
+};
+static constexpr unsigned kKeccakPi[24] = {
+    10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1,
+};
+
+inline uint64_t rotl64_keccak(uint64_t x, unsigned n) { return (x << n) | (x >> (64u - n)); }
+
+void keccak_f1600(uint64_t st[25]) {
+    uint64_t bc[5];
+    for (int round = 0; round < 24; ++round) {
+        for (int i = 0; i < 5; ++i) {
+            bc[i] = st[i] ^ st[i + 5] ^ st[i + 10] ^ st[i + 15] ^ st[i + 20];
+        }
+        for (int i = 0; i < 5; ++i) {
+            const uint64_t t = bc[(i + 4) % 5] ^ rotl64_keccak(bc[(i + 1) % 5], 1);
+            for (int j = 0; j < 25; j += 5) {
+                st[j + i] ^= t;
+            }
+        }
+        uint64_t t = st[1];
+        for (int i = 0; i < 24; ++i) {
+            const unsigned j = kKeccakPi[i];
+            bc[0] = st[j];
+            st[j] = rotl64_keccak(t, kKeccakRho[i]);
+            t = bc[0];
+        }
+        for (int j = 0; j < 25; j += 5) {
+            for (int i = 0; i < 5; ++i)
+                bc[i] = st[j + i];
+            for (int i = 0; i < 5; ++i) {
+                st[j + i] ^= (~bc[(i + 1) % 5]) & bc[(i + 2) % 5];
+            }
+        }
+        st[0] ^= kKeccakRC[round];
+    }
+}
+
+} // namespace
+
+void shake_init(ShakeState* st, size_t rate_bytes) {
+    std::memset(st->s, 0, sizeof(st->s));
+    st->rate = rate_bytes;
+    st->pos = 0;
+}
+
+void shake_update(ShakeState* st, const uint8_t* data, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        const size_t lane = st->pos >> 3;
+        const unsigned shift = static_cast<unsigned>((st->pos & 7u) << 3);
+        st->s[lane] ^= static_cast<uint64_t>(data[i]) << shift;
+        if (++st->pos == st->rate) {
+            keccak_f1600(st->s);
+            st->pos = 0;
+        }
+    }
+}
+
+void shake_final(ShakeState* st, uint8_t* out, size_t out_len) {
+    st->s[st->pos >> 3] ^= static_cast<uint64_t>(0x1fu) << ((st->pos & 7u) << 3);
+    const size_t last = st->rate - 1;
+    st->s[last >> 3] ^= static_cast<uint64_t>(0x80u) << ((last & 7u) << 3);
+    keccak_f1600(st->s);
+    size_t produced = 0;
+    while (produced < out_len) {
+        const size_t chunk = std::min<size_t>(st->rate, out_len - produced);
+        for (size_t i = 0; i < chunk; ++i) {
+            const uint64_t lane = st->s[i >> 3];
+            out[produced + i] = static_cast<uint8_t>((lane >> ((i & 7u) << 3)) & 0xffu);
+        }
+        produced += chunk;
+        if (produced < out_len) {
+            keccak_f1600(st->s);
+        }
+    }
+}
 
 namespace {
 
@@ -426,17 +520,7 @@ void scrypt_blockmix(const uint32_t* B, uint32_t* Y, size_t r) {
     }
 }
 
-struct ZeroizeGuard {
-    void* ptr;
-    size_t len;
-    ZeroizeGuard(void* p, size_t n) : ptr(p), len(n) {}
-    ~ZeroizeGuard() {
-        if (ptr && len > 0)
-            mbedtls_platform_zeroize(ptr, len);
-    }
-    ZeroizeGuard(const ZeroizeGuard&) = delete;
-    ZeroizeGuard& operator=(const ZeroizeGuard&) = delete;
-};
+// ZeroizeGuard is declared in node_crypto_internal.h.
 
 bool run_scrypt_rfc7914(const uint8_t* pass, size_t pass_len, const uint8_t* salt, size_t salt_len,
                         uint64_t N, uint64_t r, uint64_t p, uint8_t* out, size_t out_len,
@@ -496,12 +580,6 @@ bool run_scrypt_rfc7914(const uint8_t* pass, size_t pass_len, const uint8_t* sal
 }
 
 // ---- JS Helpers ----
-struct CryptoBridgeContext {
-    JSContext* ctx = nullptr;
-    uv_loop_t* loop = nullptr;
-    std::shared_ptr<NodeCryptoQuotaState> quota;
-};
-
 static JSClassID g_hash_class_id = 0;
 static JSClassID g_hmac_class_id = 0;
 static JSClassID g_cipher_class_id = 0;
@@ -624,6 +702,10 @@ HashAlgoSpec lookup_hash_algo(const std::string& name) {
         return {HashAlgoKind::kBlake2b512, MBEDTLS_MD_NONE, 64, 128};
     if (name == "blake2s256")
         return {HashAlgoKind::kBlake2s256, MBEDTLS_MD_NONE, 32, 64};
+    if (name == "shake128")
+        return {HashAlgoKind::kShake128, MBEDTLS_MD_NONE, 16, 168};
+    if (name == "shake256")
+        return {HashAlgoKind::kShake256, MBEDTLS_MD_NONE, 32, 136};
     return {};
 }
 
@@ -686,12 +768,21 @@ bool compute_hmac_generic(const HashAlgoSpec& spec, const uint8_t* key, size_t k
 }
 
 // ---- Native Hash Handle ----
+static constexpr size_t kMaxXofOutputBytes = 16u * 1024u * 1024u;
+
+bool is_xof_hash(HashAlgoKind kind) {
+    return kind == HashAlgoKind::kShake128 || kind == HashAlgoKind::kShake256;
+}
+
 struct NativeHash {
     HashAlgoSpec spec;
+    std::string raw_name;
     mbedtls_md_context_t md_ctx;
     bool md_initialized = false;
     Blake2bState b2b{};
     Blake2sState b2s{};
+    ShakeState shake{};
+    size_t xof_out_len = 0;
     bool finalized = false;
 
     NativeHash() { mbedtls_md_init(&md_ctx); }
@@ -712,24 +803,38 @@ JSValue js_hash_create(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
     const char* raw = JS_ToCString(ctx, argv[0]);
     if (!raw)
         return JS_EXCEPTION;
+    const std::string raw_name(raw);
     const HashAlgoSpec spec = lookup_hash_algo(normalize_algo_name(raw));
     JS_FreeCString(ctx, raw);
     if (spec.kind == HashAlgoKind::kInvalid) {
         return throw_coded(ctx, "ERR_CRYPTO_HASH_UNKNOWN", "Digest method not supported");
     }
+    size_t effective_out_len = spec.digest_len;
     if (argc >= 2 && !JS_IsUndefined(argv[1])) {
         int32_t out_len = -1;
         if (JS_ToInt32(ctx, &out_len, argv[1]) < 0)
             return JS_EXCEPTION;
-        if (out_len >= 0 && static_cast<size_t>(out_len) != spec.digest_len) {
-            return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST",
-                               "Output length is not supported for fixed-length digest algorithm");
+        if (out_len >= 0) {
+            if (is_xof_hash(spec.kind)) {
+                if (static_cast<size_t>(out_len) > kMaxXofOutputBytes) {
+                    return throw_coded(ctx, "ERR_OUT_OF_RANGE",
+                                       "XOF outputLength exceeds 16 MiB limit", true);
+                }
+                effective_out_len = static_cast<size_t>(out_len);
+            } else if (static_cast<size_t>(out_len) != spec.digest_len) {
+                const std::string msg = "Output length " + std::to_string(out_len) +
+                                        " is invalid for " + raw_name +
+                                        ", which does not support XOF";
+                return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST", msg.c_str());
+            }
         }
     }
     auto* h = new (std::nothrow) NativeHash();
     if (!h)
         return JS_ThrowOutOfMemory(ctx);
     h->spec = spec;
+    h->raw_name = raw_name;
+    h->xof_out_len = effective_out_len;
     if (spec.kind == HashAlgoKind::kMbedMd) {
         const mbedtls_md_info_t* info = mbedtls_md_info_from_type(spec.md_type);
         if (!info || mbedtls_md_setup(&h->md_ctx, info, 0) != 0 ||
@@ -741,8 +846,12 @@ JSValue js_hash_create(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
         h->md_initialized = true;
     } else if (spec.kind == HashAlgoKind::kBlake2b512) {
         blake2b_init(&h->b2b, 64);
-    } else {
+    } else if (spec.kind == HashAlgoKind::kBlake2s256) {
         blake2s_init(&h->b2s, 32);
+    } else if (spec.kind == HashAlgoKind::kShake128) {
+        shake_init(&h->shake, 168);
+    } else {
+        shake_init(&h->shake, 136);
     }
     JSValue obj = JS_NewObjectClass(ctx, g_hash_class_id);
     if (JS_IsException(obj)) {
@@ -774,8 +883,10 @@ JSValue js_hash_update(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
             }
         } else if (h->spec.kind == HashAlgoKind::kBlake2b512) {
             blake2b_update(&h->b2b, data, len);
-        } else {
+        } else if (h->spec.kind == HashAlgoKind::kBlake2s256) {
             blake2s_update(&h->b2s, data, len);
+        } else {
+            shake_update(&h->shake, data, len);
         }
     }
     return JS_UNDEFINED;
@@ -791,6 +902,14 @@ JSValue js_hash_digest(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
         return throw_error_coded(ctx, "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
     }
     h->finalized = true;
+    if (is_xof_hash(h->spec.kind)) {
+        if (h->xof_out_len == 0) {
+            return make_ab(ctx, nullptr, 0);
+        }
+        std::vector<uint8_t> out(h->xof_out_len);
+        shake_final(&h->shake, out.data(), out.size());
+        return make_ab(ctx, out.data(), out.size());
+    }
     uint8_t out[64];
     if (h->spec.kind == HashAlgoKind::kMbedMd) {
         if (mbedtls_md_finish(&h->md_ctx, out) != 0) {
@@ -813,19 +932,32 @@ JSValue js_hash_copy(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
     if (src->finalized) {
         return throw_error_coded(ctx, "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
     }
+    size_t effective_out_len = src->xof_out_len;
     if (argc >= 2 && !JS_IsUndefined(argv[1])) {
         int32_t out_len = -1;
         if (JS_ToInt32(ctx, &out_len, argv[1]) < 0)
             return JS_EXCEPTION;
-        if (out_len >= 0 && static_cast<size_t>(out_len) != src->spec.digest_len) {
-            return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST",
-                               "Output length is not supported for fixed-length digest algorithm");
+        if (out_len >= 0) {
+            if (is_xof_hash(src->spec.kind)) {
+                if (static_cast<size_t>(out_len) > kMaxXofOutputBytes) {
+                    return throw_coded(ctx, "ERR_OUT_OF_RANGE",
+                                       "XOF outputLength exceeds 16 MiB limit", true);
+                }
+                effective_out_len = static_cast<size_t>(out_len);
+            } else if (static_cast<size_t>(out_len) != src->spec.digest_len) {
+                const std::string msg = "Output length " + std::to_string(out_len) +
+                                        " is invalid for " + src->raw_name +
+                                        ", which does not support XOF";
+                return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST", msg.c_str());
+            }
         }
     }
     auto* dst = new (std::nothrow) NativeHash();
     if (!dst)
         return JS_ThrowOutOfMemory(ctx);
     dst->spec = src->spec;
+    dst->raw_name = src->raw_name;
+    dst->xof_out_len = effective_out_len;
     if (src->spec.kind == HashAlgoKind::kMbedMd) {
         const mbedtls_md_info_t* info = mbedtls_md_info_from_type(src->spec.md_type);
         if (!info || mbedtls_md_setup(&dst->md_ctx, info, 0) != 0 ||
@@ -836,8 +968,10 @@ JSValue js_hash_copy(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
         dst->md_initialized = true;
     } else if (src->spec.kind == HashAlgoKind::kBlake2b512) {
         dst->b2b = src->b2b;
-    } else {
+    } else if (src->spec.kind == HashAlgoKind::kBlake2s256) {
         dst->b2s = src->b2s;
+    } else {
+        dst->shake = src->shake;
     }
     JSValue obj = JS_NewObjectClass(ctx, g_hash_class_id);
     if (JS_IsException(obj)) {
@@ -881,8 +1015,8 @@ JSValue js_hmac_create(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
         return JS_EXCEPTION;
     const HashAlgoSpec spec = lookup_hash_algo(normalize_algo_name(raw));
     JS_FreeCString(ctx, raw);
-    if (spec.kind == HashAlgoKind::kInvalid) {
-        return throw_coded(ctx, "ERR_CRYPTO_HASH_UNKNOWN", "Digest method not supported");
+    if (spec.kind == HashAlgoKind::kInvalid || is_xof_hash(spec.kind)) {
+        return throw_coded(ctx, "ERR_CRYPTO_HASH_UNKNOWN", "Invalid digest");
     }
     const uint8_t* key = nullptr;
     size_t key_len = 0;
@@ -971,7 +1105,7 @@ JSValue js_hmac_digest(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
     if (!h)
         return JS_EXCEPTION;
     if (h->finalized) {
-        return throw_error_coded(ctx, "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+        return make_ab(ctx, nullptr, 0);
     }
     h->finalized = true;
     uint8_t out[64];
@@ -1736,34 +1870,28 @@ bool parse_ed25519_pkcs8_der(const uint8_t* der, size_t len, uint8_t seed_out[32
     return true;
 }
 
-// ---- KeyObject (NC-P1-1.2 & NC-P1-1.5 hardened) ----
-enum class KeyKind { kSecret, kPublic, kPrivate };
-enum class KeyFamily { kSecretBytes, kMbedPk, kEd25519 };
-
-struct NativeKeyObject {
-    KeyKind kind = KeyKind::kSecret;
-    KeyFamily family = KeyFamily::kSecretBytes;
-    std::vector<uint8_t> secret;
-    mbedtls_pk_context pk;
-    bool pk_init = false;
-    // Ed25519 storage: kPublic ONLY stores ed_pk (ed_has_sk is ALWAYS false for kPublic!).
-    uint8_t ed_pk[32]{};
-    uint8_t ed_sk[64]{};
-    bool ed_has_sk = false;
-
-    NativeKeyObject() { mbedtls_pk_init(&pk); }
-    ~NativeKeyObject() {
-        if (pk_init)
-            mbedtls_pk_free(&pk);
-        if (!secret.empty())
-            mbedtls_platform_zeroize(secret.data(), secret.size());
-        mbedtls_platform_zeroize(ed_sk, sizeof(ed_sk));
-    }
-};
+// ---- KeyObject (declared in node_crypto_internal.h) ----
 
 void key_finalizer(JSRuntime*, JSValue val) {
     auto* k = static_cast<NativeKeyObject*>(JS_GetOpaque(val, g_key_class_id));
     delete k;
+}
+
+const char* ecp_group_to_node_curve(mbedtls_ecp_group_id id) {
+    switch (id) {
+    case MBEDTLS_ECP_DP_SECP256R1:
+        return "prime256v1";
+    case MBEDTLS_ECP_DP_SECP384R1:
+        return "secp384r1";
+    case MBEDTLS_ECP_DP_SECP521R1:
+        return "secp521r1";
+    case MBEDTLS_ECP_DP_SECP256K1:
+        return "secp256k1";
+    case MBEDTLS_ECP_DP_SECP224R1:
+        return "secp224r1";
+    default:
+        return nullptr;
+    }
 }
 
 bool clone_as_public_only(const NativeKeyObject& src, NativeKeyObject* dst) {
@@ -2308,12 +2436,81 @@ JSValue js_key_asymmetric_type(JSContext* ctx, JSValueConst, int argc, JSValueCo
         return JS_UNDEFINED;
     if (k->family == KeyFamily::kEd25519)
         return JS_NewString(ctx, "ed25519");
+    if (k->family == KeyFamily::kEd448)
+        return JS_NewString(ctx, "ed448");
+    if (k->family == KeyFamily::kX25519)
+        return JS_NewString(ctx, "x25519");
+    if (k->family == KeyFamily::kX448)
+        return JS_NewString(ctx, "x448");
+    if (k->family == KeyFamily::kDh)
+        return JS_NewString(ctx, "dh");
     const mbedtls_pk_type_t t = mbedtls_pk_get_type(&k->pk);
     if (t == MBEDTLS_PK_RSA || t == MBEDTLS_PK_RSASSA_PSS)
-        return JS_NewString(ctx, "rsa");
+        return JS_NewString(ctx, k->is_rsa_pss ? "rsa-pss" : "rsa");
     if (t == MBEDTLS_PK_ECKEY || t == MBEDTLS_PK_ECDSA)
         return JS_NewString(ctx, "ec");
     return JS_UNDEFINED;
+}
+
+JSValue js_key_asymmetric_details(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 1)
+        return JS_UNDEFINED;
+    auto* k = static_cast<NativeKeyObject*>(JS_GetOpaque2(ctx, argv[0], g_key_class_id));
+    if (!k)
+        return JS_EXCEPTION;
+    if (k->kind == KeyKind::kSecret)
+        return JS_UNDEFINED;
+    JSValue details = JS_NewObject(ctx);
+    if (JS_IsException(details))
+        return JS_EXCEPTION;
+    if (k->family == KeyFamily::kEd25519 || k->family == KeyFamily::kEd448 ||
+        k->family == KeyFamily::kX25519 || k->family == KeyFamily::kX448 ||
+        k->family == KeyFamily::kDh) {
+        return details;
+    }
+    const mbedtls_pk_type_t t = mbedtls_pk_get_type(&k->pk);
+    if (t == MBEDTLS_PK_RSA || t == MBEDTLS_PK_RSASSA_PSS) {
+        const mbedtls_rsa_context* rsa = mbedtls_pk_rsa(k->pk);
+        const uint32_t mod_bits =
+            static_cast<uint32_t>(mbedtls_mpi_bitlen(&rsa->MBEDTLS_PRIVATE(N)));
+        uint64_t pub_exp = 0;
+        const size_t e_len = mbedtls_mpi_size(&rsa->MBEDTLS_PRIVATE(E));
+        if (e_len <= 8) {
+            uint8_t eb[8]{};
+            if (mbedtls_mpi_write_binary(&rsa->MBEDTLS_PRIVATE(E), eb + (8 - e_len), e_len) == 0) {
+                for (int i = 0; i < 8; ++i)
+                    pub_exp = (pub_exp << 8) | eb[i];
+            }
+        }
+        JS_SetPropertyStr(ctx, details, "modulusLength", JS_NewUint32(ctx, mod_bits));
+        JS_SetPropertyStr(ctx, details, "publicExponent", JS_NewBigUint64(ctx, pub_exp));
+        if (k->is_rsa_pss && k->pss_params.has_params) {
+            if (!k->pss_params.hash_algo.empty()) {
+                JS_SetPropertyStr(ctx, details, "hashAlgorithm",
+                                  JS_NewStringLen(ctx, k->pss_params.hash_algo.data(),
+                                                  k->pss_params.hash_algo.size()));
+            }
+            if (!k->pss_params.mgf1_algo.empty()) {
+                JS_SetPropertyStr(ctx, details, "mgf1HashAlgorithm",
+                                  JS_NewStringLen(ctx, k->pss_params.mgf1_algo.data(),
+                                                  k->pss_params.mgf1_algo.size()));
+            }
+            if (k->pss_params.salt_len >= 0) {
+                JS_SetPropertyStr(ctx, details, "saltLength",
+                                  JS_NewInt32(ctx, k->pss_params.salt_len));
+            }
+        }
+        return details;
+    }
+    if (t == MBEDTLS_PK_ECKEY || t == MBEDTLS_PK_ECDSA) {
+        const mbedtls_ecp_keypair* ec = mbedtls_pk_ec(k->pk);
+        const char* cname = ecp_group_to_node_curve(ec->MBEDTLS_PRIVATE(grp).id);
+        if (cname) {
+            JS_SetPropertyStr(ctx, details, "namedCurve", JS_NewString(ctx, cname));
+        }
+        return details;
+    }
+    return details;
 }
 
 JSValue js_key_symmetric_size(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
@@ -2348,6 +2545,26 @@ JSValue export_jwk(JSContext* ctx, const NativeKeyObject& k) {
         }
         return jwk;
     }
+    if (k.family == KeyFamily::kEd448 || k.family == KeyFamily::kX25519 ||
+        k.family == KeyFamily::kX448) {
+        const char* crv = (k.family == KeyFamily::kEd448)
+                              ? "Ed448"
+                              : (k.family == KeyFamily::kX25519 ? "X25519" : "X448");
+        JS_SetPropertyStr(ctx, jwk, "kty", JS_NewString(ctx, "OKP"));
+        JS_SetPropertyStr(ctx, jwk, "crv", JS_NewString(ctx, crv));
+        const std::string x = b64url_encode(k.okp_pub.data(), k.okp_pub.size());
+        JS_SetPropertyStr(ctx, jwk, "x", JS_NewStringLen(ctx, x.data(), x.size()));
+        if (k.kind == KeyKind::kPrivate && !k.okp_priv.empty()) {
+            const std::string d = b64url_encode(k.okp_priv.data(), k.okp_priv.size());
+            JS_SetPropertyStr(ctx, jwk, "d", JS_NewStringLen(ctx, d.data(), d.size()));
+        }
+        return jwk;
+    }
+    if (k.family == KeyFamily::kDh) {
+        JS_FreeValue(ctx, jwk);
+        return throw_error_coded(ctx, "ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE",
+                                 "Unsupported JWK Key Type.");
+    }
     const mbedtls_pk_type_t t = mbedtls_pk_get_type(&k.pk);
     if (t == MBEDTLS_PK_ECKEY || t == MBEDTLS_PK_ECDSA) {
         const mbedtls_ecp_keypair* ec = mbedtls_pk_ec(k.pk);
@@ -2362,10 +2579,15 @@ JSValue export_jwk(JSContext* ctx, const NativeKeyObject& k) {
         } else if (ec->MBEDTLS_PRIVATE(grp).id == MBEDTLS_ECP_DP_SECP521R1) {
             crv = "P-521";
             coord_len = 66;
+        } else if (ec->MBEDTLS_PRIVATE(grp).id == MBEDTLS_ECP_DP_SECP256K1) {
+            crv = "secp256k1";
+            coord_len = 32;
         } else {
             JS_FreeValue(ctx, jwk);
-            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
-                                     "Unsupported EC curve for JWK export");
+            const char* cname = ecp_group_to_node_curve(ec->MBEDTLS_PRIVATE(grp).id);
+            const std::string msg =
+                std::string("Unsupported JWK EC curve: ") + (cname ? cname : "unknown") + ".";
+            return throw_error_coded(ctx, "ERR_CRYPTO_JWK_UNSUPPORTED_CURVE", msg.c_str());
         }
         std::vector<uint8_t> pt(1 + 2 * coord_len);
         size_t olen = 0;
@@ -2431,7 +2653,301 @@ JSValue export_jwk(JSContext* ctx, const NativeKeyObject& k) {
     return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Unsupported key type for JWK");
 }
 
-bool wrap_pkcs8_private_der(const mbedtls_pk_context& pk, const uint8_t* raw_der, size_t raw_len,
+bool build_rsa_pss_alg_id(const RsaPssKeyParams& params, std::vector<uint8_t>* out) {
+    // OID 1.2.840.113549.1.1.10 (id-RSASSA-PSS)
+    static constexpr uint8_t kOidRsaPss[] = {0x06, 0x09, 0x2a, 0x86, 0x48, 0x86,
+                                             0xf7, 0x0d, 0x01, 0x01, 0x0a};
+    if (!params.has_params) {
+        // RFC 4055 / Node #39936: Omit RSASSA-PSS-params sequence when no params given.
+        // 30 0b 06 09 2a 86 48 86 f7 0d 01 01 0a -> length byte is 11.
+        out->assign({0x30, 0x0b});
+        out->insert(out->end(), kOidRsaPss, kOidRsaPss + sizeof(kOidRsaPss));
+        return true;
+    }
+    auto write_hash_alg_id = [](const std::string& h, uint8_t** p, uint8_t* start) -> int {
+        static constexpr uint8_t kSha1[] = {0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e,
+                                            0x03, 0x02, 0x1a, 0x05, 0x00};
+        static constexpr uint8_t kSha224[] = {0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+                                              0x65, 0x03, 0x04, 0x02, 0x04, 0x05, 0x00};
+        static constexpr uint8_t kSha256[] = {0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+                                              0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00};
+        static constexpr uint8_t kSha384[] = {0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+                                              0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00};
+        static constexpr uint8_t kSha512[] = {0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+                                              0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00};
+        if (h == "sha1")
+            return mbedtls_asn1_write_raw_buffer(p, start, kSha1, sizeof(kSha1));
+        if (h == "sha224")
+            return mbedtls_asn1_write_raw_buffer(p, start, kSha224, sizeof(kSha224));
+        if (h == "sha256")
+            return mbedtls_asn1_write_raw_buffer(p, start, kSha256, sizeof(kSha256));
+        if (h == "sha384")
+            return mbedtls_asn1_write_raw_buffer(p, start, kSha384, sizeof(kSha384));
+        if (h == "sha512")
+            return mbedtls_asn1_write_raw_buffer(p, start, kSha512, sizeof(kSha512));
+        return -1;
+    };
+    uint8_t buf[256];
+    uint8_t* p = buf + sizeof(buf);
+    size_t seq_len = 0;
+    if (params.salt_len >= 0 && params.salt_len != 20) {
+        int r = mbedtls_asn1_write_int(&p, buf, params.salt_len);
+        if (r < 0)
+            return false;
+        size_t inner = static_cast<size_t>(r);
+        r = mbedtls_asn1_write_len(&p, buf, inner);
+        if (r < 0)
+            return false;
+        inner += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_tag(&p, buf,
+                                   MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_ASN1_CONSTRUCTED | 2);
+        if (r < 0)
+            return false;
+        seq_len += inner + static_cast<size_t>(r);
+    }
+    if (!params.mgf1_algo.empty() && params.mgf1_algo != "sha1") {
+        // id-mgf1 (1.2.840.113549.1.1.8) + hashAlgId
+        static constexpr uint8_t kOidMgf1[] = {0x06, 0x09, 0x2a, 0x86, 0x48, 0x86,
+                                               0xf7, 0x0d, 0x01, 0x01, 0x08};
+        int r = write_hash_alg_id(params.mgf1_algo, &p, buf);
+        if (r < 0)
+            return false;
+        size_t mgf_inner = static_cast<size_t>(r);
+        r = mbedtls_asn1_write_raw_buffer(&p, buf, kOidMgf1, sizeof(kOidMgf1));
+        if (r < 0)
+            return false;
+        mgf_inner += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_len(&p, buf, mgf_inner);
+        if (r < 0)
+            return false;
+        mgf_inner += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_tag(&p, buf, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+        if (r < 0)
+            return false;
+        mgf_inner += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_len(&p, buf, mgf_inner);
+        if (r < 0)
+            return false;
+        mgf_inner += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_tag(&p, buf,
+                                   MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_ASN1_CONSTRUCTED | 1);
+        if (r < 0)
+            return false;
+        seq_len += mgf_inner + static_cast<size_t>(r);
+    }
+    if (!params.hash_algo.empty() && params.hash_algo != "sha1") {
+        int r = write_hash_alg_id(params.hash_algo, &p, buf);
+        if (r < 0)
+            return false;
+        size_t h_inner = static_cast<size_t>(r);
+        r = mbedtls_asn1_write_len(&p, buf, h_inner);
+        if (r < 0)
+            return false;
+        h_inner += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_tag(&p, buf,
+                                   MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_ASN1_CONSTRUCTED | 0);
+        if (r < 0)
+            return false;
+        seq_len += h_inner + static_cast<size_t>(r);
+    }
+    int r = mbedtls_asn1_write_len(&p, buf, seq_len);
+    if (r < 0)
+        return false;
+    seq_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_tag(&p, buf, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+    if (r < 0)
+        return false;
+    seq_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_raw_buffer(&p, buf, kOidRsaPss, sizeof(kOidRsaPss));
+    if (r < 0)
+        return false;
+    seq_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_len(&p, buf, seq_len);
+    if (r < 0)
+        return false;
+    seq_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_tag(&p, buf, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+    if (r < 0)
+        return false;
+    seq_len += static_cast<size_t>(r);
+    out->assign(p, p + seq_len);
+    return true;
+}
+
+bool encrypt_pkcs8_pbes2(const uint8_t* pkcs8_der, size_t pkcs8_len, const std::string& cipher_name,
+                         const uint8_t* passphrase, size_t pass_len,
+                         std::vector<uint8_t>* enc_der_out) {
+    const std::string norm = normalize_algo_name(cipher_name.c_str());
+    mbedtls_cipher_type_t mbed_cipher = MBEDTLS_CIPHER_NONE;
+    size_t key_len = 0;
+    const uint8_t* enc_oid = nullptr;
+    size_t enc_oid_len = 0;
+    static constexpr uint8_t kOidAes128Cbc[] = {0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+                                                0x65, 0x03, 0x04, 0x01, 0x02};
+    static constexpr uint8_t kOidAes192Cbc[] = {0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+                                                0x65, 0x03, 0x04, 0x01, 0x16};
+    static constexpr uint8_t kOidAes256Cbc[] = {0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+                                                0x65, 0x03, 0x04, 0x01, 0x2a};
+    if (norm == "aes-128-cbc") {
+        mbed_cipher = MBEDTLS_CIPHER_AES_128_CBC;
+        key_len = 16;
+        enc_oid = kOidAes128Cbc;
+        enc_oid_len = sizeof(kOidAes128Cbc);
+    } else if (norm == "aes-192-cbc") {
+        mbed_cipher = MBEDTLS_CIPHER_AES_192_CBC;
+        key_len = 24;
+        enc_oid = kOidAes192Cbc;
+        enc_oid_len = sizeof(kOidAes192Cbc);
+    } else if (norm == "aes-256-cbc") {
+        mbed_cipher = MBEDTLS_CIPHER_AES_256_CBC;
+        key_len = 32;
+        enc_oid = kOidAes256Cbc;
+        enc_oid_len = sizeof(kOidAes256Cbc);
+    } else {
+        return false;
+    }
+
+    uint8_t salt[16], iv[16], derived_key[32];
+    ZeroizeGuard key_guard(derived_key, sizeof(derived_key));
+    if (!os_random_bytes(salt, sizeof(salt)) || !os_random_bytes(iv, sizeof(iv)))
+        return false;
+    static const uint8_t kEmpty = 0;
+    const uint8_t* pp = (pass_len > 0 && passphrase) ? passphrase : &kEmpty;
+    constexpr uint32_t kIters = 2048;
+    if (mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256, pp, pass_len, salt, sizeof(salt), kIters,
+                                      static_cast<uint32_t>(key_len), derived_key) != 0) {
+        return false;
+    }
+
+    mbedtls_cipher_context_t cctx;
+    mbedtls_cipher_init(&cctx);
+    const mbedtls_cipher_info_t* cinfo = mbedtls_cipher_info_from_type(mbed_cipher);
+    std::vector<uint8_t> ciphertext(pkcs8_len + 32);
+    size_t out_len1 = 0, out_len2 = 0;
+    bool ok =
+        cinfo && mbedtls_cipher_setup(&cctx, cinfo) == 0 &&
+        mbedtls_cipher_setkey(&cctx, derived_key, static_cast<int>(key_len * 8), MBEDTLS_ENCRYPT) ==
+            0 &&
+        mbedtls_cipher_set_padding_mode(&cctx, MBEDTLS_PADDING_PKCS7) == 0 &&
+        mbedtls_cipher_set_iv(&cctx, iv, sizeof(iv)) == 0 && mbedtls_cipher_reset(&cctx) == 0 &&
+        mbedtls_cipher_update(&cctx, pkcs8_der, pkcs8_len, ciphertext.data(), &out_len1) == 0 &&
+        mbedtls_cipher_finish(&cctx, ciphertext.data() + out_len1, &out_len2) == 0;
+    mbedtls_cipher_free(&cctx);
+    if (!ok)
+        return false;
+    ciphertext.resize(out_len1 + out_len2);
+
+    // Build ASN.1 EncryptedPrivateKeyInfo (RFC 8018 PBES2).
+    static constexpr uint8_t kOidPbes2[] = {0x06, 0x09, 0x2a, 0x86, 0x48, 0x86,
+                                            0xf7, 0x0d, 0x01, 0x05, 0x0d};
+    static constexpr uint8_t kOidPbkdf2[] = {0x06, 0x09, 0x2a, 0x86, 0x48, 0x86,
+                                             0xf7, 0x0d, 0x01, 0x05, 0x0c};
+    static constexpr uint8_t kAlgHmacSha256[] = {0x30, 0x0c, 0x06, 0x08, 0x2a, 0x86, 0x48,
+                                                 0x86, 0xf7, 0x0d, 0x02, 0x09, 0x05, 0x00};
+    std::vector<uint8_t> buf(ciphertext.size() + 256);
+    uint8_t* p = buf.data() + buf.size();
+    uint8_t* start = buf.data();
+    size_t total = 0;
+    int r = mbedtls_asn1_write_octet_string(&p, start, ciphertext.data(), ciphertext.size());
+    if (r < 0)
+        return false;
+    total += static_cast<size_t>(r);
+
+    // encryptionScheme ::= SEQUENCE { enc_oid, OCTET STRING iv }
+    size_t enc_scheme_len = 0;
+    r = mbedtls_asn1_write_octet_string(&p, start, iv, sizeof(iv));
+    if (r < 0)
+        return false;
+    enc_scheme_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_raw_buffer(&p, start, enc_oid, enc_oid_len);
+    if (r < 0)
+        return false;
+    enc_scheme_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_len(&p, start, enc_scheme_len);
+    if (r < 0)
+        return false;
+    enc_scheme_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_tag(&p, start, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+    if (r < 0)
+        return false;
+    enc_scheme_len += static_cast<size_t>(r);
+
+    // keyDerivationFunc ::= SEQUENCE { kOidPbkdf2, SEQUENCE { salt, iter, hmacSha256 } }
+    size_t kdf_params_len = 0;
+    r = mbedtls_asn1_write_raw_buffer(&p, start, kAlgHmacSha256, sizeof(kAlgHmacSha256));
+    if (r < 0)
+        return false;
+    kdf_params_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_int(&p, start, static_cast<int>(kIters));
+    if (r < 0)
+        return false;
+    kdf_params_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_octet_string(&p, start, salt, sizeof(salt));
+    if (r < 0)
+        return false;
+    kdf_params_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_len(&p, start, kdf_params_len);
+    if (r < 0)
+        return false;
+    kdf_params_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_tag(&p, start, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+    if (r < 0)
+        return false;
+    kdf_params_len += static_cast<size_t>(r);
+
+    size_t kdf_len = kdf_params_len;
+    r = mbedtls_asn1_write_raw_buffer(&p, start, kOidPbkdf2, sizeof(kOidPbkdf2));
+    if (r < 0)
+        return false;
+    kdf_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_len(&p, start, kdf_len);
+    if (r < 0)
+        return false;
+    kdf_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_tag(&p, start, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+    if (r < 0)
+        return false;
+    kdf_len += static_cast<size_t>(r);
+
+    // PBES2-params ::= SEQUENCE { kdf, enc_scheme }
+    size_t pbes2_params_len = kdf_len + enc_scheme_len;
+    r = mbedtls_asn1_write_len(&p, start, pbes2_params_len);
+    if (r < 0)
+        return false;
+    pbes2_params_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_tag(&p, start, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+    if (r < 0)
+        return false;
+    pbes2_params_len += static_cast<size_t>(r);
+
+    size_t alg_len = pbes2_params_len;
+    r = mbedtls_asn1_write_raw_buffer(&p, start, kOidPbes2, sizeof(kOidPbes2));
+    if (r < 0)
+        return false;
+    alg_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_len(&p, start, alg_len);
+    if (r < 0)
+        return false;
+    alg_len += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_tag(&p, start, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+    if (r < 0)
+        return false;
+    alg_len += static_cast<size_t>(r);
+
+    total += alg_len;
+    r = mbedtls_asn1_write_len(&p, start, total);
+    if (r < 0)
+        return false;
+    total += static_cast<size_t>(r);
+    r = mbedtls_asn1_write_tag(&p, start, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+    if (r < 0)
+        return false;
+    total += static_cast<size_t>(r);
+    enc_der_out->assign(p, p + total);
+    return true;
+}
+
+bool wrap_pkcs8_private_der(const NativeKeyObject& k, const uint8_t* raw_der, size_t raw_len,
                             std::vector<uint8_t>* pkcs8_out) {
     static constexpr uint8_t kAlgRsa[] = {0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86,
                                           0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00};
@@ -2442,14 +2958,28 @@ bool wrap_pkcs8_private_der(const mbedtls_pk_context& pk, const uint8_t* raw_der
                                            0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22};
     static constexpr uint8_t kAlgP521[] = {0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d,
                                            0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23};
+    static constexpr uint8_t kAlgSecp256k1[] = {0x30, 0x10, 0x06, 0x07, 0x2a, 0x86,
+                                                0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+                                                0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a};
+    static constexpr uint8_t kAlgSecp224r1[] = {0x30, 0x10, 0x06, 0x07, 0x2a, 0x86,
+                                                0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+                                                0x05, 0x2b, 0x81, 0x04, 0x00, 0x21};
+    std::vector<uint8_t> dyn_alg;
     const uint8_t* alg = nullptr;
     size_t alg_len = 0;
-    const mbedtls_pk_type_t pk_type = mbedtls_pk_get_type(&pk);
+    const mbedtls_pk_type_t pk_type = mbedtls_pk_get_type(&k.pk);
     if (pk_type == MBEDTLS_PK_RSA || pk_type == MBEDTLS_PK_RSASSA_PSS) {
-        alg = kAlgRsa;
-        alg_len = sizeof(kAlgRsa);
+        if (k.is_rsa_pss) {
+            if (!build_rsa_pss_alg_id(k.pss_params, &dyn_alg))
+                return false;
+            alg = dyn_alg.data();
+            alg_len = dyn_alg.size();
+        } else {
+            alg = kAlgRsa;
+            alg_len = sizeof(kAlgRsa);
+        }
     } else if (pk_type == MBEDTLS_PK_ECKEY || pk_type == MBEDTLS_PK_ECDSA) {
-        const mbedtls_ecp_keypair* ec = mbedtls_pk_ec(pk);
+        const mbedtls_ecp_keypair* ec = mbedtls_pk_ec(k.pk);
         if (!ec)
             return false;
         switch (ec->MBEDTLS_PRIVATE(grp).id) {
@@ -2464,6 +2994,14 @@ bool wrap_pkcs8_private_der(const mbedtls_pk_context& pk, const uint8_t* raw_der
         case MBEDTLS_ECP_DP_SECP521R1:
             alg = kAlgP521;
             alg_len = sizeof(kAlgP521);
+            break;
+        case MBEDTLS_ECP_DP_SECP256K1:
+            alg = kAlgSecp256k1;
+            alg_len = sizeof(kAlgSecp256k1);
+            break;
+        case MBEDTLS_ECP_DP_SECP224R1:
+            alg = kAlgSecp224r1;
+            alg_len = sizeof(kAlgSecp224r1);
             break;
         default:
             return false;
@@ -2500,16 +3038,14 @@ bool wrap_pkcs8_private_der(const mbedtls_pk_context& pk, const uint8_t* raw_der
     return true;
 }
 
-JSValue js_key_export(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 1)
-        return JS_ThrowTypeError(ctx, "keyExport requires handle");
-    auto* k = static_cast<NativeKeyObject*>(JS_GetOpaque2(ctx, argv[0], g_key_class_id));
-    if (!k)
-        return JS_EXCEPTION;
+JSValue export_key_object_impl(JSContext* ctx, const NativeKeyObject& k, JSValueConst options_val) {
     std::string fmt;
     std::string key_type;
-    if (argc >= 2 && JS_IsObject(argv[1])) {
-        JSValue f = JS_GetPropertyStr(ctx, argv[1], "format");
+    std::string cipher_name;
+    bool has_passphrase = false;
+    std::vector<uint8_t> passphrase;
+    if (JS_IsObject(options_val)) {
+        JSValue f = JS_GetPropertyStr(ctx, options_val, "format");
         if (JS_IsException(f))
             return JS_EXCEPTION;
         if (JS_IsString(f)) {
@@ -2523,7 +3059,7 @@ JSValue js_key_export(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
         }
         JS_FreeValue(ctx, f);
 
-        JSValue t = JS_GetPropertyStr(ctx, argv[1], "type");
+        JSValue t = JS_GetPropertyStr(ctx, options_val, "type");
         if (JS_IsException(t))
             return JS_EXCEPTION;
         if (JS_IsString(t)) {
@@ -2536,16 +3072,59 @@ JSValue js_key_export(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
             JS_FreeCString(ctx, ts);
         }
         JS_FreeValue(ctx, t);
+
+        JSValue c = JS_GetPropertyStr(ctx, options_val, "cipher");
+        if (JS_IsException(c))
+            return JS_EXCEPTION;
+        if (JS_IsString(c)) {
+            const char* cs = JS_ToCString(ctx, c);
+            if (!cs) {
+                JS_FreeValue(ctx, c);
+                return JS_EXCEPTION;
+            }
+            cipher_name = cs;
+            JS_FreeCString(ctx, cs);
+        }
+        JS_FreeValue(ctx, c);
+
+        JSValue p = JS_GetPropertyStr(ctx, options_val, "passphrase");
+        if (JS_IsException(p))
+            return JS_EXCEPTION;
+        if (!JS_IsUndefined(p)) {
+            has_passphrase = true;
+            if (JS_IsString(p)) {
+                size_t plen = 0;
+                const char* ps = JS_ToCStringLen(ctx, &plen, p);
+                if (!ps) {
+                    JS_FreeValue(ctx, p);
+                    return JS_EXCEPTION;
+                }
+                passphrase.assign(reinterpret_cast<const uint8_t*>(ps),
+                                  reinterpret_cast<const uint8_t*>(ps) + plen);
+                JS_FreeCString(ctx, ps);
+            } else {
+                const uint8_t* pb = nullptr;
+                size_t plen = 0;
+                if (!read_bytes_view(ctx, p, &pb, &plen)) {
+                    JS_FreeValue(ctx, p);
+                    return JS_ThrowTypeError(ctx, "passphrase must be string or Buffer");
+                }
+                if (pb && plen > 0)
+                    passphrase.assign(pb, pb + plen);
+            }
+        }
+        JS_FreeValue(ctx, p);
     }
+    ZeroizeGuard pass_guard(passphrase.data(), passphrase.size());
     if (fmt == "jwk") {
-        return export_jwk(ctx, *k);
+        return export_jwk(ctx, k);
     }
-    if (k->kind == KeyKind::kSecret) {
+    if (k.kind == KeyKind::kSecret) {
         if ((!fmt.empty() && fmt != "buffer") || !key_type.empty()) {
             return throw_coded(ctx, "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS",
                                "Incompatible key export options for secret key");
         }
-        return make_ab(ctx, k->secret.data(), k->secret.size());
+        return make_ab(ctx, k.secret.data(), k.secret.size());
     }
     if (fmt.empty())
         fmt = "pem";
@@ -2555,45 +3134,157 @@ JSValue js_key_export(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
     }
     const bool want_der = (fmt == "der");
 
-    if (k->family == KeyFamily::kEd25519) {
-        if (k->kind == KeyKind::kPublic) {
+    if (k.family == KeyFamily::kEd25519 || k.family == KeyFamily::kEd448 ||
+        k.family == KeyFamily::kX25519 || k.family == KeyFamily::kX448) {
+        const uint8_t oid_last = (k.family == KeyFamily::kX25519)
+                                     ? 0x6eu
+                                     : (k.family == KeyFamily::kX448
+                                            ? 0x6fu
+                                            : (k.family == KeyFamily::kEd25519 ? 0x70u : 0x71u));
+        const uint8_t* pub_ptr = (k.family == KeyFamily::kEd25519) ? k.ed_pk : k.okp_pub.data();
+        const size_t pub_len = (k.family == KeyFamily::kEd25519) ? 32u : k.okp_pub.size();
+        const uint8_t* priv_ptr = (k.family == KeyFamily::kEd25519) ? k.ed_sk : k.okp_priv.data();
+        const size_t priv_len = (k.family == KeyFamily::kEd25519) ? 32u : k.okp_priv.size();
+        if (k.kind == KeyKind::kPublic) {
             if (!key_type.empty() && key_type != "spki") {
                 return throw_coded(ctx, "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS",
-                                   "Ed25519 public key export requires type 'spki'");
+                                   "OKP public key export requires type 'spki'");
             }
-            uint8_t der[44];
-            std::memcpy(der, kEd25519SpkiPrefix, 12);
-            std::memcpy(der + 12, k->ed_pk, 32);
+            uint8_t der[128];
+            uint8_t* p = der + sizeof(der);
+            size_t total = 0;
+            int r = mbedtls_asn1_write_bitstring(&p, der, pub_ptr, pub_len * 8);
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "OKP SPKI failed");
+            total += static_cast<size_t>(r);
+            const uint8_t alg[] = {0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, oid_last};
+            r = mbedtls_asn1_write_raw_buffer(&p, der, alg, sizeof(alg));
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "OKP SPKI failed");
+            total += static_cast<size_t>(r);
+            r = mbedtls_asn1_write_len(&p, der, total);
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "OKP SPKI failed");
+            total += static_cast<size_t>(r);
+            r = mbedtls_asn1_write_tag(&p, der, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+            if (r < 0)
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "OKP SPKI failed");
+            total += static_cast<size_t>(r);
             if (want_der)
-                return make_ab(ctx, der, sizeof(der));
-            const std::string pem = encode_pem_block(der, sizeof(der), "PUBLIC KEY");
+                return make_ab(ctx, p, total);
+            const std::string pem = encode_pem_block(p, total, "PUBLIC KEY");
             return JS_NewStringLen(ctx, pem.data(), pem.size());
         }
         if (!key_type.empty() && key_type != "pkcs8") {
             return throw_coded(ctx, "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS",
-                               "Ed25519 private key export requires type 'pkcs8'");
+                               "OKP private key export requires type 'pkcs8'");
         }
-        uint8_t der[48];
+        uint8_t der[160];
         ZeroizeGuard der_guard(der, sizeof(der));
-        std::memcpy(der, kEd25519Pkcs8Prefix, 16);
-        std::memcpy(der + 16, k->ed_sk, 32);
+        uint8_t* p = der + sizeof(der);
+        size_t inner = 0;
+        int r = mbedtls_asn1_write_octet_string(&p, der, priv_ptr, priv_len);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "OKP PKCS8 failed");
+        inner = static_cast<size_t>(r);
+        r = mbedtls_asn1_write_len(&p, der, inner);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "OKP PKCS8 failed");
+        size_t total = inner + static_cast<size_t>(r);
+        r = mbedtls_asn1_write_tag(&p, der, MBEDTLS_ASN1_OCTET_STRING);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "OKP PKCS8 failed");
+        total += static_cast<size_t>(r);
+        const uint8_t alg[] = {0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, oid_last};
+        r = mbedtls_asn1_write_raw_buffer(&p, der, alg, sizeof(alg));
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "OKP PKCS8 failed");
+        total += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_int(&p, der, 0);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "OKP PKCS8 failed");
+        total += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_len(&p, der, total);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "OKP PKCS8 failed");
+        total += static_cast<size_t>(r);
+        r = mbedtls_asn1_write_tag(&p, der, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+        if (r < 0)
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "OKP PKCS8 failed");
+        total += static_cast<size_t>(r);
+        if (!cipher_name.empty()) {
+            std::vector<uint8_t> enc_der;
+            if (!encrypt_pkcs8_pbes2(p, total, cipher_name, passphrase.data(), passphrase.size(),
+                                     &enc_der)) {
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                         "Failed to encrypt private key");
+            }
+            if (want_der)
+                return make_ab(ctx, enc_der.data(), enc_der.size());
+            const std::string pem =
+                encode_pem_block(enc_der.data(), enc_der.size(), "ENCRYPTED PRIVATE KEY");
+            return JS_NewStringLen(ctx, pem.data(), pem.size());
+        }
         if (want_der)
-            return make_ab(ctx, der, sizeof(der));
-        const std::string pem = encode_pem_block(der, sizeof(der), "PRIVATE KEY");
+            return make_ab(ctx, p, total);
+        const std::string pem = encode_pem_block(p, total, "PRIVATE KEY");
         return JS_NewStringLen(ctx, pem.data(), pem.size());
     }
 
-    const mbedtls_pk_type_t pk_type = mbedtls_pk_get_type(&k->pk);
+    const mbedtls_pk_type_t pk_type = mbedtls_pk_get_type(&k.pk);
     const bool is_rsa = (pk_type == MBEDTLS_PK_RSA || pk_type == MBEDTLS_PK_RSASSA_PSS);
     const bool is_ec = (pk_type == MBEDTLS_PK_ECKEY || pk_type == MBEDTLS_PK_ECDSA);
 
-    if (k->kind == KeyKind::kPublic) {
+    if (k.kind == KeyKind::kPublic) {
         if (key_type.empty())
             key_type = "spki";
         if (key_type == "spki") {
+            if (is_rsa && k.is_rsa_pss) {
+                uint8_t pk_der[4096];
+                unsigned char* pk_p = pk_der + sizeof(pk_der);
+                const int pk_n = mbedtls_pk_write_pubkey(&pk_p, pk_der, &k.pk);
+                if (pk_n <= 0) {
+                    return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                             "RSA-PSS public key export failed");
+                }
+                std::vector<uint8_t> alg_id;
+                if (!build_rsa_pss_alg_id(k.pss_params, &alg_id)) {
+                    return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                             "RSA-PSS AlgorithmIdentifier failed");
+                }
+                uint8_t spki[4608];
+                uint8_t* sp = spki + sizeof(spki);
+                size_t total = 0;
+                int r =
+                    mbedtls_asn1_write_bitstring(&sp, spki, pk_p, static_cast<size_t>(pk_n) * 8);
+                if (r < 0)
+                    return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                             "RSA-PSS SPKI bitstring failed");
+                total += static_cast<size_t>(r);
+                r = mbedtls_asn1_write_raw_buffer(&sp, spki, alg_id.data(), alg_id.size());
+                if (r < 0)
+                    return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                             "RSA-PSS SPKI algId failed");
+                total += static_cast<size_t>(r);
+                r = mbedtls_asn1_write_len(&sp, spki, total);
+                if (r < 0)
+                    return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                             "RSA-PSS SPKI len failed");
+                total += static_cast<size_t>(r);
+                r = mbedtls_asn1_write_tag(&sp, spki,
+                                           MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+                if (r < 0)
+                    return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                             "RSA-PSS SPKI tag failed");
+                total += static_cast<size_t>(r);
+                if (want_der)
+                    return make_ab(ctx, sp, total);
+                const std::string pem = encode_pem_block(sp, total, "PUBLIC KEY");
+                return JS_NewStringLen(ctx, pem.data(), pem.size());
+            }
             if (want_der) {
                 uint8_t der[4096];
-                const int n = mbedtls_pk_write_pubkey_der(&k->pk, der, sizeof(der));
+                const int n = mbedtls_pk_write_pubkey_der(&k.pk, der, sizeof(der));
                 if (n <= 0) {
                     return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
                                              "Key DER export failed");
@@ -2601,7 +3292,7 @@ JSValue js_key_export(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
                 return make_ab(ctx, der + sizeof(der) - n, static_cast<size_t>(n));
             }
             unsigned char pem[8192];
-            if (mbedtls_pk_write_pubkey_pem(&k->pk, pem, sizeof(pem)) != 0) {
+            if (mbedtls_pk_write_pubkey_pem(&k.pk, pem, sizeof(pem)) != 0) {
                 return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
                                          "Key PEM export failed");
             }
@@ -2610,7 +3301,7 @@ JSValue js_key_export(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
         if (key_type == "pkcs1" && is_rsa) {
             uint8_t der[4096];
             unsigned char* p = der + sizeof(der);
-            const int n = mbedtls_pk_write_pubkey(&p, der, &k->pk);
+            const int n = mbedtls_pk_write_pubkey(&p, der, &k.pk);
             if (n <= 0) {
                 return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
                                          "RSA PKCS#1 public key export failed");
@@ -2625,7 +3316,7 @@ JSValue js_key_export(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
                            "Incompatible public key export type");
     }
 
-    // Private key export (RA-P1-2: honor pkcs8, pkcs1, sec1)
+    // Private key export (RA-P1-2: honor pkcs8, pkcs1, sec1 + encrypted PKCS#8)
     if (key_type.empty())
         key_type = "pkcs8";
     const bool valid_priv_type =
@@ -2637,7 +3328,7 @@ JSValue js_key_export(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
 
     uint8_t raw_der[4096];
     ZeroizeGuard raw_guard(raw_der, sizeof(raw_der));
-    const int n = mbedtls_pk_write_key_der(&k->pk, raw_der, sizeof(raw_der));
+    const int n = mbedtls_pk_write_key_der(&k.pk, raw_der, sizeof(raw_der));
     if (n <= 0) {
         return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Key DER export failed");
     }
@@ -2646,11 +3337,28 @@ JSValue js_key_export(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
 
     if (key_type == "pkcs8") {
         std::vector<uint8_t> pkcs8_der;
-        if (!wrap_pkcs8_private_der(k->pk, raw_ptr, raw_len, &pkcs8_der)) {
+        if (!wrap_pkcs8_private_der(k, raw_ptr, raw_len, &pkcs8_der)) {
             return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
                                      "PKCS#8 private key export failed");
         }
         ZeroizeGuard p8_guard(pkcs8_der.data(), pkcs8_der.size());
+        if (!cipher_name.empty()) {
+            if (!has_passphrase) {
+                return throw_coded(ctx, "ERR_MISSING_PASSPHRASE",
+                                   "Passphrase required for encrypted key");
+            }
+            std::vector<uint8_t> enc_der;
+            if (!encrypt_pkcs8_pbes2(pkcs8_der.data(), pkcs8_der.size(), cipher_name,
+                                     passphrase.data(), passphrase.size(), &enc_der)) {
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                         "Failed to encrypt private key");
+            }
+            if (want_der)
+                return make_ab(ctx, enc_der.data(), enc_der.size());
+            const std::string pem =
+                encode_pem_block(enc_der.data(), enc_der.size(), "ENCRYPTED PRIVATE KEY");
+            return JS_NewStringLen(ctx, pem.data(), pem.size());
+        }
         if (want_der) {
             return make_ab(ctx, pkcs8_der.data(), pkcs8_der.size());
         }
@@ -2664,10 +3372,19 @@ JSValue js_key_export(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
     }
     unsigned char pem[8192];
     ZeroizeGuard pem_guard(pem, sizeof(pem));
-    if (mbedtls_pk_write_key_pem(&k->pk, pem, sizeof(pem)) != 0) {
+    if (mbedtls_pk_write_key_pem(&k.pk, pem, sizeof(pem)) != 0) {
         return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Key PEM export failed");
     }
     return JS_NewString(ctx, reinterpret_cast<const char*>(pem));
+}
+
+JSValue js_key_export(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 1)
+        return JS_ThrowTypeError(ctx, "keyExport requires handle");
+    auto* k = static_cast<NativeKeyObject*>(JS_GetOpaque2(ctx, argv[0], g_key_class_id));
+    if (!k)
+        return JS_EXCEPTION;
+    return export_key_object_impl(ctx, *k, argc >= 2 ? argv[1] : JS_UNDEFINED);
 }
 
 // ---- Strict ECDSA DER <-> IEEE P1363 helpers (NC-P1-1.5: zero malleability, zero leaks) ----
@@ -3059,42 +3776,51 @@ JSValue js_timing_safe_equal(JSContext* ctx, JSValueConst, int argc, JSValueCons
 // ---- CRYPTO-QUOTA-01 KDF Quota & Parameter Validation (NC-P1-1.4) ----
 bool validate_scrypt_params(uint64_t N, uint64_t r, uint64_t p, uint64_t maxmem, uint32_t keylen,
                             uint64_t* needed_out, const char** err_msg) {
-    if (N < 2 || (N & (N - 1)) != 0 || N > NodeCryptoQuotaState::kMaxScryptN) {
-        *err_msg = "scrypt N must be a power of 2 <= 2^20";
+    if (N < 2 || (N & (N - 1)) != 0) {
+        *err_msg = "Invalid scrypt params: N must be a power of 2 >= 2";
         return false;
     }
     if (r == 0 || p == 0) {
-        *err_msg = "scrypt r and p must be positive";
+        *err_msg = "Invalid scrypt params: r and p must be positive";
         return false;
     }
     if (keylen > NodeCryptoQuotaState::kMaxKdfKeylen) {
-        *err_msg = "scrypt keylen exceeds maximum";
+        *err_msg = "Invalid scrypt params: keylen exceeds maximum";
         return false;
     }
-    if (maxmem > NodeCryptoQuotaState::kMaxScryptMaxMem) {
-        *err_msg = "scrypt maxmem exceeds 32 MiB hard ceiling";
+    // RFC 7914 / OpenSSL parameter bounds: N < 2^(16*r) and p <= (2^30 - 1) / r.
+    if (r < 4 && N >= (1ULL << (16ULL * r))) {
+        *err_msg = "Invalid scrypt params: memory limit exceeded";
+        return false;
+    }
+    if (p > ((1ULL << 30) - 1ULL) / r) {
+        *err_msg = "Invalid scrypt params: memory limit exceeded";
+        return false;
+    }
+    if (N > NodeCryptoQuotaState::kMaxScryptN) {
+        *err_msg = "Invalid scrypt params: memory limit exceeded";
         return false;
     }
     // NC-P1-1.4: Account for BOTH V array (128 * N * r) AND B array (128 * r * p)!
     if (N > std::numeric_limits<uint64_t>::max() / 128ULL ||
         r > std::numeric_limits<uint64_t>::max() / (128ULL * N)) {
-        *err_msg = "scrypt memory calculation overflow";
+        *err_msg = "Invalid scrypt params: memory limit exceeded";
         return false;
     }
     const uint64_t v_bytes = 128ULL * N * r;
     if (r > std::numeric_limits<uint64_t>::max() / 128ULL ||
         p > std::numeric_limits<uint64_t>::max() / (128ULL * r)) {
-        *err_msg = "scrypt memory calculation overflow";
+        *err_msg = "Invalid scrypt params: memory limit exceeded";
         return false;
     }
     const uint64_t b_bytes = 128ULL * r * p;
     if (v_bytes > std::numeric_limits<uint64_t>::max() - b_bytes) {
-        *err_msg = "scrypt memory calculation overflow";
+        *err_msg = "Invalid scrypt params: memory limit exceeded";
         return false;
     }
     const uint64_t needed = v_bytes + b_bytes;
     if (needed > maxmem || needed > NodeCryptoQuotaState::kMaxScryptMaxMem) {
-        *err_msg = "scrypt memory limit exceeded";
+        *err_msg = "Invalid scrypt params: memory limit exceeded";
         return false;
     }
     *needed_out = needed;
@@ -3287,17 +4013,31 @@ JSValue js_scrypt_sync(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
                                 &needed, &err_msg)) {
         return throw_coded(ctx, "ERR_CRYPTO_INVALID_SCRYPT_PARAMS", err_msg, true);
     }
-    // NC-P1-1.4: Meter scryptSync against the exact same 64 MiB worker KDF fence!
+    // NC-P1-1.4: Meter scryptSync against the 64 MiB worker KDF memory fence
+    // without blocking on the 4-job async threadpool concurrency slot counter.
     NodeCryptoQuotaState* quota = b ? b->quota.get() : nullptr;
-    if (!try_acquire_kdf_quota(quota, needed)) {
-        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
-                                 "Concurrent KDF quota exceeded (max 4 in-flight jobs / 64 MiB)");
+    if (quota) {
+        uint64_t cur_bytes = quota->inflight_kdf_bytes.load(std::memory_order_relaxed);
+        while (true) {
+            if (needed > NodeCryptoQuotaState::kMaxInflightKdfBytes ||
+                cur_bytes > NodeCryptoQuotaState::kMaxInflightKdfBytes - needed) {
+                return throw_error_coded(
+                    ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                    "Concurrent KDF quota exceeded (max 4 in-flight jobs / 64 MiB)");
+            }
+            if (quota->inflight_kdf_bytes.compare_exchange_weak(cur_bytes, cur_bytes + needed,
+                                                                std::memory_order_acq_rel)) {
+                break;
+            }
+        }
     }
     std::vector<uint8_t> out(keylen);
     const bool ok = run_scrypt_rfc7914(pass, pass_len, salt, salt_len, static_cast<uint64_t>(N),
                                        static_cast<uint64_t>(r), static_cast<uint64_t>(p),
                                        out.data(), out.size(), nullptr);
-    release_kdf_quota(quota, needed);
+    if (quota) {
+        quota->inflight_kdf_bytes.fetch_sub(needed, std::memory_order_acq_rel);
+    }
     if (!ok) {
         return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "scrypt failed");
     }
@@ -3377,11 +4117,69 @@ void unregister_active_job(NodeCryptoQuotaState* quota, AsyncKdfWork* job) {
     }
 }
 
+void async_kdf_after_cb(uv_work_t* req, int status);
+
+void pump_pending_kdf_queue(NodeCryptoQuotaState* quota, uv_loop_t* loop) {
+    if (!quota || !loop || quota->shutting_down.load(std::memory_order_acquire))
+        return;
+    while (!quota->pending_queue.empty()) {
+        AsyncKdfWork* next = quota->pending_queue.front();
+        if (!try_acquire_kdf_quota(quota, next->reserved_bytes)) {
+            break;
+        }
+        quota->pending_queue.pop_front();
+        next->queued_in_uv = true;
+        quota->active_jobs.push_back(next);
+        if (uv_queue_work(loop, &next->req, async_kdf_work_cb, async_kdf_after_cb) != 0) {
+            unregister_active_job(quota, next);
+            release_kdf_quota(quota, next->reserved_bytes);
+            if (next->ctx && !quota->shutting_down.load(std::memory_order_acquire)) {
+                JSValue err = make_coded_error(next->ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                               "Failed to queue KDF work");
+                JSValue argv[2] = {err, JS_UNDEFINED};
+                tjs_call_timer_handler_ctx(next->ctx, next->ctx_data, next->callback, 2, argv);
+                JS_FreeValue(next->ctx, err);
+            }
+            if (next->ctx_data && next->ctx)
+                tjs_release_ctx(next->ctx, next->ctx_data);
+            if (next->ctx) {
+                JS_FreeValue(next->ctx, next->als_snapshot);
+                JS_FreeValue(next->ctx, next->callback);
+            }
+            delete next;
+        }
+    }
+}
+
+bool enqueue_async_kdf_job(uv_loop_t* loop, AsyncKdfWork* job) {
+    NodeCryptoQuotaState* q = job->quota.get();
+    job->loop = loop;
+    job->req.data = job;
+    if (try_acquire_kdf_quota(q, job->reserved_bytes)) {
+        job->queued_in_uv = true;
+        q->active_jobs.push_back(job);
+        if (uv_queue_work(loop, &job->req, async_kdf_work_cb, async_kdf_after_cb) != 0) {
+            unregister_active_job(q, job);
+            release_kdf_quota(q, job->reserved_bytes);
+            return false;
+        }
+        return true;
+    }
+    if (q->pending_queue.size() < NodeCryptoQuotaState::kMaxQueuedKdfJobs) {
+        job->queued_in_uv = false;
+        q->pending_queue.push_back(job);
+        return true;
+    }
+    return false;
+}
+
 void async_kdf_after_cb(uv_work_t* req, int status) {
     auto* job = static_cast<AsyncKdfWork*>(req->data);
     NodeCryptoQuotaState* quota_raw = job->quota.get();
+    uv_loop_t* loop = job->loop;
     unregister_active_job(quota_raw, job);
     release_kdf_quota(quota_raw, job->reserved_bytes);
+    pump_pending_kdf_queue(quota_raw, loop);
     JSContext* ctx = job->ctx;
     if (quota_raw && !quota_raw->shutting_down.load(std::memory_order_acquire) && ctx) {
         JSValue prev_als = JS_SwapAsyncLocalSnapshot(ctx, job->als_snapshot);
@@ -3455,15 +4253,9 @@ JSValue js_pbkdf2_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
         return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest");
 
     const uint64_t reserved = 4096ULL;
-    if (!try_acquire_kdf_quota(b->quota.get(), reserved)) {
-        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
-                                 "Concurrent KDF quota exceeded (max 4 in-flight jobs / 64 MiB)");
-    }
     auto* job = new (std::nothrow) AsyncKdfWork();
-    if (!job) {
-        release_kdf_quota(b->quota.get(), reserved);
+    if (!job)
         return JS_ThrowOutOfMemory(ctx);
-    }
     job->kind = AsyncKdfKind::kPbkdf2;
     job->ctx = ctx;
     job->quota = b->quota;
@@ -3471,7 +4263,6 @@ JSValue js_pbkdf2_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
     job->callback = JS_DupValue(ctx, argv[5]);
     job->als_snapshot = JS_GetAsyncLocalSnapshot(ctx);
     if (tjs_capture_ctx(ctx, &job->ctx_data) < 0) {
-        release_kdf_quota(b->quota.get(), reserved);
         JS_FreeValue(ctx, job->als_snapshot);
         JS_FreeValue(ctx, job->callback);
         delete job;
@@ -3484,16 +4275,14 @@ JSValue js_pbkdf2_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
     job->hash_spec = spec;
     job->iterations = iterations;
     job->keylen = keylen;
-    job->req.data = job;
-    b->quota->active_jobs.push_back(job);
-    if (uv_queue_work(b->loop, &job->req, async_kdf_work_cb, async_kdf_after_cb) != 0) {
-        unregister_active_job(b->quota.get(), job);
-        release_kdf_quota(b->quota.get(), reserved);
+    if (!enqueue_async_kdf_job(b->loop, job)) {
         tjs_release_ctx(ctx, job->ctx_data);
         JS_FreeValue(ctx, job->als_snapshot);
         JS_FreeValue(ctx, job->callback);
         delete job;
-        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Failed to queue PBKDF2 work");
+        return throw_error_coded(
+            ctx, "ERR_CRYPTO_OPERATION_FAILED",
+            "Concurrent KDF quota exceeded (max 4 active / 32 queued / 64 MiB)");
     }
     return JS_UNDEFINED;
 }
@@ -3531,15 +4320,9 @@ JSValue js_scrypt_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
                                 &needed, &err_msg)) {
         return throw_coded(ctx, "ERR_CRYPTO_INVALID_SCRYPT_PARAMS", err_msg, true);
     }
-    if (!try_acquire_kdf_quota(b->quota.get(), needed)) {
-        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
-                                 "Concurrent KDF quota exceeded (max 4 in-flight jobs / 64 MiB)");
-    }
     auto* job = new (std::nothrow) AsyncKdfWork();
-    if (!job) {
-        release_kdf_quota(b->quota.get(), needed);
+    if (!job)
         return JS_ThrowOutOfMemory(ctx);
-    }
     job->kind = AsyncKdfKind::kScrypt;
     job->ctx = ctx;
     job->quota = b->quota;
@@ -3547,7 +4330,6 @@ JSValue js_scrypt_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
     job->callback = JS_DupValue(ctx, argv[7]);
     job->als_snapshot = JS_GetAsyncLocalSnapshot(ctx);
     if (tjs_capture_ctx(ctx, &job->ctx_data) < 0) {
-        release_kdf_quota(b->quota.get(), needed);
         JS_FreeValue(ctx, job->als_snapshot);
         JS_FreeValue(ctx, job->callback);
         delete job;
@@ -3562,16 +4344,14 @@ JSValue js_scrypt_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
     job->r = static_cast<uint64_t>(r);
     job->p = static_cast<uint64_t>(p);
     job->maxmem = static_cast<uint64_t>(maxmem);
-    job->req.data = job;
-    b->quota->active_jobs.push_back(job);
-    if (uv_queue_work(b->loop, &job->req, async_kdf_work_cb, async_kdf_after_cb) != 0) {
-        unregister_active_job(b->quota.get(), job);
-        release_kdf_quota(b->quota.get(), needed);
+    if (!enqueue_async_kdf_job(b->loop, job)) {
         tjs_release_ctx(ctx, job->ctx_data);
         JS_FreeValue(ctx, job->als_snapshot);
         JS_FreeValue(ctx, job->callback);
         delete job;
-        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Failed to queue scrypt work");
+        return throw_error_coded(
+            ctx, "ERR_CRYPTO_OPERATION_FAILED",
+            "Concurrent KDF quota exceeded (max 4 active / 32 queued / 64 MiB)");
     }
     return JS_UNDEFINED;
 }
@@ -3611,15 +4391,9 @@ JSValue js_hkdf_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
         return throw_coded(ctx, "ERR_OUT_OF_RANGE", "invalid hkdf arguments", true);
     }
     const uint64_t reserved = 4096ULL;
-    if (!try_acquire_kdf_quota(b->quota.get(), reserved)) {
-        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
-                                 "Concurrent KDF quota exceeded (max 4 in-flight jobs / 64 MiB)");
-    }
     auto* job = new (std::nothrow) AsyncKdfWork();
-    if (!job) {
-        release_kdf_quota(b->quota.get(), reserved);
+    if (!job)
         return JS_ThrowOutOfMemory(ctx);
-    }
     job->kind = AsyncKdfKind::kHkdf;
     job->ctx = ctx;
     job->quota = b->quota;
@@ -3627,7 +4401,6 @@ JSValue js_hkdf_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
     job->callback = JS_DupValue(ctx, argv[5]);
     job->als_snapshot = JS_GetAsyncLocalSnapshot(ctx);
     if (tjs_capture_ctx(ctx, &job->ctx_data) < 0) {
-        release_kdf_quota(b->quota.get(), reserved);
         JS_FreeValue(ctx, job->als_snapshot);
         JS_FreeValue(ctx, job->callback);
         delete job;
@@ -3641,24 +4414,22 @@ JSValue js_hkdf_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
     if (info && info_len > 0)
         job->c.assign(info, info + info_len);
     job->keylen = keylen;
-    job->req.data = job;
-    b->quota->active_jobs.push_back(job);
-    if (uv_queue_work(b->loop, &job->req, async_kdf_work_cb, async_kdf_after_cb) != 0) {
-        unregister_active_job(b->quota.get(), job);
-        release_kdf_quota(b->quota.get(), reserved);
+    if (!enqueue_async_kdf_job(b->loop, job)) {
         tjs_release_ctx(ctx, job->ctx_data);
         JS_FreeValue(ctx, job->als_snapshot);
         JS_FreeValue(ctx, job->callback);
         delete job;
-        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Failed to queue HKDF work");
+        return throw_error_coded(
+            ctx, "ERR_CRYPTO_OPERATION_FAILED",
+            "Concurrent KDF quota exceeded (max 4 active / 32 queued / 64 MiB)");
     }
     return JS_UNDEFINED;
 }
 
 JSValue js_get_hashes(JSContext* ctx, JSValueConst, int, JSValueConst*) {
     static constexpr const char* kHashes[] = {
-        "md5",      "sha1",     "sha224",   "sha256",   "sha384",     "sha512",
-        "sha3-224", "sha3-256", "sha3-384", "sha3-512", "blake2b512", "blake2s256",
+        "md5",      "sha1",     "sha224",   "sha256",   "sha384",   "sha512",     "sha3-224",
+        "sha3-256", "sha3-384", "sha3-512", "shake128", "shake256", "blake2b512", "blake2s256",
     };
     JSValue arr = JS_NewArray(ctx);
     uint32_t i = 0;
@@ -3698,10 +4469,78 @@ void ensure_class_registered(JSRuntime* rt, JSClassID* id, const char* name,
 
 } // namespace
 
+bool crypto_os_random_bytes(uint8_t* out, size_t len) { return os_random_bytes(out, len); }
+int crypto_mbedtls_os_rng(void* rng_state, unsigned char* output, size_t len) {
+    return mbedtls_os_rng(rng_state, output, len);
+}
+JSValue crypto_throw_coded(JSContext* ctx, const char* code, const char* msg, bool range) {
+    return throw_coded(ctx, code, msg, range);
+}
+JSValue crypto_throw_error_coded(JSContext* ctx, const char* code, const char* msg) {
+    return throw_error_coded(ctx, code, msg);
+}
+JSValue crypto_make_coded_error(JSContext* ctx, const char* code, const char* msg) {
+    return make_coded_error(ctx, code, msg);
+}
+bool crypto_read_bytes_view(JSContext* ctx, JSValueConst val, const uint8_t** data, size_t* size) {
+    return read_bytes_view(ctx, val, data, size);
+}
+JSValue crypto_make_ab(JSContext* ctx, const uint8_t* data, size_t size) {
+    return make_ab(ctx, data, size);
+}
+std::string crypto_normalize_algo_name(const char* raw) { return normalize_algo_name(raw); }
+std::string crypto_b64url_encode(const uint8_t* data, size_t len) {
+    return b64url_encode(data, len);
+}
+std::string crypto_encode_pem_block(const uint8_t* der, size_t len, const char* label) {
+    return encode_pem_block(der, len, label);
+}
+void crypto_ensure_class_registered(JSRuntime* rt, JSClassID* id, const char* name,
+                                    JSClassFinalizer* finalizer) {
+    ensure_class_registered(rt, id, name, finalizer);
+}
+JSValue crypto_wrap_key_object(JSContext* ctx, std::unique_ptr<NativeKeyObject> key) {
+    if (!key)
+        return JS_ThrowOutOfMemory(ctx);
+    JSValue obj = JS_NewObjectClass(ctx, g_key_class_id);
+    if (JS_IsException(obj))
+        return JS_EXCEPTION;
+    JS_SetOpaque(obj, key.release());
+    return obj;
+}
+JSValue crypto_export_key_object(JSContext* ctx, const NativeKeyObject& k,
+                                 JSValueConst options_val) {
+    return export_key_object_impl(ctx, k, options_val);
+}
+bool crypto_try_acquire_kdf_quota(NodeCryptoQuotaState* q, uint64_t bytes) {
+    return try_acquire_kdf_quota(q, bytes);
+}
+void crypto_release_kdf_quota(NodeCryptoQuotaState* q, uint64_t bytes) {
+    release_kdf_quota(q, bytes);
+}
+void crypto_pump_pending_queue(NodeCryptoQuotaState* q, uv_loop_t* loop) {
+    pump_pending_kdf_queue(q, loop);
+}
+
 void shutdown_node_crypto(JSContext* ctx, const std::shared_ptr<NodeCryptoQuotaState>& quota) {
     if (!quota)
         return;
     quota->shutting_down.store(true, std::memory_order_release);
+    // Drain unsubmitted pending jobs first (never passed to uv_queue_work, so safe to delete now).
+    while (!quota->pending_queue.empty()) {
+        AsyncKdfWork* job = quota->pending_queue.front();
+        quota->pending_queue.pop_front();
+        if (job->ctx_data && ctx) {
+            tjs_release_ctx(ctx, job->ctx_data);
+            job->ctx_data = nullptr;
+        }
+        if (ctx) {
+            JS_FreeValue(ctx, job->als_snapshot);
+            JS_FreeValue(ctx, job->callback);
+        }
+        delete job;
+    }
+    shutdown_node_crypto_keygen(ctx, quota);
     // Detach RequestToken and JSValue references on the main thread (T0) BEFORE
     // WorkerRuntime::run() performs JS_RunGC and the clean-exit token leak check.
     for (size_t i = 0; i < quota->active_jobs.size(); ++i) {
@@ -3769,6 +4608,7 @@ bool install_node_crypto_natives(JSContext* ctx, uv_loop_t* loop, JSValue native
         {"cryptoCreatePrivateKey", js_create_private_key, 1},
         {"cryptoKeyType", js_key_type, 1},
         {"cryptoKeyAsymmetricType", js_key_asymmetric_type, 1},
+        {"cryptoKeyAsymmetricDetails", js_key_asymmetric_details, 1},
         {"cryptoKeySymmetricSize", js_key_symmetric_size, 1},
         {"cryptoKeyExport", js_key_export, 2},
         {"cryptoSign", js_sign, 3},
@@ -3787,6 +4627,10 @@ bool install_node_crypto_natives(JSContext* ctx, uv_loop_t* loop, JSValue native
             JS_FreeValue(ctx, holder);
             return false;
         }
+    }
+    if (!install_node_crypto_asymmetric_natives(ctx, loop, native_obj, quota)) {
+        JS_FreeValue(ctx, holder);
+        return false;
     }
     JSValue scrypt_sync_fn = JS_NewCFunctionData(ctx, js_scrypt_sync, 7, 0, 1, &holder);
     JSValue pbkdf2_async_fn = JS_NewCFunctionData(ctx, js_pbkdf2_async, 6, 0, 1, &holder);

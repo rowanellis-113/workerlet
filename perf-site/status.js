@@ -10,7 +10,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "b72729f4ebaa4d686c1f11370f086edf034fa2e0"
       },
       "cmake/build_worker.cmake": {
-        "currentGitObject": "e85e4b3a7fd8d75446bcf222410af3cb8e6692da",
+        "currentGitObject": "22cc20e59c7ff10d59a0499a917bda0165402a6f",
         "qualifiedGitObject": "0789813ac66f4fb6adf8aca334f94bd7da2abe65"
       }
     },
@@ -34,7 +34,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "4739ec217b1c8d4b87d650ce0a5814f4684f09cc"
       },
       "js/node/buffer.js": {
-        "currentGitObject": "3a7073bfe311b9fb9c8500a659393ac1389fd9c8",
+        "currentGitObject": "081a9d5a9eb6593922c3b339e5fb1aef8ff6c9bf",
         "qualifiedGitObject": "0d03e2396a5011cc936441da014395f7b9dc4c30"
       },
       "js/node/console.js": {
@@ -46,7 +46,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "1d696c6540223e0e7efe5915cd80174ecfec5b5a"
       },
       "js/node/crypto.js": {
-        "currentGitObject": "32a232b126e6173e99c3d62d5e16eab2de67bdb0",
+        "currentGitObject": "8ec542ff84ecccd077a8c7452a6a02d97ee13482",
         "qualifiedGitObject": "92558180a52abd5a10ae7c2e63267229e94a9f87"
       },
       "js/node/events.js": {
@@ -54,7 +54,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "94333f65c33cd304fbf5caa40a0d32cb925fc97f"
       },
       "js/node/globals.js": {
-        "currentGitObject": "9d8561d6b96b659211fd9168cfb63ec18ba52f49",
+        "currentGitObject": "6c93b6792fc519d6d4ad9c721cc1b47bce2ccb21",
         "qualifiedGitObject": "048bb43c5541e5e7aeba693330baa28d34d59748"
       },
       "js/node/misc_modules.js": {
@@ -152,6 +152,22 @@ window.WORKERLET_SITE_STATUS = {
       "src/worker/node_compat.h": {
         "currentGitObject": "69a3df5ec2903bd22e5efdd81986d88bf5343440",
         "qualifiedGitObject": "c7e9722e3feb54024152242861339546a9dcf3b5"
+      },
+      "src/worker/node_crypto.cc": {
+        "currentGitObject": "dc306b34e8d9c6a8234e10354266309be5f5b563",
+        "qualifiedGitObject": "91e47aab642aba5f8e32174c18d9b50e0713ace8"
+      },
+      "src/worker/node_crypto.h": {
+        "currentGitObject": "eb065f4d9661e0adbc1214a5fecbf62fa916523f",
+        "qualifiedGitObject": "64f51e95c937f99354f4a5a17f0090450b9f3f04"
+      },
+      "src/worker/node_crypto_internal.h": {
+        "currentGitObject": "37a2010c1c885ad8b991c2b53b9b92035697b8f3",
+        "qualifiedGitObject": null
+      },
+      "src/worker/node_crypto_keygen.cc": {
+        "currentGitObject": "bf781abf3b6fc86cfebc9c49e58d0b4ede57e1ef",
+        "qualifiedGitObject": null
       },
       "src/worker/node_zlib.cc": {
         "currentGitObject": "5e9cdae54544e276fbd148f6e4c47320f849c90d",

@@ -632,7 +632,10 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
                     decipher.setAuthTag(tag);
                     const pt = Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
                     assert.equal(pt, 'secret message');
-                    assert.throws(() => generateKeyPairSync('rsa'), { code: 'ERR_UNSUPPORTED_OPERATION' });
+                    const rsaPair = generateKeyPairSync('rsa', { modulusLength: 512 });
+                    assert.equal(rsaPair.publicKey.asymmetricKeyType, 'rsa');
+                    assert.equal(rsaPair.privateKey.asymmetricKeyType, 'rsa');
+                    assert.equal(rsaPair.publicKey.asymmetricKeyDetails.modulusLength, 512);
                     assert.equal(typeof cryptoA.X509Certificate, 'function');
                     assert.throws(() => new cryptoA.X509Certificate(Buffer.alloc(1)), {
                         code: 'ERR_UNSUPPORTED_OPERATION',

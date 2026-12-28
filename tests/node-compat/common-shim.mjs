@@ -184,10 +184,41 @@ export function createCommonShim(requireFn, hooks = {}) {
     return obj;
   }
 
-  function expectWarning() {
-    // PR31-P0-1: workerlet does not emit Node process warnings; skip rather than
-    // silently turning warning-only tests into vacuous passes.
-    skip('process warnings are not emitted in workerlet');
+  function expectWarning(nameOrMap, expected, code) {
+    if (typeof nameOrMap === 'string') {
+      if (!Array.isArray(expected)) {
+        expected = [[expected, code]];
+      }
+      nameOrMap = { [nameOrMap]: expected };
+    }
+    const entries = [];
+    for (const [name, list] of Object.entries(nameOrMap)) {
+      for (const item of list) {
+        if (typeof item === 'string' || item instanceof RegExp) {
+          entries.push({ name, message: item, code: undefined });
+        } else if (Array.isArray(item)) {
+          entries.push({ name, message: item[0], code: item[1] });
+        }
+      }
+    }
+    if (entries.length === 0) return;
+    processObj.on(
+      'warning',
+      mustCall((warning) => {
+        const idx = entries.findIndex((e) => {
+          if (warning.name !== e.name) return false;
+          if (e.code !== undefined && warning.code !== e.code) return false;
+          if (e.message instanceof RegExp) return e.message.test(warning.message);
+          return warning.message === e.message;
+        });
+        if (idx === -1) {
+          assert.fail(
+            `Unexpected warning: ${warning.name} (${warning.code || 'no-code'}): ${warning.message}`,
+          );
+        }
+        entries.splice(idx, 1);
+      }, entries.length),
+    );
   }
 
   function allowGlobals() {}

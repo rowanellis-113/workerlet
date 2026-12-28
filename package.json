@@ -5,6 +5,7 @@
   "scripts": {
     "test": "npm run test:node-compat --",
     "test:node-compat": "node tests/test_nodejs_compat_packages.mjs",
+    "test:node-parallel": "node tools/run-node-parallel-suite.mjs",
     "format": "node tools/format-run.mjs --write",
     "format:check": "node tools/format-run.mjs --check",
     "format:list": "node tools/format-run.mjs --list"

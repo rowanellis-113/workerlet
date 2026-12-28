@@ -19,12 +19,30 @@ export function createObservableModules(P, native, globalTimers) {
     mapEntries,
     reflectApply,
     createNodeError,
+    invalidArgType,
     setTimeout: intrinsicSetTimeout,
     clearTimeout: intrinsicClearTimeout,
     setInterval: intrinsicSetInterval,
     clearInterval: intrinsicClearInterval,
     performance,
   } = P;
+  const processObj = globalTimers.processModule ? globalTimers.processModule.default : null;
+
+  function deferChannelError(err) {
+    // PR31-P0-3: use native.enqueueNextTick directly (PROTO-ISO-01), only deliver
+    // to same-request 'uncaughtException' listeners, and route unhandled errors to
+    // reportError() so settled/top-level scopes never kill the Worker via TJS_Stop.
+    native.enqueueNextTick(() => {
+      if (processObj && processObj.emit('uncaughtException', err)) {
+        return;
+      }
+      if (P.reportError) {
+        P.reportError(err);
+      } else {
+        throw err;
+      }
+    });
+  }
 
   // ---- node:async_hooks (ALS-ISO-01) ----
   // Snapshot is an immutable Map (copied on write in run/exit/enterWith) stored
@@ -45,7 +63,9 @@ export function createObservableModules(P, native, globalTimers) {
     } else {
       mapDelete(next, key);
     }
-    return next;
+    // PR31-P1-3: restore undefined when empty so QuickJS-Turbo's ALS fast paths
+    // remain active and top-level evaluation stays clean.
+    return P.mapSizeGet(next) === 0 ? undefined : next;
   }
 
   class AsyncLocalStorage {
@@ -119,35 +139,35 @@ export function createObservableModules(P, native, globalTimers) {
 
     run(store, callback, ...args) {
       if (typeof callback !== 'function') {
-        throw createNodeError(
-          'ERR_INVALID_ARG_TYPE',
-          'The "callback" argument must be of type function.',
-          TypeErrorCtor,
-        );
+        throw invalidArgType('callback', 'function', callback);
       }
-      const next = cloneSnapshotWith(native.alsGetSnapshot(), this._id, store, true);
-      const prev = native.alsSwapSnapshot(next);
+      const prev = native.alsGetSnapshot();
+      const prevHas = prev !== undefined && prev !== null && mapHas(prev, this._id);
+      const prevVal = prevHas ? mapGet(prev, this._id) : undefined;
+      const next = cloneSnapshotWith(prev, this._id, store, true);
+      native.alsSwapSnapshot(next);
       try {
         return reflectApply(callback, undefined, args);
       } finally {
-        native.alsSwapSnapshot(prev);
+        const cur = native.alsGetSnapshot();
+        native.alsSwapSnapshot(cloneSnapshotWith(cur, this._id, prevVal, prevHas));
       }
     }
 
     exit(callback, ...args) {
       if (typeof callback !== 'function') {
-        throw createNodeError(
-          'ERR_INVALID_ARG_TYPE',
-          'The "callback" argument must be of type function.',
-          TypeErrorCtor,
-        );
+        throw invalidArgType('callback', 'function', callback);
       }
-      const next = cloneSnapshotWith(native.alsGetSnapshot(), this._id, undefined, false);
-      const prev = native.alsSwapSnapshot(next);
+      const prev = native.alsGetSnapshot();
+      const prevHas = prev !== undefined && prev !== null && mapHas(prev, this._id);
+      const prevVal = prevHas ? mapGet(prev, this._id) : undefined;
+      const next = cloneSnapshotWith(prev, this._id, undefined, false);
+      native.alsSwapSnapshot(next);
       try {
         return reflectApply(callback, undefined, args);
       } finally {
-        native.alsSwapSnapshot(prev);
+        const cur = native.alsGetSnapshot();
+        native.alsSwapSnapshot(cloneSnapshotWith(cur, this._id, prevVal, prevHas));
       }
     }
   }
@@ -296,7 +316,11 @@ export function createObservableModules(P, native, globalTimers) {
     publish(message) {
       const subs = arraySlice(this._subscribers);
       for (let i = 0; i < subs.length; i++) {
-        subs[i](message, this.name);
+        try {
+          subs[i](message, this.name);
+        } catch (err) {
+          deferChannelError(err);
+        }
       }
     }
 
@@ -337,7 +361,15 @@ export function createObservableModules(P, native, globalTimers) {
           return reflectApply(fn, thisArg, args);
         }
         const entry = stores[idx++];
-        const val = typeof entry.transform === 'function' ? entry.transform(context) : context;
+        let val = context;
+        if (typeof entry.transform === 'function') {
+          try {
+            val = entry.transform(context);
+          } catch (err) {
+            deferChannelError(err);
+            return next();
+          }
+        }
         return entry.store.run(val, next);
       };
       return next();
@@ -346,11 +378,7 @@ export function createObservableModules(P, native, globalTimers) {
 
   function channel(name) {
     if (typeof name !== 'string' && typeof name !== 'symbol') {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "name" argument must be of type string or symbol.',
-        TypeErrorCtor,
-      );
+      throw invalidArgType('name', 'string or symbol', name);
     }
     let ch = mapGet(channelsRegistry, name);
     if (!ch) {
@@ -395,12 +423,23 @@ export function createObservableModules(P, native, globalTimers) {
       } else if (nameOrChannels && typeof nameOrChannels === 'object') {
         for (let i = 0; i < TRACING_EVENTS.length; i++) {
           const ev = TRACING_EVENTS[i];
-          this[ev] = nameOrChannels[ev] instanceof Channel ? nameOrChannels[ev] : channel(ev);
+          const ch = nameOrChannels[ev];
+          if (ch === undefined || ch === null) {
+            throw new TypeErrorCtor('Cannot convert undefined or null to object');
+          }
+          if (!(ch instanceof Channel)) {
+            throw createNodeError(
+              'ERR_INVALID_ARG_TYPE',
+              `The "nameOrChannels.${ev}" property must be an instance of Channel.${P.formatReceived(ch)}`,
+              TypeErrorCtor,
+            );
+          }
+          this[ev] = ch;
         }
       } else {
         throw createNodeError(
           'ERR_INVALID_ARG_TYPE',
-          'nameOrChannels must be a string or object',
+          `The "nameOrChannels" argument must be of type string or an instance of TracingChannel or Object.${P.formatReceived(nameOrChannels)}`,
           TypeErrorCtor,
         );
       }
@@ -420,8 +459,9 @@ export function createObservableModules(P, native, globalTimers) {
       if (!subscribers || typeof subscribers !== 'object') return;
       for (let i = 0; i < TRACING_EVENTS.length; i++) {
         const ev = TRACING_EVENTS[i];
-        if (typeof subscribers[ev] === 'function') {
-          this[ev].subscribe(subscribers[ev]);
+        const fn = P.getOpt(subscribers, ev);
+        if (typeof fn === 'function') {
+          this[ev].subscribe(fn);
         }
       }
     }
@@ -431,8 +471,9 @@ export function createObservableModules(P, native, globalTimers) {
       let ok = true;
       for (let i = 0; i < TRACING_EVENTS.length; i++) {
         const ev = TRACING_EVENTS[i];
-        if (typeof subscribers[ev] === 'function') {
-          if (!this[ev].unsubscribe(subscribers[ev])) ok = false;
+        const fn = P.getOpt(subscribers, ev);
+        if (typeof fn === 'function') {
+          if (!this[ev].unsubscribe(fn)) ok = false;
         }
       }
       return ok;
@@ -488,27 +529,41 @@ export function createObservableModules(P, native, globalTimers) {
     }
 
     traceCallback(fn, position = -1, context = {}, thisArg, ...args) {
+      // PR31-P2-1: fast-path when no subscribers are active, and avoid overwriting
+      // context.result set by synchronous callbacks via traceSync().
       if (!this.hasSubscribers) return reflectApply(fn, thisArg, args);
       const cbIdx = position < 0 ? args.length + position : position;
       const origCb = args[cbIdx];
-      if (typeof origCb === 'function') {
-        const self = this;
-        args[cbIdx] = function tracedCallback(...cbArgs) {
-          if (cbArgs[0]) {
-            context.error = cbArgs[0];
-            self.error.publish(context);
-          } else {
-            context.result = cbArgs[1];
-          }
-          self.asyncStart.publish(context);
+      if (typeof origCb !== 'function') {
+        throw invalidArgType('callback', 'function', origCb);
+      }
+      const self = this;
+      args[cbIdx] = function tracedCallback(...cbArgs) {
+        if (cbArgs[0]) {
+          context.error = cbArgs[0];
+          self.error.publish(context);
+        } else {
+          context.result = cbArgs[1];
+        }
+        return self.asyncStart.runStores(context, () => {
           try {
             return reflectApply(origCb, this, cbArgs);
           } finally {
             self.asyncEnd.publish(context);
           }
-        };
-      }
-      return this.traceSync(fn, context, thisArg, ...args);
+        });
+      };
+      return this.start.runStores(context, () => {
+        try {
+          return reflectApply(fn, thisArg, args);
+        } catch (err) {
+          context.error = err;
+          this.error.publish(context);
+          throw err;
+        } finally {
+          this.end.publish(context);
+        }
+      });
     }
   }
 
@@ -529,10 +584,10 @@ export function createObservableModules(P, native, globalTimers) {
 
   // ---- node:timers & node:timers/promises ----
   const timersModule = {
-    setTimeout: intrinsicSetTimeout,
-    clearTimeout: intrinsicClearTimeout,
-    setInterval: intrinsicSetInterval,
-    clearInterval: intrinsicClearInterval,
+    setTimeout: globalTimers.setTimeout || intrinsicSetTimeout,
+    clearTimeout: globalTimers.clearTimeout || intrinsicClearTimeout,
+    setInterval: globalTimers.setInterval || intrinsicSetInterval,
+    clearInterval: globalTimers.clearInterval || intrinsicClearInterval,
     setImmediate: globalTimers.setImmediate,
     clearImmediate: globalTimers.clearImmediate,
   };
@@ -543,15 +598,32 @@ export function createObservableModules(P, native, globalTimers) {
     return createNodeError('ABORT_ERR', 'The operation was aborted');
   }
 
+  function validatePromiseTimerSignal(signal) {
+    if (signal === undefined) return;
+    if (signal === null || typeof signal !== 'object' || !('aborted' in signal)) {
+      throw invalidArgType('options.signal', 'an instance of AbortSignal', signal);
+    }
+  }
+
   function setTimeoutPromise(delay = 1, value, options) {
     const signal = P.getOpt(options, 'signal');
+    const refOpt = P.getOpt(options, 'ref');
     return new PromiseCtor((resolve, reject) => {
+      try {
+        validatePromiseTimerSignal(signal);
+      } catch (err) {
+        return reject(err);
+      }
       if (signal && signal.aborted) return reject(makeAbortError(signal));
       const onAbort = () => {
         intrinsicClearTimeout(id);
         reject(makeAbortError(signal));
       };
-      const id = intrinsicSetTimeout(() => {
+      const sched =
+        refOpt === false && typeof native.setTimeoutUnref === 'function'
+          ? native.setTimeoutUnref
+          : intrinsicSetTimeout;
+      const id = sched(() => {
         if (signal) signal.removeEventListener('abort', onAbort);
         resolve(value);
       }, delay);
@@ -561,7 +633,13 @@ export function createObservableModules(P, native, globalTimers) {
 
   function setImmediatePromise(value, options) {
     const signal = P.getOpt(options, 'signal');
+    const refOpt = P.getOpt(options, 'ref');
     return new PromiseCtor((resolve, reject) => {
+      try {
+        validatePromiseTimerSignal(signal);
+      } catch (err) {
+        return reject(err);
+      }
       if (signal && signal.aborted) return reject(makeAbortError(signal));
       const onAbort = () => {
         globalTimers.clearImmediate(imm);
@@ -571,12 +649,14 @@ export function createObservableModules(P, native, globalTimers) {
         if (signal) signal.removeEventListener('abort', onAbort);
         resolve(value);
       });
+      if (refOpt === false) imm.unref();
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
     });
   }
 
   async function* setIntervalPromise(delay = 1, value, options) {
     const signal = P.getOpt(options, 'signal');
+    validatePromiseTimerSignal(signal);
     while (true) {
       if (signal && signal.aborted) throw makeAbortError(signal);
       await setTimeoutPromise(delay, value, options);
@@ -586,6 +666,12 @@ export function createObservableModules(P, native, globalTimers) {
 
   const timersScheduler = {
     wait(delay = 0, options) {
+      if (typeof delay !== 'number') {
+        return P.promiseReject(invalidArgType('delay', 'number', delay));
+      }
+      if (options !== undefined && (typeof options !== 'object' || options === null)) {
+        return P.promiseReject(invalidArgType('options', 'Object', options));
+      }
       return setTimeoutPromise(delay, undefined, options);
     },
     yield() {

@@ -624,8 +624,24 @@ assert.equal(currentStatus.runtime.defaultWireVersion, 4);
 assert.equal(currentStatus.checkout.kind, 'runtime-feature-successor');
 assert.equal(currentStatus.checkout.branch, 'main');
 assert.equal(currentStatus.checkout.baseCommit, currentStatus.stable.sourceCommit);
-assert.deepEqual(currentStatus.checkout.buildInputChanges, {});
+assert.deepEqual(Object.keys(currentStatus.checkout.buildInputChanges).sort(), [
+  'cmake/build_tests.cmake',
+]);
 assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(), [
+  'js/node/assert_decoder.js',
+  'js/node/buffer.js',
+  'js/node/core_modules.js',
+  'js/node/crypto.js',
+  'js/node/events.js',
+  'js/node/globals.js',
+  'js/node/misc_modules.js',
+  'js/node/observables.js',
+  'js/node/path.js',
+  'js/node/primordials.js',
+  'js/node/stream.js',
+  'js/node/url_qs.js',
+  'js/node/util.js',
+  'js/node/zlib.js',
   'src/common/win32_compat.h',
   'src/host/local_bytecode_cache.cc',
   'src/host/local_dev_host.cc',
@@ -634,6 +650,9 @@ assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(),
   'src/runtime/client.cc',
   'src/runtime/sandboxed_compile.cc',
   'src/runtime/sandboxed_compile.h',
+  'src/worker/node_compat.cc',
+  'src/worker/node_compat.h',
+  'src/worker/node_zlib.cc',
   'src/worker/worker_binding_rpc.cc',
   'src/worker/worker_lifecycle_reclaim.cc',
   'src/worker/worker_main.cc',
@@ -644,7 +663,7 @@ assert.equal(currentStatus.checkout.releaseQualificationInherited, false);
 assert.equal(currentStatus.runtime.version, targetVersion);
 assert.equal(
   currentStatus.runtime.sourceScope,
-  `qualified stable interface baseline (${targetTag}); current checkout has declared runtime changes`,
+  `qualified stable interface baseline (${targetTag}); current checkout has declared build and runtime changes`,
 );
 assert.equal(currentStatus.conformance.referenceProfile, profileV2.id);
 assert.deepEqual(

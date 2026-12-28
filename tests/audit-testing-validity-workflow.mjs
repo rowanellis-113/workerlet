@@ -195,6 +195,9 @@ const requiredFragments = [
   '-L fuzz',
   'runs-on: macos-15',
   '-DWORKERLET_BUILD_WORKER=OFF',
+  'tools/run-node-parallel-suite.mjs',
+  'tests/node-compat/runner-contract.test.mjs',
+  '--strict-sandbox on',
   'hosted-evidence/run.txt',
   'hosted-evidence/sha256sums.txt',
   'hosted-evidence/evidence-tree.sha256',
@@ -207,6 +210,33 @@ for (const fragment of requiredFragments) {
   assert.ok(
     workflow.includes(fragment),
     `testing-validity workflow lost required gate: ${fragment}`,
+  );
+}
+const releaseJobForNodeCompat = workflow
+  .split('  release-wpt-and-delegated-sandbox:')[1]
+  ?.split(/\n  [a-z][a-z-]+:\r?\n/)[0];
+const nodeParallelStep = releaseJobForNodeCompat
+  ?.split('      - name: Run upstream nodejs/node test/parallel compatibility gate')[1]
+  ?.split(/\r?\n      - name:/)[0];
+assert.ok(
+  nodeParallelStep,
+  'release-wpt-and-delegated-sandbox must define Run upstream nodejs/node test/parallel compatibility gate',
+);
+assert.doesNotMatch(
+  nodeParallelStep,
+  /^        (?:if:|continue-on-error:)|\|\|\s*(?:true|:|exit\s+0)/m,
+  'upstream nodejs/node test/parallel gate cannot skip or ignore failures',
+);
+for (const fragment of [
+  'node --test tests/node-compat/runner-contract.test.mjs',
+  'tools/run-node-parallel-suite.mjs',
+  '--mode checkout',
+  '--mode gate',
+  '--strict-sandbox on',
+]) {
+  assert.ok(
+    nodeParallelStep.includes(fragment),
+    `node/test/parallel gate step missing required command fragment: ${fragment}`,
   );
 }
 for (const jobName of ['release-wpt-and-delegated-sandbox', 'sanitizers', 'posix-host-library']) {

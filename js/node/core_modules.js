@@ -11,11 +11,16 @@ import { createMiscModules } from './misc_modules.js';
 
 export function initNodeCoreModules(P, native, globalsState) {
   const { pathModule, posixModule, win32Module } = createPathModules(P);
-  const eventsModule = createEventsModule(P);
   const { utilModule, utilTypesModule } = createUtilModules(
     P,
     native,
     globalsState.bufferModule,
+    globalsState.processModule.default,
+  );
+  const eventsModule = createEventsModule(
+    P,
+    utilModule,
+    native,
     globalsState.processModule.default,
   );
   const { urlModule, querystringModule } = createUrlAndQsModules(P);
@@ -32,7 +37,7 @@ export function initNodeCoreModules(P, native, globalsState) {
     perfHooksModule,
   } = createObservableModules(P, native, globalsState);
   const { moduleModule, netModule, osModule, ttyModule, consoleModule, constantsModule } =
-    createMiscModules(P, native, globalsState);
+    createMiscModules(P, native, globalsState, utilModule);
 
   return {
     __proto__: null,

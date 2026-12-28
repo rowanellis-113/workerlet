@@ -12,11 +12,13 @@
 #include "host/policy_compiler.h"
 #include "host/secret_snapshot.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -1553,7 +1555,8 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
 
                     // NC-P2-5 & NC-P3-3: path.win32 UNC, assert.throws ES6 class, StringDecoder utf16le, net, console, createRequire, scheduler
                     assert.strictEqual(path.win32.dirname('\\\\server\\share\\file.txt'), '\\\\server\\share\\');
-                    assert.strictEqual(path.win32.basename('\\\\server\\share'), '');
+                    assert.strictEqual(path.win32.basename('\\\\server\\share'), 'share');
+                    assert.strictEqual(path.win32.parse('\\\\server\\share').base, '');
                     class CustomErr extends Error {}
                     assert.throws(() => assert.throws(() => { throw new TypeError('x'); }, CustomErr), assert.AssertionError);
                     const sd = new StringDecoder('utf16le');
@@ -2106,6 +2109,201 @@ void test_bytecode_bare_and_node_prefix_singleton(const char* worker_path) {
     require(st == 200 && body == "true:2689367b", "RA-P2-5 bytecode singleton mismatch: " + body);
 }
 
+void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_path) {
+    // Permanent cross-platform assertions for ZLIB-STREAM-01, TIMER-ISO-01,
+    // diagnostics_channel settled-scope safety, Readable.push non-infinite loop,
+    // util.inspect(Buffer) circular/large-buffer safety, and per-request default isolation.
+    const std::string src = R"JS(
+        import assert from 'node:assert';
+        import bufferMod, { Buffer } from 'node:buffer';
+        import dc from 'node:diagnostics_channel';
+        import eventsMod from 'node:events';
+        import stream, { Readable, Writable, Duplex } from 'node:stream';
+        import util from 'node:util';
+        import zlib from 'node:zlib';
+
+        let sharedTimer = null;
+        let sharedTimerHits = 0;
+
+        export default {
+            async fetch(request) {
+                const url = new URL(request.url);
+                if (url.pathname === '/req1') {
+                    // 1. ZLIB-STREAM-01: incremental flush, reset, close, subclassing, Z_BLOCK fail-closed
+                    class SubGzip extends zlib.Gzip {}
+                    const gz = new SubGzip();
+                    const chunks = [];
+                    gz.on('data', (c) => chunks.push(c));
+                    gz.write('hello ');
+                    await new Promise((r) => gz.flush(zlib.constants.Z_SYNC_FLUSH, r));
+                    assert.ok(chunks.length >= 1, 'Z_SYNC_FLUSH must emit bytes before end()');
+                    const flushedLen = Buffer.concat(chunks).length;
+                    assert.ok(flushedLen > 10);
+                    const ended = new Promise((r) => gz.once('end', r));
+                    gz.end('world');
+                    await ended;
+                    assert.strictEqual(zlib.gunzipSync(Buffer.concat(chunks)).toString('utf8'), 'hello world');
+                    assert.throws(() => zlib.createGzip().flush(zlib.constants.Z_BLOCK), { code: 'ERR_ZLIB_UNSUPPORTED' });
+                    // One-shot finishFlush Z_SYNC_FLUSH on truncated payload
+                    const full = zlib.deflateSync('truncated-prefix-test');
+                    const partial = zlib.inflateSync(full.subarray(0, full.length - 4), {
+                        finishFlush: zlib.constants.Z_SYNC_FLUSH,
+                    });
+                    assert.ok(partial.length > 0);
+                    // Idempotent close(cb) + reset()
+                    const z2 = zlib.createDeflate();
+                    z2.write('abc');
+                    z2.reset();
+                    let closedCount = 0;
+                    await new Promise((r) => z2.close(() => { closedCount++; r(); }));
+                    await new Promise((r) => z2.close(() => { closedCount++; r(); }));
+                    assert.strictEqual(closedCount, 2);
+                    // 1-byte Unzip EOF must fail with Z_DATA_ERROR (PR31-RA-P2-1)
+                    const uz = zlib.createUnzip();
+                    const uzErr = await new Promise((resolve) => {
+                        uz.once('error', resolve);
+                        uz.once('end', () => resolve(null));
+                        uz.write(Buffer.from([0x1f]));
+                        uz.end();
+                    });
+                    assert.ok(uzErr && uzErr.code === 'Z_DATA_ERROR', '1-byte Unzip EOF must emit Z_DATA_ERROR');
+
+                    // 2. Readable.push() inside _read() must not spin infinitely
+                    let produced = 0;
+                    const r = new Readable({
+                        highWaterMark: 4,
+                        read() {
+                            while (produced < 100 && this.push(Buffer.from('abcd'))) {
+                                produced++;
+                            }
+                            if (produced >= 100) this.push(null);
+                        },
+                    });
+                    const firstOne = await r.take(1).toArray();
+                    assert.strictEqual(firstOne.length, 1);
+                    assert.ok(produced < 50, 'push() backpressure must stop _read() early');
+
+                    // 3. duplexPair backpressure + destroy wakeup
+                    const [d0, d1] = stream.duplexPair({ highWaterMark: 4 });
+                    let writeResolved = false;
+                    d0.write(Buffer.alloc(16, 65), () => { writeResolved = true; });
+                    assert.strictEqual(d1.read(16).length, 16);
+                    await new Promise((r2) => setTimeout(r2, 5));
+                    assert.strictEqual(writeResolved, true);
+                    d0.destroy();
+                    d1.destroy();
+
+                    // 4. util.inspect(Buffer) circular + large buffer + revoked Proxy safety
+                    const cb = Buffer.from('ab');
+                    cb.self = cb;
+                    assert.ok(util.inspect(cb).includes('[Circular]'));
+                    const big = Buffer.alloc(1024 * 1024);
+                    big.extraTag = 'kept';
+                    const bigStr = util.inspect(big);
+                    assert.ok(bigStr.includes('more bytes'));
+                    assert.ok(bigStr.includes('extraTag'));
+                    const rev = Proxy.revocable({}, {});
+                    rev.revoke();
+                    assert.strictEqual(util.inspect(rev.proxy), '<Revoked Proxy>');
+
+                    // 5. Writable[Symbol.hasInstance] receiver check + Buffer.lastIndexOf edge cases
+                    class SubW1 extends Writable {}
+                    class SubW2 extends Writable {}
+                    assert.strictEqual(new Duplex() instanceof Writable, true);
+                    assert.strictEqual(new SubW1() instanceof Writable, true);
+                    assert.strictEqual(new SubW1() instanceof SubW2, false);
+                    assert.strictEqual(new Duplex() instanceof SubW2, false);
+                    assert.strictEqual(Buffer.from('abc').lastIndexOf('c', -Infinity), -1);
+                    assert.strictEqual(Buffer.from('abc').lastIndexOf(''), 3);
+                    assert.strictEqual(Buffer.alloc(0).lastIndexOf(''), 0);
+
+                    // 6. Per-request mutable overrides + process listener isolation + unref timer
+                    bufferMod.INSPECT_MAX_BYTES = 2;
+                    stream.setDefaultHighWaterMark(false, 4096);
+                    eventsMod.EventEmitter.defaultMaxListeners = 42;
+                    eventsMod.EventEmitter.captureRejections = true;
+                    assert.strictEqual(bufferMod.INSPECT_MAX_BYTES, 2);
+                    assert.strictEqual(stream.getDefaultHighWaterMark(false), 4096);
+                    assert.strictEqual(eventsMod.EventEmitter.defaultMaxListeners, 42);
+                    assert.strictEqual(eventsMod.EventEmitter.captureRejections, true);
+                    process.on('uncaughtException', () => {});
+                    assert.strictEqual(process.listenerCount('uncaughtException'), 1);
+                    const unrefT = setTimeout(() => {}, 60000);
+                    unrefT.unref();
+                    assert.strictEqual(unrefT.hasRef(), false);
+                    sharedTimer = setTimeout(() => { sharedTimerHits++; }, 20);
+                    sharedTimer.unref();
+
+                    // 7. diagnostics_channel subscriber error stays request-scoped
+                    const ch = dc.channel('pr31-iso');
+                    let req1SawErr = false;
+                    process.once('uncaughtException', () => { req1SawErr = true; });
+                    const badSub = () => { throw new Error('sub-boom'); };
+                    ch.subscribe(badSub);
+                    ch.publish({});
+                    ch.unsubscribe(badSub);
+                    await new Promise((r2) => process.nextTick(r2));
+                    assert.strictEqual(req1SawErr, true);
+
+                    return new Response('ok1');
+                }
+                if (url.pathname === '/req2') {
+                    // Per-request overrides and process listeners from /req1 must NOT leak into /req2
+                    assert.strictEqual(bufferMod.INSPECT_MAX_BYTES, 50);
+                    assert.strictEqual(stream.getDefaultHighWaterMark(false), 16384);
+                    assert.strictEqual(eventsMod.EventEmitter.defaultMaxListeners, 10);
+                    assert.strictEqual(eventsMod.EventEmitter.captureRejections, false);
+                    assert.strictEqual(process.listenerCount('uncaughtException'), 0);
+                    // Cross-request refresh() on /req1's timer must be a safe no-op
+                    if (sharedTimer) sharedTimer.refresh();
+                    await new Promise((r2) => setTimeout(r2, 30));
+                    assert.strictEqual(sharedTimerHits, 0);
+                    return new Response('ok2');
+                }
+                return new Response('not-found', { status: 404 });
+            },
+        };
+    )JS";
+
+    WorkerSession sess;
+    spawn_worker(worker_path, src,
+                 WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT, false,
+                 {}, &sess);
+    require(sess.ready, "PR31 worker failed READY: " + sess.error);
+    auto [st1, body1] = sess.send_request(1, "GET", "http://local/req1");
+    require(st1 == 200 && body1 == "ok1", "PR31 /req1 failed: " + body1);
+    auto [st2, body2] = sess.send_request(2, "GET", "http://local/req2");
+    require(st2 == 200 && body2 == "ok2", "PR31 /req2 isolation failed: " + body2);
+
+    // Non-Module-Worker (classic globalThis.fetch handler) C-level .unref() check (PR31-RA-P2-6):
+    // sleep 40 ms past the 20 ms terminal-continuation poison window and verify the Worker
+    // remains healthy for a follow-up request.
+    const char* non_module_src = R"JS(
+        export async function fetch(request) {
+            const url = new URL(request.url);
+            if (url.pathname === '/unref') {
+                const t = setTimeout(() => {}, 60000);
+                t.unref();
+                if (t.hasRef() !== false) {
+                    return new Response('still-ref', { status: 500 });
+                }
+                return new Response('unref-ok');
+            }
+            return new Response('alive-ok');
+        }
+    )JS";
+    WorkerSession classic_sess;
+    spawn_worker(worker_path, non_module_src, WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT, false, {},
+                 &classic_sess);
+    require(classic_sess.ready, "PR31 non-module worker failed READY: " + classic_sess.error);
+    auto [cst1, cbody1] = classic_sess.send_request(1, "GET", "http://local/unref");
+    require(cst1 == 200 && cbody1 == "unref-ok", "PR31 non-module /unref failed: " + cbody1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    auto [cst2, cbody2] = classic_sess.send_request(2, "GET", "http://local/alive");
+    require(cst2 == 200 && cbody2 == "alive-ok",
+            "PR31 non-module worker poisoned after unref(): " + cbody2);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2126,6 +2324,7 @@ int main(int argc, char** argv) {
     test_service_worker_global_bindings_and_collisions(worker_path);
     test_binding_runtime_nodejs_compat_isolation(worker_path);
     test_bytecode_bare_and_node_prefix_singleton(worker_path);
+    test_pr31_zlib_stream_timers_and_isolation_contracts(worker_path);
     std::cout << "PASS" << std::endl;
     return 0;
 }

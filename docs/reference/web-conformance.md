@@ -197,9 +197,18 @@ outstanding. These observations do not constitute signed release receipts.
 | Outbound HTTP | Connections can be reused when authority, TLS and egress checks match. |
 | [Module Workers](../design/runtime/module-worker-runtime.md) | All `workerlet/app-v4` handlers receive `request`, frozen `env` and request-local `ctx`. |
 | `ctx.waitUntil()` | Up to 64 registrations per invocation. The post-response deadline is at most 30s. |
-| [Node.js built-ins](../guides/use-nodejs-compat.md) | `workerlet/app-v4` with `nodejs_compat`. Each module exposes a subset of APIs. |
+| [Node.js built-ins](../guides/use-nodejs-compat.md) | `workerlet/app-v4` with `nodejs_compat`. Each module exposes a subset of APIs. `globalThis.setTimeout`/`setInterval` return Node `Timeout` objects (with numeric `Symbol.toPrimitive` coercion and C-level `.unref()`); pure-Web mode retains numeric WHATWG IDs. Verified against pinned upstream `nodejs/node v24.14.0` `test/parallel` and `test_nodejs_compat.cc`. |
 | Legacy fetch events | `workerlet/app-v4` with `service_worker_syntax`. A successful `respondWith()` stops later listeners. |
 | `navigator.userAgent` | `workerlet-runtime` |
+
+### Post-`v0.7.2` `nodejs_compat` qualification delta
+
+| Public behavior | Prior release (`v0.7.2`) | Candidate (`nodejs_compat` alignment) | Permanent assertions |
+| --- | --- | --- | --- |
+| `globalThis.setTimeout` / `setInterval` (`nodejs_compat` only) | Returned numeric WHATWG timer IDs; `.unref()`/`.ref()`/`.refresh()` were unavailable. | Returns Node `Timeout` handles with numeric `[Symbol.toPrimitive]` coercion, C-level `.unref()` (non-poisoning), and origin-bound `.refresh()`. Pure-Web workers remain numeric WHATWG IDs. | `tests/test_nodejs_compat.cc` (`test_pr31_zlib_stream_timers_and_isolation_contracts`, both Module Worker and non-Module Worker), `tests/node-compat/manifest.json` (`timers` suite). |
+| `node:zlib` streaming (`createGzip`, `createGunzip`, `createDeflate`, `createInflate`, `createUnzip`, etc.) | Buffered full payload until `.end()`; no incremental `.flush()` or `.reset()`, and `Z_BLOCK` was not fail-closed. | Stateful `ZlibStreamState` (`miniz`) billed to `js_heap_limit` with incremental `.flush()`, zero-realloc `.reset()`, multi-member gzip, 1-byte `Unzip` EOF `Z_DATA_ERROR`, and fail-closed `Z_BLOCK` (`ERR_ZLIB_UNSUPPORTED`). | `tests/test_nodejs_compat.cc` (`test_pr31_zlib_stream_timers_and_isolation_contracts`), `tests/node-compat/manifest.json` (`zlib` suite). |
+| `process` error/event listeners and `EventEmitter` static defaults | Worker-global listener/default state could leak across concurrent requests. | Stored in per-`RequestToken` C++-reclaimed bags (`clear_request_env`) and per-request `CompatOverrides` slots; ESM exports read canonical defaults. | `tests/test_nodejs_compat.cc` (`test_pr31_zlib_stream_timers_and_isolation_contracts`), `tests/node-compat/manifest.json` (`events` / `process` suites). |
+| `node:stream` `Readable` iterator operators & `Writable` subclassing | Operators ran serially without `{ concurrency }` or mid-await `AbortSignal` wakeup; falsy throws in `_write` were treated as success. | Bounded FIFO `{ concurrency }`, immediate mid-await `AbortSignal` teardown, explicit falsy-throw failure propagation, receiver-aware `Writable[Symbol.hasInstance]`, and `highWaterMark: 0` flowing delivery. | `tests/test_nodejs_compat.cc`, `tests/node-compat/manifest.json` (`stream` suite). |
 
 ## Qualifying public API changes
 

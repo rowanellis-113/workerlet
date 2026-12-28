@@ -104,9 +104,21 @@ export function createUtilModules(P, native, bufferModule, processObj) {
     if (t === 'bigint') return `${val}n`;
     if (t === 'symbol') return P.String(val);
     if (t === 'string') return jsonStringify(val);
+    if (types.isProxy(val)) {
+      try {
+        objectGetPrototypeOf(val);
+      } catch {
+        return '<Revoked Proxy>';
+      }
+    }
     if (t === 'function') {
-      const name = val.name ? `: ${val.name}` : '';
-      return `[Function${name}]`;
+      let fnName = '';
+      try {
+        fnName = val.name ? `: ${val.name}` : '';
+      } catch {
+        fnName = '';
+      }
+      return `[Function${fnName}]`;
     }
     if (setHas(seen, val)) return '[Circular]';
     if (typeof val[symCustomInspect] === 'function') {
@@ -125,14 +137,39 @@ export function createUtilModules(P, native, bufferModule, processObj) {
       return val.stack || `${val.name || 'Error'}: ${val.message || ''}`;
     }
     if (Buffer.isBuffer(val)) {
-      const limit = val.length > 50 ? 50 : val.length;
+      // PR31-P0-5: cap formatted bytes, guard circular extra properties with `seen`,
+      // and avoid O(val.length) Object.keys() allocation on large Buffers.
+      const maxBytes = bufferModule.INSPECT_MAX_BYTES;
+      const cappedMax = maxBytes > 65536 ? 65536 : maxBytes;
+      const limit = val.length > cappedMax ? cappedMax : val.length;
       const parts = [];
       for (let i = 0; i < limit; i++) {
         const b = val[i];
         arrayPush(parts, (b < 16 ? '0' : '') + P.numberToString(b, 16));
       }
-      const suffix = val.length > 50 ? ` ... ${val.length - 50} more bytes` : '';
-      return `<Buffer ${arrayJoin(parts, ' ')}${suffix}>`;
+      const rem = val.length - limit;
+      if (rem > 0) {
+        arrayPush(parts, `... ${rem} more byte${rem === 1 ? '' : 's'}`);
+      }
+      const extras = [];
+      if (depth <= maxDepth) {
+        setAdd(seen, val);
+        try {
+          const extraKeys = native.getNonIndexOwnKeys(val);
+          for (let i = 0; i < extraKeys.length && i < 100; i++) {
+            const k = extraKeys[i];
+            arrayPush(extras, `${k}: ${inspectValue(val[k], depth + 1, maxDepth, seen)}`);
+          }
+        } finally {
+          setDelete(seen, val);
+        }
+      }
+      const bytesStr = arrayJoin(parts, ' ');
+      const extraStr = arrayJoin(extras, ', ');
+      if (bytesStr && extraStr) return `<Buffer ${bytesStr}, ${extraStr}>`;
+      if (bytesStr) return `<Buffer ${bytesStr}>`;
+      if (extraStr) return `<Buffer ${extraStr}>`;
+      return '<Buffer >';
     }
     if (depth > maxDepth) {
       return arrayIsArray(val) ? '[Array]' : '[Object]';
@@ -193,7 +230,8 @@ export function createUtilModules(P, native, bufferModule, processObj) {
   }
 
   function inspect(value, options) {
-    const maxDepth = options && typeof options.depth === 'number' ? options.depth : 2;
+    const optDepth = P.getOpt(options, 'depth');
+    const maxDepth = typeof optDepth === 'number' ? optDepth : 2;
     return inspectValue(value, 0, maxDepth, new SetCtor());
   }
   inspect.custom = symCustomInspect;
@@ -224,13 +262,25 @@ export function createUtilModules(P, native, bufferModule, processObj) {
             continue;
           }
           if (next === 100 || next === 105) {
-            out += typeof v === 'bigint' ? `${v}n` : P.String(P.Number(v));
+            if (typeof v === 'bigint') {
+              out += `${v}n`;
+            } else if (typeof v === 'symbol') {
+              out += 'NaN';
+            } else {
+              const n = next === 105 ? P.numberParseInt(v, 10) : P.Number(v);
+              out += objectIs(n, -0) ? '-0' : P.String(n);
+            }
             argIdx++;
             i++;
             continue;
           }
           if (next === 102) {
-            out += P.String(P.Number(v));
+            if (typeof v === 'symbol') {
+              out += 'NaN';
+            } else {
+              const n = P.numberParseFloat(v);
+              out += objectIs(n, -0) ? '-0' : P.String(n);
+            }
             argIdx++;
             i++;
             continue;
@@ -263,23 +313,20 @@ export function createUtilModules(P, native, bufferModule, processObj) {
   }
 
   function format(...args) {
-    return args.length === 0 ? '' : formatWithOptions({}, ...args);
+    return args.length === 0
+      ? ''
+      : reflectApply(formatWithOptions, undefined, P.arrayConcat([{}], args));
   }
 
   function inherits(ctor, superCtor) {
-    if (typeof ctor !== 'function') {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "ctor" argument must be of type function.',
-        TypeErrorCtor,
-      );
+    if (ctor === undefined || ctor === null) {
+      throw P.invalidArgType('ctor', 'function', ctor);
     }
-    if (typeof superCtor !== 'function' || superCtor.prototype === undefined) {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "superCtor" argument must be of type function.',
-        TypeErrorCtor,
-      );
+    if (superCtor === undefined || superCtor === null) {
+      throw P.invalidArgType('superCtor', 'function', superCtor);
+    }
+    if (superCtor.prototype === undefined) {
+      throw P.invalidArgType('superCtor.prototype', 'object', superCtor.prototype);
     }
     objectDefineProperty(ctor, 'super_', {
       value: superCtor,
@@ -352,6 +399,9 @@ export function createUtilModules(P, native, bufferModule, processObj) {
   }
 
   function deprecate(fn, msg, code) {
+    if (code !== undefined && typeof code !== 'string') {
+      throw P.invalidArgType('code', 'string', code);
+    }
     let warned = false;
     return function deprecated(...args) {
       if (!warned) {
@@ -370,7 +420,7 @@ export function createUtilModules(P, native, bufferModule, processObj) {
       const envVal = processObj && processObj.env ? processObj.env.NODE_DEBUG : '';
       if (envVal && P.stringIncludes(stringToUpperCase(envVal), key)) {
         if (P.console && typeof P.console.error === 'function') {
-          P.console.error(`${key}: ${format(...args)}`);
+          P.console.error(`${key}: ${reflectApply(format, undefined, args)}`);
         }
       }
     };

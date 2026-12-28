@@ -1,7 +1,7 @@
 // workerlet node:module, node:net (pure IP), node:os, node:tty, node:console,
 // and node:constants implementations (PROTO-ISO-01).
 
-export function createMiscModules(P, native, globalsState) {
+export function createMiscModules(P, native, globalsState, utilModule) {
   const {
     TypeError: TypeErrorCtor,
     objectFreeze,
@@ -90,9 +90,19 @@ export function createMiscModules(P, native, globalsState) {
   };
 
   // ---- node:net (pure IP validators; sockets fail-closed) ----
+  function coerceIpInput(input) {
+    if (typeof input === 'string') return input;
+    if (input === null || input === undefined) return '';
+    if (typeof input === 'symbol') {
+      throw new TypeErrorCtor('Cannot convert a Symbol value to a string');
+    }
+    return P.String(input);
+  }
+
   function isIPv4(input) {
-    if (typeof input !== 'string' || input.length < 7 || input.length > 15) return false;
-    const parts = stringSplit(input, '.');
+    const str = coerceIpInput(input);
+    if (str.length < 7 || str.length > 15) return false;
+    const parts = stringSplit(str, '.');
     if (parts.length !== 4) return false;
     for (let i = 0; i < 4; i++) {
       const part = parts[i];
@@ -119,23 +129,47 @@ export function createMiscModules(P, native, globalsState) {
     return true;
   }
 
+  function isValidZoneId(zone) {
+    if (zone.length === 0) return false;
+    for (let i = 0; i < zone.length; i++) {
+      const cc = stringCharCodeAt(zone, i);
+      const ok =
+        (cc >= 48 && cc <= 57) ||
+        (cc >= 65 && cc <= 90) ||
+        (cc >= 97 && cc <= 122) ||
+        cc === 45 ||
+        cc === 46 ||
+        cc === 58 ||
+        cc === 95;
+      if (!ok) return false;
+    }
+    return true;
+  }
+
   function isIPv6(input) {
-    if (typeof input !== 'string' || input.length < 2) return false;
-    const zoneIdx = stringIndexOf(input, '%');
+    const str = coerceIpInput(input);
+    if (str.length < 2) return false;
+    const zoneIdx = stringIndexOf(str, '%');
     if (zoneIdx >= 0) {
-      if (zoneIdx === input.length - 1 || stringIndexOf(input, '%', zoneIdx + 1) !== -1) {
+      const zone = P.stringSlice(str, zoneIdx + 1);
+      if (!isValidZoneId(zone)) return false;
+    }
+    const addr = zoneIdx >= 0 ? P.stringSlice(str, 0, zoneIdx) : str;
+    if (addr.length < 2) return false;
+    const doubleColon = stringIndexOf(addr, '::');
+    if (doubleColon !== -1) {
+      if (stringIndexOf(addr, '::', doubleColon + 2) !== -1) return false;
+      if (doubleColon > 0 && stringCharCodeAt(addr, doubleColon - 1) === 58) return false;
+      if (doubleColon + 2 < addr.length && stringCharCodeAt(addr, doubleColon + 2) === 58) {
         return false;
       }
     }
-    const addr = zoneIdx >= 0 ? P.stringSlice(input, 0, zoneIdx) : input;
-    const doubleColon = stringIndexOf(addr, '::');
-    if (doubleColon !== -1 && stringIndexOf(addr, '::', doubleColon + 2) !== -1) return false;
     const halves = doubleColon !== -1 ? stringSplit(addr, '::') : [addr];
     const left = halves[0].length > 0 ? stringSplit(halves[0], ':') : [];
     const right = halves.length === 2 && halves[1].length > 0 ? stringSplit(halves[1], ':') : [];
     let groups = 0;
     for (let i = 0; i < left.length; i++) {
-      if (i === left.length - 1 && right.length === 0 && stringIndexOf(left[i], '.') !== -1) {
+      if (doubleColon === -1 && i === left.length - 1 && stringIndexOf(left[i], '.') !== -1) {
         if (!isIPv4(left[i])) return false;
         groups += 2;
       } else {
@@ -165,7 +199,7 @@ export function createMiscModules(P, native, globalsState) {
     return function unsupportedNet() {
       throw createNodeError(
         'ERR_METHOD_NOT_IMPLEMENTED',
-        `net.${name} is not implemented in workerlet v0.7.1`,
+        `net.${name} is not implemented in workerlet`,
       );
     };
   }
@@ -246,45 +280,112 @@ export function createMiscModules(P, native, globalsState) {
   ttyModule.default = ttyModule;
 
   // ---- node:console ----
+  function formatConsoleLine(args) {
+    if (utilModule && typeof utilModule.format === 'function') {
+      return `${P.reflectApply(utilModule.format, undefined, args)}\n`;
+    }
+    const parts = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      P.arrayPush(parts, typeof a === 'string' ? a : P.String(a));
+    }
+    return `${P.arrayJoin(parts, ' ')}\n`;
+  }
+
+  function writeConsoleStream(stream, data, ignoreErrors) {
+    if (!ignoreErrors) {
+      stream.write(data);
+      return;
+    }
+    let tempErrListener = null;
+    const hasEmitter = typeof stream.on === 'function' && typeof stream.off === 'function';
+    if (hasEmitter) {
+      tempErrListener = () => {};
+      stream.on('error', tempErrListener);
+    }
+    try {
+      stream.write(data);
+    } catch {
+      // ignoreErrors: true suppresses synchronous write errors per Node Console semantics.
+    } finally {
+      if (tempErrListener) {
+        // Defer removal by one nextTick so asynchronous error emissions queued
+        // synchronously inside Writable._write (e.g. throw null) are also caught.
+        native.enqueueNextTick(() => {
+          try {
+            stream.off('error', tempErrListener);
+          } catch {
+            // ignore cleanup failures
+          }
+        });
+      }
+    }
+  }
+
   class Console {
-    constructor(stdout, stderr) {
+    constructor(stdout, stderr, ignoreErrors = true) {
+      if (
+        stdout &&
+        typeof stdout === 'object' &&
+        typeof stdout.write !== 'function' &&
+        'stdout' in stdout
+      ) {
+        const opts = stdout;
+        stdout = P.getOpt(opts, 'stdout');
+        stderr = P.getOpt(opts, 'stderr');
+        const optIgnore = P.getOpt(opts, 'ignoreErrors');
+        ignoreErrors = optIgnore === undefined ? true : optIgnore;
+      }
+      if (!stdout || typeof stdout.write !== 'function') {
+        throw P.invalidArgType('stdout', 'WritableStream', stdout);
+      }
+      if (stderr !== undefined && (!stderr || typeof stderr.write !== 'function')) {
+        throw P.invalidArgType('stderr', 'WritableStream', stderr);
+      }
       this._stdout = stdout;
       this._stderr = stderr || stdout;
+      this._ignoreErrors = Boolean(ignoreErrors);
     }
     log(...args) {
-      globalConsole.log(...args);
+      writeConsoleStream(this._stdout, formatConsoleLine(args), this._ignoreErrors);
     }
     info(...args) {
-      globalConsole.info(...args);
-    }
-    warn(...args) {
-      globalConsole.warn(...args);
-    }
-    error(...args) {
-      globalConsole.error(...args);
+      writeConsoleStream(this._stdout, formatConsoleLine(args), this._ignoreErrors);
     }
     debug(...args) {
-      globalConsole.debug(...args);
+      writeConsoleStream(this._stdout, formatConsoleLine(args), this._ignoreErrors);
+    }
+    warn(...args) {
+      writeConsoleStream(this._stderr, formatConsoleLine(args), this._ignoreErrors);
+    }
+    error(...args) {
+      writeConsoleStream(this._stderr, formatConsoleLine(args), this._ignoreErrors);
     }
     trace(...args) {
-      globalConsole.trace(...args);
+      writeConsoleStream(this._stderr, `Trace: ${formatConsoleLine(args)}`, this._ignoreErrors);
     }
     assert(cond, ...args) {
-      globalConsole.assert(cond, ...args);
+      if (!cond) {
+        writeConsoleStream(
+          this._stderr,
+          `Assertion failed: ${formatConsoleLine(args)}`,
+          this._ignoreErrors,
+        );
+      }
     }
   }
   const consoleModule = {
     Console,
-    log: (...a) => globalConsole.log(...a),
-    info: (...a) => globalConsole.info(...a),
-    warn: (...a) => globalConsole.warn(...a),
-    error: (...a) => globalConsole.error(...a),
-    debug: (...a) => globalConsole.debug(...a),
-    trace: (...a) => globalConsole.trace(...a),
-    assert: (c, ...a) => globalConsole.assert(c, ...a),
-    dir: (...a) => globalConsole.dir(...a),
-    time: (...a) => globalConsole.time(...a),
-    timeEnd: (...a) => globalConsole.timeEnd(...a),
+    log: (...a) => P.reflectApply(globalConsole.log, globalConsole, a),
+    info: (...a) => P.reflectApply(globalConsole.info, globalConsole, a),
+    warn: (...a) => P.reflectApply(globalConsole.warn, globalConsole, a),
+    error: (...a) => P.reflectApply(globalConsole.error, globalConsole, a),
+    debug: (...a) => P.reflectApply(globalConsole.debug, globalConsole, a),
+    trace: (...a) => P.reflectApply(globalConsole.trace, globalConsole, a),
+    assert: (c, ...a) => P.reflectApply(globalConsole.assert, globalConsole, P.arrayConcat([c], a)),
+    dir: (...a) => P.reflectApply(globalConsole.dir, globalConsole, a),
+    time: (...a) => P.reflectApply(globalConsole.time, globalConsole, a),
+    timeEnd: (...a) => P.reflectApply(globalConsole.timeEnd, globalConsole, a),
   };
   consoleModule.default = consoleModule;
 

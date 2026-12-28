@@ -19,6 +19,7 @@ export function captureNodePrimordials() {
   const RangeErrorCtor = RangeError;
   const SyntaxErrorCtor = SyntaxError;
   const ReferenceErrorCtor = ReferenceError;
+  const URIErrorCtor = URIError;
   const MapCtor = Map;
   const SetCtor = Set;
   const WeakMapCtor = WeakMap;
@@ -67,6 +68,7 @@ export function captureNodePrimordials() {
     RangeError: RangeErrorCtor,
     SyntaxError: SyntaxErrorCtor,
     ReferenceError: ReferenceErrorCtor,
+    URIError: URIErrorCtor,
     Map: MapCtor,
     Set: SetCtor,
     WeakMap: WeakMapCtor,
@@ -75,6 +77,8 @@ export function captureNodePrimordials() {
     Proxy: ProxyCtor,
     Reflect: ReflectObj,
     ArrayBuffer: ArrayBufferCtor,
+    SharedArrayBuffer:
+      typeof globalThis.SharedArrayBuffer === 'function' ? globalThis.SharedArrayBuffer : null,
     DataView: DataViewCtor,
     Uint8Array: Uint8ArrayCtor,
     Int8Array: Int8ArrayCtor,
@@ -122,11 +126,13 @@ export function captureNodePrimordials() {
     setInterval: globalThis.setInterval,
     clearInterval: globalThis.clearInterval,
     queueMicrotask: globalThis.queueMicrotask,
+    reportError: typeof globalThis.reportError === 'function' ? globalThis.reportError : null,
 
     // Function helpers
     fnCall,
     fnApply,
     fnBind,
+    fnHasInstance: uncurry(FunctionCtor.prototype[SymbolCtor.hasInstance]),
     uncurry,
 
     // Object helpers
@@ -197,6 +203,8 @@ export function captureNodePrimordials() {
     numberIsFinite: NumberCtor.isFinite,
     numberIsNaN: NumberCtor.isNaN,
     numberIsSafeInteger: NumberCtor.isSafeInteger,
+    numberParseInt: NumberCtor.parseInt,
+    numberParseFloat: NumberCtor.parseFloat,
     numberToString: uncurry(NumberCtor.prototype.toString),
     mathFloor: MathObj.floor,
     mathCeil: MathObj.ceil,
@@ -247,6 +255,17 @@ export function captureNodePrimordials() {
     // Binary / TypedArray helpers
     arrayBufferIsView: ArrayBufferCtor.isView,
     arrayBufferByteLengthGet: uncurry(getOwnDesc(ArrayBufferCtor.prototype, 'byteLength').get),
+    arrayBufferDetachedGet:
+      getOwnDesc(ArrayBufferCtor.prototype, 'detached') &&
+      getOwnDesc(ArrayBufferCtor.prototype, 'detached').get
+        ? uncurry(getOwnDesc(ArrayBufferCtor.prototype, 'detached').get)
+        : null,
+    sharedArrayBufferByteLengthGet:
+      typeof globalThis.SharedArrayBuffer === 'function' &&
+      getOwnDesc(globalThis.SharedArrayBuffer.prototype, 'byteLength') &&
+      getOwnDesc(globalThis.SharedArrayBuffer.prototype, 'byteLength').get
+        ? uncurry(getOwnDesc(globalThis.SharedArrayBuffer.prototype, 'byteLength').get)
+        : null,
     arrayBufferSlice: uncurry(ArrayBufferCtor.prototype.slice),
     typedArrayBufferGet: uncurry(getOwnDesc(TypedArrayProto, 'buffer').get),
     typedArrayByteOffsetGet: uncurry(getOwnDesc(TypedArrayProto, 'byteOffset').get),
@@ -269,6 +288,9 @@ export function captureNodePrimordials() {
 
     // Well-known symbols
     symToStringTag: SymbolCtor.toStringTag,
+    symToPrimitive: SymbolCtor.toPrimitive,
+    symHasInstance: SymbolCtor.hasInstance,
+    symDispose: SymbolCtor.dispose || null,
     symIterator: SymbolCtor.iterator,
     symAsyncIterator: SymbolCtor.asyncIterator,
     symSpecies: SymbolCtor.species,
@@ -277,6 +299,10 @@ export function captureNodePrimordials() {
   };
 
   // Helper for Node-style coded errors without ambient prototype lookups.
+  function nodeErrorToString() {
+    return `${this.name} [${this.code}]: ${this.message}`;
+  }
+
   P.createNodeError = function createNodeError(code, message, BaseCtor = ErrorCtor) {
     const err = new BaseCtor(message);
     P.objectDefineProperty(err, 'code', {
@@ -285,7 +311,63 @@ export function captureNodePrimordials() {
       enumerable: false,
       configurable: true,
     });
+    P.objectDefineProperty(err, 'toString', {
+      value: nodeErrorToString,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
     return err;
+  };
+
+  // Formats the " Received ..." suffix matching Node.js ERR_INVALID_ARG_TYPE.
+  // Hardened against revoked Proxies, throwing getters, and Symbol-valued .name (PR31-P0-6).
+  P.formatReceived = function formatReceived(actual) {
+    if (actual === null) return ' Received null';
+    if (actual === undefined) return ' Received undefined';
+    const t = typeof actual;
+    if (t === 'function') {
+      let fnName = '';
+      try {
+        if (typeof actual.name === 'string') fnName = actual.name;
+      } catch {
+        fnName = '';
+      }
+      return ` Received function ${fnName}`;
+    }
+    if (t === 'object') {
+      try {
+        if (P.objectGetPrototypeOf(actual) === null) {
+          return ' Received [Object: null prototype] {}';
+        }
+        const ctor = actual.constructor;
+        if (ctor !== null && ctor !== undefined && typeof ctor.name === 'string' && ctor.name) {
+          return ` Received an instance of ${ctor.name}`;
+        }
+      } catch {
+        // Fall through to generic object label on revoked Proxy or throwing getter.
+      }
+      return ' Received an instance of Object';
+    }
+    let text;
+    if (t === 'string') {
+      text = `'${actual}'`;
+    } else if (t === 'bigint') {
+      text = `${actual}n`;
+    } else {
+      text = StringCtor(actual);
+    }
+    if (text.length > 28) text = `${P.stringSlice(text, 0, 25)}...`;
+    return ` Received type ${t} (${text})`;
+  };
+
+  P.invalidArgType = function invalidArgType(name, expected, actual) {
+    const kind = P.stringIncludes(name, '.') ? 'property' : 'argument';
+    return P.createNodeError(
+      'ERR_INVALID_ARG_TYPE',
+      `The "${name}" ${kind} must be of type ${expected}.${P.formatReceived(actual)}`,
+      TypeErrorCtor,
+    );
   };
 
   // Safe own-property option lookup immune to Object.prototype pollution.

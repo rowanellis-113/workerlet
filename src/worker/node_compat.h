@@ -75,6 +75,9 @@ class WorkerNodeCompatState {
     bool env_has(const std::string& key);
     bool env_delete(JSContext* ctx, const std::string& key);
     JSValue env_keys(JSContext* ctx);
+    double get_compat_override(int slot, double fallback) const;
+    void set_compat_override(int slot, double value);
+    JSValue get_request_bag(JSContext* ctx, bool create);
 
     JSValue populate_c_module_exports(JSContext* ctx, JSModuleDef* m);
 
@@ -116,6 +119,26 @@ class WorkerNodeCompatState {
 
     // ENV-ISO-01: per-RequestToken generation COW overlay (present=false = deleted).
     std::unordered_map<uint64_t, EnvCowOverlay> env_cow_by_generation_;
+
+    // Per-RequestToken mutable compat defaults:
+    // 0: buffer.INSPECT_MAX_BYTES
+    // 1: stream defaultHighWaterMark (non-objectMode)
+    // 2: stream defaultHighWaterMark (objectMode)
+    // 3: EventEmitter.defaultMaxListeners
+    // 4: EventEmitter.captureRejections (0 or 1)
+    static constexpr int kCompatOverrideSlots = 5;
+    struct CompatOverrides {
+        bool has[kCompatOverrideSlots] = {false, false, false, false, false};
+        double values[kCompatOverrideSlots] = {0.0, 0.0, 0.0, 0.0, 0.0};
+    };
+    CompatOverrides compat_defaults_;
+    std::unordered_map<uint64_t, CompatOverrides> compat_overrides_by_generation_;
+    bool reading_canonical_defaults_ = false;
+
+    // Per-RequestToken null-prototype JS bag (used by process event listeners so
+    // retired request generations are reclaimed O(1) in clear_request_env).
+    JSValue top_level_js_bag_ = JS_UNDEFINED;
+    std::unordered_map<uint64_t, JSValue> request_js_bag_by_generation_;
 
     // Service Worker syntax state (V070-DELTA-P2-2, backed by real Event/EventTarget).
     JSValue sw_fetch_adapter_ = JS_UNDEFINED;

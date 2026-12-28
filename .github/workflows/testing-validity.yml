@@ -200,6 +200,23 @@ jobs:
       - name: Test npm packages in a nodejs_compat Worker
         run: npm test -- --build-dir build-validity --workerd "$WORKERLET_WORKERD_REF"
 
+      - name: Run upstream nodejs/node test/parallel compatibility gate
+        env:
+          NODE_TEST_DIRECTORY: ${{ runner.temp }}/node-test-src
+        run: |
+          set -euo pipefail
+          node --test tests/node-compat/runner-contract.test.mjs
+          node tools/run-node-parallel-suite.mjs \
+            --mode checkout \
+            --node-root "${NODE_TEST_DIRECTORY}"
+          node tools/run-node-parallel-suite.mjs \
+            --mode gate \
+            --node-root "${NODE_TEST_DIRECTORY}" \
+            --build-dir build-validity \
+            --strict-sandbox on \
+            --concurrency 2 \
+            --output build-validity/node-parallel-compat-report.json
+
       - name: Measure long-lived streams on the Release Worker
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
         run: |
@@ -422,6 +439,7 @@ jobs:
           path: |
             build-validity/ordinary-host-junit.xml
             build-validity/public-api-contracts.json
+            build-validity/node-parallel-compat-report.json
             build-validity/stream-memory-80k.jsonl
             build-validity/sse-80k.json
             build-validity/sse-80k-managed.json

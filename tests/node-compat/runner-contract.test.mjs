@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import {
+  DEFAULT_MANIFEST_PATH,
+  MODULE_PREFIX_RULES,
+  SUPPORTED_MODULES,
+  classifyParallelFile,
+} from '../../tools/run-node-parallel-suite.mjs';
+import { NodeTestSkip, createCommonShim } from './common-shim.mjs';
+
+test('manifest.json schema and disjoint classification sets', () => {
+  const manifest = JSON.parse(fs.readFileSync(DEFAULT_MANIFEST_PATH, 'utf8'));
+  assert.equal(manifest.schema, 'workerlet-node-parallel-manifest-v1');
+  assert.equal(manifest.repository, 'https://github.com/nodejs/node.git');
+  assert.match(manifest.commit, /^[0-9a-f]{40}$/);
+  assert.ok(Array.isArray(manifest.sparseCheckoutPaths) && manifest.sparseCheckoutPaths.length > 0);
+  assert.ok(Array.isArray(manifest.expectedPass) && manifest.expectedPass.length > 0);
+  assert.ok(Array.isArray(manifest.expectedRuntimeSkip));
+  assert.equal(typeof manifest.expectedFail, 'object');
+
+  const passSorted = [...manifest.expectedPass].sort();
+  assert.deepEqual(manifest.expectedPass, passSorted, 'expectedPass must be sorted');
+  const skipSorted = [...manifest.expectedRuntimeSkip].sort();
+  assert.deepEqual(manifest.expectedRuntimeSkip, skipSorted, 'expectedRuntimeSkip must be sorted');
+
+  const seen = new Set();
+  for (const file of manifest.expectedPass) {
+    assert.ok(!seen.has(file), `duplicate file in expectedPass: ${file}`);
+    seen.add(file);
+  }
+  for (const file of manifest.expectedRuntimeSkip) {
+    assert.ok(!seen.has(file), `overlap with expectedRuntimeSkip: ${file}`);
+    seen.add(file);
+  }
+  for (const [file, reason] of Object.entries(manifest.expectedFail)) {
+    assert.ok(!seen.has(file), `overlap with expectedFail: ${file}`);
+    assert.ok(typeof reason === 'string' && reason.length > 0, `empty reason for ${file}`);
+    assert.doesNotMatch(
+      reason,
+      /file:\/\/\/[A-Za-z]:|AppData\/Local\/Temp|\/Users\/|C:\\Users\\/i,
+      `expectedFail reason must not contain local temp/user path for ${file}`,
+    );
+    seen.add(file);
+  }
+  if (manifest.excludedVacuous !== undefined) {
+    assert.equal(typeof manifest.excludedVacuous, 'object');
+    for (const [file, reason] of Object.entries(manifest.excludedVacuous)) {
+      assert.ok(!seen.has(file), `overlap with excludedVacuous: ${file}`);
+      assert.ok(typeof reason === 'string' && reason.length > 0, `empty reason for ${file}`);
+      seen.add(file);
+    }
+  }
+
+  assert.equal(typeof manifest.corpusFileDigests, 'object');
+  assert.match(manifest.corpusFileDigests.LICENSE, /^[0-9a-f]{64}$/);
+  for (const file of seen) {
+    assert.ok(
+      MODULE_PREFIX_RULES.some(([, re]) => re.test(file)),
+      `classified file does not match any supported module prefix: ${file}`,
+    );
+    const key = `test/parallel/${file}`;
+    assert.match(
+      manifest.corpusFileDigests[key] || '',
+      /^[0-9a-f]{64}$/,
+      `missing or invalid SHA-256 digest in corpusFileDigests for ${key}`,
+    );
+  }
+  assert.deepEqual(
+    [...manifest.supportedModules].sort(),
+    [...SUPPORTED_MODULES].sort(),
+    'manifest.supportedModules must match SUPPORTED_MODULES',
+  );
+});
+
+test('classifyParallelFile skips unsupported modules, flags, unsupported deps, and fixtures', () => {
+  assert.deepEqual(classifyParallelFile('test-fs-read.js', "require('fs');"), {
+    runnable: false,
+    bucket: null,
+    skipReason: 'unsupported-module',
+  });
+  assert.deepEqual(
+    classifyParallelFile(
+      'test-buffer-flags.js',
+      "// Flags: --expose-internals\nrequire('buffer');",
+    ),
+    {
+      runnable: false,
+      bucket: 'buffer',
+      skipReason: 'requires-node-flags',
+    },
+  );
+  assert.deepEqual(
+    classifyParallelFile('test-buffer-spawn.js', "require('../common'); require('child_process');"),
+    {
+      runnable: false,
+      bucket: 'buffer',
+      skipReason: 'unsupported-dep:child_process',
+    },
+  );
+  assert.deepEqual(
+    classifyParallelFile('test-crypto-fixtures.js', "require('../common/fixtures');"),
+    {
+      runnable: false,
+      bucket: 'crypto',
+      skipReason: 'helper-fixture:../common/fixtures',
+    },
+  );
+  assert.deepEqual(
+    classifyParallelFile(
+      'test-buffer-alloc.js',
+      "const common = require('../common'); const assert = require('node:assert');",
+    ),
+    {
+      runnable: true,
+      bucket: 'buffer',
+      skipReason: null,
+    },
+  );
+});
+
+test('common-shim tracks mustCall, mustCallAtLeast, mustNotCall, expectsError, and skip', () => {
+  const req = createRequire(import.meta.url);
+  const common = createCommonShim(req);
+
+  const once = common.mustCall((x) => x + 1, 1);
+  assert.equal(common.__allMustCallsSatisfied(), false);
+  assert.equal(once(41), 42);
+  assert.equal(common.__allMustCallsSatisfied(), true);
+
+  const atLeast = common.mustCallAtLeast(() => {}, 2);
+  atLeast();
+  assert.throws(() => common.__verifyMustCalls(), /Expected at least 2, actual 1/);
+  atLeast();
+  common.__verifyMustCalls();
+
+  const forbidden = common.mustNotCall('should not fire');
+  assert.throws(() => forbidden(), /should not fire/);
+  assert.throws(() => common.__verifyMustCalls(), /should not fire/);
+
+  const common2 = createCommonShim(req);
+  const checkErr = common2.expectsError({ code: 'ERR_TEST' }, 1);
+  const err = new Error('boom');
+  err.code = 'ERR_TEST';
+  checkErr(err);
+  common2.__verifyMustCalls();
+
+  assert.throws(() => common2.skip('not supported'), NodeTestSkip);
+  assert.throws(() => common2.expectWarning('DeprecationWarning', 'msg'), NodeTestSkip);
+  assert.ok(common2.getBufferSources(Buffer.from('abcd')).length >= 5);
+  assert.equal(common2.invalidArgTypeHelper(null), ' Received null');
+});

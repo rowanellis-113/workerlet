@@ -149,6 +149,21 @@ node tools/workerd-reference.mjs install build-release/workerd
 npm test -- --workerd build-release/workerd
 ```
 
+### Run the upstream Node.js `test/parallel` compatibility suite
+
+workerlet also runs unmodified tests from the pinned upstream `nodejs/node`
+`test/parallel` suite ([manifest](../../tests/node-compat/manifest.json)) for
+its 30 supported `node:*` built-in modules, automatically skipping tests for
+unsupported modules, Node CLI flags (`// Flags:`), and host-OS fixtures.
+
+```sh
+npm run test:node-parallel -- --mode checkout --node-root build-release/node-test-src
+npm run test:node-parallel -- --mode gate --node-root build-release/node-test-src --build-dir build-release
+```
+
+Pass `--mode survey --module buffer` (or `--all`) to measure pass/fail counts
+across all runnable candidates in a module.
+
 ## Check your dependencies
 
 workerlet recognizes bare built-in names such as `buffer`. Use `node:buffer`

@@ -31,7 +31,8 @@
     "package.json",
     "package-lock.json",
     ".prettierrc.json",
-    "tools/format-policy.json"
+    "tools/format-policy.json",
+    "tests/node-compat/manifest.json"
   ],
   "dataGlobs": ["examples/*/package.json", "examples/*/package-lock.json"],
   "preservedInputs": {

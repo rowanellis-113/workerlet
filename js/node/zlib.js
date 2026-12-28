@@ -1,19 +1,20 @@
-// workerlet node:zlib lazy .rodata slice (ZLIB-QUOTA-01 & PROTO-ISO-01).
+// workerlet node:zlib lazy .rodata slice (ZLIB-QUOTA-01, ZLIB-STREAM-01, PROTO-ISO-01).
 //
 // Backed by hardened vendored miniz in src/worker/node_zlib.cc:
-// - mz_stream.zalloc/zfree and intermediate output buffers route to js_malloc_rt/js_free_rt
-// - C-loop real-time maxOutputLength cutoff (default 32 MiB) defeating zip bombs
-// - Native returns ArrayBuffer directly (immune to globalThis.Uint8Array mutation)
-// - Native mz_crc32, multi-member RFC 1952 gzip + FHCRC verification, and Unzip sniffing
-// - Brotli / Zstd / preset dictionary fail closed with ERR_ZLIB_UNSUPPORTED
+// - Stateful ZlibStreamState JSClassID handle for true incremental streaming
+//   (MZ_NO_FLUSH..MZ_FINISH), zero-realloc mz_deflateReset/mz_inflateReset,
+//   idempotent close() releasing deflate state before GC, and cumulative
+//   maxOutputLength quota enforcement billed to js_heap_limit.
+// - Z_BLOCK (5), Brotli, Zstd, and preset dictionaries fail closed with ERR_ZLIB_UNSUPPORTED.
 
 export function initNodeZlibModule(P, native, globalsState) {
   const {
     Uint8Array: Uint8ArrayCtor,
-    ArrayBuffer: ArrayBufferCtor,
     DataView: DataViewCtor,
     TypeError: TypeErrorCtor,
     RangeError: RangeErrorCtor,
+    objectCreate,
+    objectDefineProperty,
     objectFreeze,
     objectSetPrototypeOf,
     objectHasOwn,
@@ -25,7 +26,9 @@ export function initNodeZlibModule(P, native, globalsState) {
     dataViewBufferGet,
     dataViewByteOffsetGet,
     dataViewByteLengthGet,
+    reflectApply,
     createNodeError,
+    invalidArgType,
   } = P;
   const { Buffer } = globalsState.bufferModule;
 
@@ -54,11 +57,10 @@ export function initNodeZlibModule(P, native, globalsState) {
           : typedArrayByteLengthGet(input);
       return new Uint8ArrayCtor(ab, bo, bl);
     }
-    if (input instanceof ArrayBufferCtor) return new Uint8ArrayCtor(input);
-    throw createNodeError(
-      'ERR_INVALID_ARG_TYPE',
-      'The "buffer" argument must be of type string or an instance of Buffer, TypedArray, or DataView.',
-      TypeErrorCtor,
+    throw invalidArgType(
+      'buffer',
+      'string or an instance of Buffer, TypedArray, or DataView',
+      input,
     );
   }
 
@@ -66,18 +68,34 @@ export function initNodeZlibModule(P, native, globalsState) {
     return Buffer.from(ab);
   }
 
+  function validateFlushArg(val, name) {
+    if (typeof val !== 'number' || !numberIsInteger(val) || val < 0 || val > 5) {
+      throw createNodeError(
+        'ERR_OUT_OF_RANGE',
+        `The value of "${name}" is out of range. Received ${val}`,
+        RangeErrorCtor,
+      );
+    }
+    if (val === 5) {
+      throw createNodeError(
+        'ERR_ZLIB_UNSUPPORTED',
+        'Z_BLOCK flush mode is not supported in workerlet (miniz backend)',
+      );
+    }
+    return val;
+  }
+
   function validateOptions(options, mode) {
     let level = -1;
+    let strategy = 0;
     let maxOutputLength = 32 * 1024 * 1024;
+    let flush = 0;
+    let finishFlush = 4;
     if (options === undefined || options === null) {
-      return { level, maxOutputLength };
+      return { level, strategy, maxOutputLength, flush, finishFlush };
     }
     if (typeof options !== 'object') {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "options" argument must be of type object.',
-        TypeErrorCtor,
-      );
+      throw invalidArgType('options', 'Object', options);
     }
     if (objectHasOwn(options, 'dictionary') && options.dictionary !== undefined) {
       throw createNodeError(
@@ -141,6 +159,43 @@ export function initNodeZlibModule(P, native, globalsState) {
       }
       level = lv;
     }
+    if (objectHasOwn(options, 'flush') && options.flush !== undefined) {
+      flush = validateFlushArg(options.flush, 'options.flush');
+    }
+    if (objectHasOwn(options, 'finishFlush') && options.finishFlush !== undefined) {
+      finishFlush = validateFlushArg(options.finishFlush, 'options.finishFlush');
+    }
+    if (objectHasOwn(options, 'chunkSize') && options.chunkSize !== undefined) {
+      const cs = options.chunkSize;
+      if (typeof cs !== 'number' || !P.numberIsFinite(cs) || cs < 64) {
+        throw createNodeError(
+          'ERR_OUT_OF_RANGE',
+          `The value of "options.chunkSize" is out of range. It must be >= 64. Received ${cs}`,
+          RangeErrorCtor,
+        );
+      }
+    }
+    if (objectHasOwn(options, 'memLevel') && options.memLevel !== undefined) {
+      const ml = options.memLevel;
+      if (typeof ml !== 'number' || !numberIsInteger(ml) || ml < 1 || ml > 9) {
+        throw createNodeError(
+          'ERR_OUT_OF_RANGE',
+          `The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received ${ml}`,
+          RangeErrorCtor,
+        );
+      }
+    }
+    if (objectHasOwn(options, 'strategy') && options.strategy !== undefined) {
+      const st = options.strategy;
+      if (typeof st !== 'number' || !numberIsInteger(st) || st < 0 || st > 4) {
+        throw createNodeError(
+          'ERR_OUT_OF_RANGE',
+          `The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received ${st}`,
+          RangeErrorCtor,
+        );
+      }
+      strategy = st;
+    }
     if (objectHasOwn(options, 'maxOutputLength') && options.maxOutputLength !== undefined) {
       const mol = options.maxOutputLength;
       if (typeof mol !== 'number' || !numberIsInteger(mol) || mol < 0) {
@@ -152,12 +207,14 @@ export function initNodeZlibModule(P, native, globalsState) {
       }
       maxOutputLength = mol;
     }
-    return { level, maxOutputLength };
+    return { level, strategy, maxOutputLength, flush, finishFlush };
   }
 
   function runZlibSync(mode, input, options) {
-    const { level, maxOutputLength } = validateOptions(options, mode);
-    return wrapArrayBuffer(native.zlibProcess(mode, toBytes(input), level, maxOutputLength));
+    const { level, strategy, maxOutputLength, finishFlush } = validateOptions(options, mode);
+    return wrapArrayBuffer(
+      native.zlibProcess(mode, toBytes(input), level, maxOutputLength, finishFlush, strategy),
+    );
   }
 
   function runZlibAsync(mode, input, options, callback) {
@@ -166,11 +223,7 @@ export function initNodeZlibModule(P, native, globalsState) {
       options = undefined;
     }
     if (typeof callback !== 'function') {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "callback" argument must be of type function.',
-        TypeErrorCtor,
-      );
+      throw invalidArgType('callback', 'function', callback);
     }
     try {
       const out = runZlibSync(mode, input, options);
@@ -180,43 +233,147 @@ export function initNodeZlibModule(P, native, globalsState) {
     }
   }
 
-  function makeStreamClass(mode, name) {
-    let linked = false;
-    function ZlibTransform(options) {
-      const { Transform } = native.getBuiltinModule('node:stream');
-      if (!linked) {
-        objectSetPrototypeOf(ZlibTransform.prototype, Transform.prototype);
-        linked = true;
-      }
-      const opts = options !== undefined && options !== null ? options : undefined;
-      validateOptions(opts, mode);
-      const chunks = [];
-      const t = new Transform({
-        transform(chunk, _enc, cb) {
-          P.arrayPush(chunks, toBytes(chunk));
-          cb();
-        },
-        flush(cb) {
-          try {
-            const input =
-              chunks.length === 0
-                ? Buffer.alloc(0)
-                : chunks.length === 1
-                  ? chunks[0]
-                  : Buffer.concat(chunks);
-            const out = runZlibSync(mode, input, opts);
-            if (out.length > 0) this.push(out);
-            cb();
-          } catch (err) {
-            cb(err);
-          }
-        },
-      });
-      objectSetPrototypeOf(t, ZlibTransform.prototype);
-      return t;
+  // ---- ZLIB-STREAM-01: Stateful incremental Transform hierarchy ----
+  let transformBaseLinked = false;
+  let cachedTransformCtor = null;
+
+  function ensureTransformCtor() {
+    if (!cachedTransformCtor) {
+      const streamMod = native.getBuiltinModule('node:stream');
+      cachedTransformCtor = streamMod.Transform;
     }
-    P.objectDefineProperty(ZlibTransform, 'name', { value: name, configurable: true });
-    return ZlibTransform;
+    return cachedTransformCtor;
+  }
+
+  function ZlibBase(mode, options) {
+    const Transform = ensureTransformCtor();
+    if (!transformBaseLinked) {
+      objectSetPrototypeOf(ZlibBase.prototype, Transform.prototype);
+      objectSetPrototypeOf(ZlibBase, Transform);
+      transformBaseLinked = true;
+    }
+    const opts = options !== undefined && options !== null ? options : undefined;
+    const parsed = validateOptions(opts, mode);
+    reflectApply(Transform, this, [opts]);
+    this._zlibMode = mode;
+    this._flushFlag = parsed.flush;
+    this._finishFlush = parsed.finishFlush;
+    this._zlibClosed = false;
+    this._zlibHandle = native.zlibStreamCreate(
+      mode,
+      parsed.level,
+      parsed.maxOutputLength,
+      parsed.strategy,
+    );
+  }
+
+  ZlibBase.prototype._transform = function _transform(chunk, _enc, cb) {
+    if (this._zlibClosed || !this._zlibHandle) {
+      cb();
+      return;
+    }
+    try {
+      const out = wrapArrayBuffer(
+        native.zlibStreamProcess(this._zlibHandle, toBytes(chunk), this._flushFlag),
+      );
+      if (out.length > 0) this.push(out);
+      cb();
+    } catch (err) {
+      this._releaseZlibHandle();
+      cb(err);
+    }
+  };
+
+  ZlibBase.prototype._flush = function _flush(cb) {
+    if (this._zlibClosed || !this._zlibHandle) {
+      cb();
+      return;
+    }
+    try {
+      const out = wrapArrayBuffer(
+        native.zlibStreamProcess(this._zlibHandle, null, this._finishFlush),
+      );
+      if (out.length > 0) this.push(out);
+      this._releaseZlibHandle();
+      cb();
+    } catch (err) {
+      this._releaseZlibHandle();
+      cb(err);
+    }
+  };
+
+  ZlibBase.prototype._releaseZlibHandle = function _releaseZlibHandle() {
+    if (!this._zlibClosed) {
+      this._zlibClosed = true;
+      if (this._zlibHandle) {
+        native.zlibStreamClose(this._zlibHandle);
+        this._zlibHandle = null;
+      }
+    }
+  };
+
+  ZlibBase.prototype._destroy = function _destroy(err, cb) {
+    this._releaseZlibHandle();
+    if (typeof cb === 'function') cb(err);
+  };
+
+  ZlibBase.prototype.flush = function flush(kind, cb) {
+    if (typeof kind === 'function') {
+      cb = kind;
+      kind = constants.Z_FULL_FLUSH;
+    } else if (kind === undefined) {
+      kind = constants.Z_FULL_FLUSH;
+    }
+    const validKind = validateFlushArg(kind, 'kind');
+    if (this._zlibClosed || !this._zlibHandle || this.destroyed) {
+      if (typeof cb === 'function') native.enqueueNextTick(cb);
+      return;
+    }
+    try {
+      const out = wrapArrayBuffer(native.zlibStreamProcess(this._zlibHandle, null, validKind));
+      if (out.length > 0) this.push(out);
+      if (typeof cb === 'function') native.enqueueNextTick(cb);
+    } catch (err) {
+      this._releaseZlibHandle();
+      this.destroy(err);
+      if (typeof cb === 'function') native.enqueueNextTick(() => cb(err));
+    }
+  };
+
+  ZlibBase.prototype.reset = function reset() {
+    if (this._zlibClosed || !this._zlibHandle) return;
+    native.zlibStreamReset(this._zlibHandle);
+  };
+
+  ZlibBase.prototype.close = function close(cb) {
+    const alreadyClosed = this._zlibClosed && this.destroyed;
+    this._releaseZlibHandle();
+    if (!this.destroyed) {
+      if (typeof cb === 'function') this.once('close', cb);
+      this.destroy();
+    } else if (typeof cb === 'function') {
+      native.enqueueNextTick(cb);
+    }
+    return alreadyClosed ? undefined : undefined;
+  };
+
+  function makeStreamClass(mode, name) {
+    function ZlibCodec(options) {
+      if (!(this instanceof ZlibCodec)) {
+        return new ZlibCodec(options);
+      }
+      reflectApply(ZlibBase, this, [mode, options]);
+    }
+    ZlibCodec.prototype = objectCreate(ZlibBase.prototype);
+    objectDefineProperty(ZlibCodec.prototype, 'constructor', {
+      value: ZlibCodec,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+    objectSetPrototypeOf(ZlibCodec, ZlibBase);
+    objectDefineProperty(ZlibCodec, 'name', { value: name, configurable: true });
+    return ZlibCodec;
   }
 
   const Gzip = makeStreamClass(MODE_GZIP, 'Gzip');
@@ -236,8 +393,18 @@ export function initNodeZlibModule(P, native, globalsState) {
     };
   }
 
-  function crc32(data, value = 0) {
-    return native.zlibCrc32(toBytes(data), value >>> 0);
+  function crc32(data, value) {
+    if (value !== undefined && typeof value !== 'number') {
+      throw invalidArgType('value', 'number', value);
+    }
+    if (value !== undefined && (!P.numberIsInteger(value) || value < 0 || value > 0xffffffff)) {
+      throw createNodeError(
+        'ERR_OUT_OF_RANGE',
+        `The value of "value" is out of range. It must be >= 0 and <= 4294967295. Received ${value}`,
+        RangeErrorCtor,
+      );
+    }
+    return native.zlibCrc32(toBytes(data), value === undefined ? 0 : value >>> 0);
   }
 
   const constants = objectFreeze({
@@ -246,19 +413,61 @@ export function initNodeZlibModule(P, native, globalsState) {
     Z_SYNC_FLUSH: 2,
     Z_FULL_FLUSH: 3,
     Z_FINISH: 4,
+    Z_BLOCK: 5,
     Z_OK: 0,
     Z_STREAM_END: 1,
+    Z_NEED_DICT: 2,
+    Z_ERRNO: -1,
+    Z_STREAM_ERROR: -2,
+    Z_DATA_ERROR: -3,
+    Z_MEM_ERROR: -4,
+    Z_BUF_ERROR: -5,
+    Z_VERSION_ERROR: -6,
     Z_NO_COMPRESSION: 0,
     Z_BEST_SPEED: 1,
     Z_BEST_COMPRESSION: 9,
     Z_DEFAULT_COMPRESSION: -1,
+    Z_FILTERED: 1,
+    Z_HUFFMAN_ONLY: 2,
+    Z_RLE: 3,
+    Z_FIXED: 4,
     Z_DEFAULT_STRATEGY: 0,
+    Z_MIN_WINDOWBITS: 8,
+    Z_MAX_WINDOWBITS: 15,
     Z_DEFAULT_WINDOWBITS: 15,
+    Z_MIN_CHUNK: 64,
+    Z_MAX_CHUNK: Infinity,
     Z_DEFAULT_CHUNK: 16 * 1024,
+    Z_MIN_MEMLEVEL: 1,
+    Z_MAX_MEMLEVEL: 9,
+    Z_DEFAULT_MEMLEVEL: 8,
+    Z_MIN_LEVEL: -1,
+    Z_MAX_LEVEL: 9,
+    Z_DEFAULT_LEVEL: -1,
+  });
+
+  const codes = objectFreeze({
+    Z_OK: 0,
+    Z_STREAM_END: 1,
+    Z_NEED_DICT: 2,
+    Z_ERRNO: -1,
+    Z_STREAM_ERROR: -2,
+    Z_DATA_ERROR: -3,
+    Z_MEM_ERROR: -4,
+    Z_BUF_ERROR: -5,
+    Z_VERSION_ERROR: -6,
+    0: 'Z_OK',
+    1: 'Z_STREAM_END',
+    2: 'Z_NEED_DICT',
+    '-1': 'Z_ERRNO',
+    '-2': 'Z_STREAM_ERROR',
+    '-3': 'Z_DATA_ERROR',
+    '-4': 'Z_MEM_ERROR',
+    '-5': 'Z_BUF_ERROR',
+    '-6': 'Z_VERSION_ERROR',
   });
 
   const zlibModule = {
-    constants,
     crc32,
     deflateSync: (buf, opts) => runZlibSync(MODE_DEFLATE, buf, opts),
     inflateSync: (buf, opts) => runZlibSync(MODE_INFLATE, buf, opts),
@@ -302,6 +511,18 @@ export function initNodeZlibModule(P, native, globalsState) {
     createZstdCompress: unsupportedCodec('createZstdCompress'),
     createZstdDecompress: unsupportedCodec('createZstdDecompress'),
   };
+  objectDefineProperty(zlibModule, 'constants', {
+    value: constants,
+    writable: false,
+    enumerable: true,
+    configurable: false,
+  });
+  objectDefineProperty(zlibModule, 'codes', {
+    value: codes,
+    writable: false,
+    enumerable: true,
+    configurable: false,
+  });
   zlibModule.default = zlibModule;
   return zlibModule;
 }

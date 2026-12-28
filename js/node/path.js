@@ -255,7 +255,7 @@ export function createPathModules(P) {
       if (
         suffix &&
         suffix.length > 0 &&
-        suffix.length <= base.length &&
+        (suffix.length < base.length || (suffix.length === base.length && start === 0)) &&
         stringEndsWith(base, suffix)
       ) {
         return stringSlice(base, 0, base.length - suffix.length);
@@ -362,7 +362,11 @@ export function createPathModules(P) {
             if (j < len && j !== last) {
               last = j;
               while (j < len && !isWinSep(stringCharCodeAt(path, j))) j++;
-              if (j === len) return `\\\\${firstPart}\\${stringSlice(path, last)}\\`;
+              if (j === len) {
+                return firstPart === '.' || firstPart === '?'
+                  ? `\\\\${firstPart}\\${stringSlice(path, last)}`
+                  : `\\\\${firstPart}\\${stringSlice(path, last)}\\`;
+              }
               if (j !== last) {
                 device = `\\\\${firstPart}\\${stringSlice(path, last, j)}`;
                 rootEnd = j;
@@ -570,23 +574,6 @@ export function createPathModules(P) {
         stringCharCodeAt(path, 1) === 58
       ) {
         start = 2;
-      } else if (
-        path.length >= 2 &&
-        isWinSep(stringCharCodeAt(path, 0)) &&
-        isWinSep(stringCharCodeAt(path, 1))
-      ) {
-        let j = 2;
-        let last = j;
-        while (j < path.length && !isWinSep(stringCharCodeAt(path, j))) j++;
-        if (j < path.length && j !== last) {
-          last = j;
-          while (j < path.length && isWinSep(stringCharCodeAt(path, j))) j++;
-          if (j < path.length && j !== last) {
-            last = j;
-            while (j < path.length && !isWinSep(stringCharCodeAt(path, j))) j++;
-            start = j;
-          }
-        }
       }
       for (let i = path.length - 1; i >= start; --i) {
         if (isWinSep(stringCharCodeAt(path, i))) {
@@ -604,7 +591,7 @@ export function createPathModules(P) {
       if (
         suffix &&
         suffix.length > 0 &&
-        suffix.length <= base.length &&
+        (suffix.length < base.length || (suffix.length === base.length && start === 0)) &&
         stringEndsWith(base, suffix)
       ) {
         return stringSlice(base, 0, base.length - suffix.length);
@@ -674,8 +661,33 @@ export function createPathModules(P) {
             : stringSlice(path, 0, 2);
       } else if (isWinSep(stringCharCodeAt(path, 0))) {
         ret.root = stringSlice(path, 0, 1);
+        if (path.length >= 2 && isWinSep(stringCharCodeAt(path, 1))) {
+          let j = 2;
+          let last = j;
+          while (j < path.length && !isWinSep(stringCharCodeAt(path, j))) j++;
+          if (j < path.length && j !== last) {
+            last = j;
+            while (j < path.length && isWinSep(stringCharCodeAt(path, j))) j++;
+            if (j < path.length && j !== last) {
+              last = j;
+              while (j < path.length && !isWinSep(stringCharCodeAt(path, j))) j++;
+              if (j === path.length) {
+                ret.root = path;
+              } else if (j !== last) {
+                ret.root = stringSlice(path, 0, j + 1);
+              }
+            }
+          }
+        }
       }
-      ret.base = win32.basename(path);
+      // PR31-RA-P2-4: compute base directly from the tail after ret.root without
+      // re-running win32.basename (which would strip a drive-like prefix like "C:" in
+      // "\\\\server\\share\\C:bar").
+      let end = path.length;
+      while (end > ret.root.length && isWinSep(stringCharCodeAt(path, end - 1))) end--;
+      let start = end;
+      while (start > ret.root.length && !isWinSep(stringCharCodeAt(path, start - 1))) start--;
+      ret.base = stringSlice(path, start, end);
       ret.ext = win32.extname(ret.base);
       ret.name = stringSlice(ret.base, 0, ret.base.length - ret.ext.length);
       const dir = win32.dirname(path);

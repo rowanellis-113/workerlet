@@ -7130,6 +7130,16 @@ if(BUILD_TESTING)
                 PROPERTIES TIMEOUT 90 LABELS "worker;compat;sandbox")
         endif()
 
+        if(WORKERLET_NODE_EXECUTABLE)
+            add_test(
+                NAME node_parallel_runner_contract
+                COMMAND "${WORKERLET_NODE_EXECUTABLE}" --test
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/node-compat/runner-contract.test.mjs")
+            set_tests_properties(
+                node_parallel_runner_contract
+                PROPERTIES TIMEOUT 30 LABELS "worker;compat")
+        endif()
+
         add_executable(
             test-hono-worker-driver
             tests/test_framework_worker_driver.cc

@@ -2279,7 +2279,7 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
     // sleep 40 ms past the 20 ms terminal-continuation poison window and verify the Worker
     // remains healthy for a follow-up request.
     const char* non_module_src = R"JS(
-        async function fetch(request) {
+        export async function fetch(request) {
             const url = new URL(request.url);
             if (url.pathname === '/unref') {
                 const t = setTimeout(() => {}, 60000);

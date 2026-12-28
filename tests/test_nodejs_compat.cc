@@ -2232,7 +2232,10 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
     )JS";
 
     WorkerSession sess;
-    spawn_node_worker(worker_path, src, WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT, &sess);
+    spawn_worker(worker_path, src,
+                 WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT, false,
+                 {}, &sess);
+    require(sess.ready, "PR31 worker failed READY: " + sess.error);
     auto [st1, body1] = sess.send_request(1, "GET", "http://local/req1");
     require(st1 == 200 && body1 == "ok1", "PR31 /req1 failed: " + body1);
     auto [st2, body2] = sess.send_request(2, "GET", "http://local/req2");

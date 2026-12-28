@@ -213,6 +213,7 @@ jobs:
             --mode gate \
             --node-root "${NODE_TEST_DIRECTORY}" \
             --build-dir build-validity \
+            --strict-sandbox on \
             --concurrency 2 \
             --output build-validity/node-parallel-compat-report.json
 

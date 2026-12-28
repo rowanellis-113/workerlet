@@ -6,11 +6,12 @@
 //   preventing cross-request secret leakage via allocUnsafe or buf.buffer.
 // - Buffer.prototype inherits directly from the realm's Uint8Array.prototype.
 
-export function createBufferModule(P) {
+export function createBufferModule(P, native) {
   const {
     Object: ObjectCtor,
     Uint8Array: Uint8ArrayCtor,
     ArrayBuffer: ArrayBufferCtor,
+    SharedArrayBuffer: SharedArrayBufferCtor,
     DataView: DataViewCtor,
     BigInt: BigIntCtor,
     TypeError: TypeErrorCtor,
@@ -29,10 +30,13 @@ export function createBufferModule(P) {
     numberIsInteger,
     numberIsFinite,
     mathFloor,
+    mathTrunc,
     mathMin,
     mathMax,
     arrayBufferIsView,
     arrayBufferByteLengthGet,
+    arrayBufferDetachedGet,
+    sharedArrayBufferByteLengthGet,
     typedArrayBufferGet,
     typedArrayByteOffsetGet,
     typedArrayByteLengthGet,
@@ -48,6 +52,17 @@ export function createBufferModule(P) {
     textDecoderDecode,
     createNodeError,
   } = P;
+
+  const isSharedArrayBuffer = (val) =>
+    SharedArrayBufferCtor !== null && val instanceof SharedArrayBufferCtor;
+
+  const anyArrayBufferByteLength = (ab) =>
+    isSharedArrayBuffer(ab) ? sharedArrayBufferByteLengthGet(ab) : arrayBufferByteLengthGet(ab);
+
+  const isArrayBufferDetached = (ab) => {
+    if (isSharedArrayBuffer(ab)) return false;
+    return arrayBufferDetachedGet !== null ? arrayBufferDetachedGet(ab) : false;
+  };
 
   const typedArraySubarray = safeUint8Subarray;
 
@@ -461,11 +476,8 @@ export function createBufferModule(P) {
       typedArraySet(out, bytes, 0);
       return wrapUint8Array(out);
     }
-    if (
-      value instanceof ArrayBufferCtor ||
-      (typeof SharedArrayBuffer !== 'undefined' && value instanceof SharedArrayBuffer)
-    ) {
-      const totalLen = arrayBufferByteLengthGet(value);
+    if (value instanceof ArrayBufferCtor || isSharedArrayBuffer(value)) {
+      const totalLen = anyArrayBufferByteLength(value);
       let offset = 0;
       if (encodingOrOffset !== undefined) {
         const offNum = P.Number(encodingOrOffset);
@@ -557,8 +569,8 @@ export function createBufferModule(P) {
         ? dataViewByteLengthGet(string)
         : typedArrayByteLengthGet(string);
     }
-    if (string instanceof ArrayBufferCtor) {
-      return arrayBufferByteLengthGet(string);
+    if (string instanceof ArrayBufferCtor || isSharedArrayBuffer(string)) {
+      return anyArrayBufferByteLength(string);
     }
     throw createNodeError(
       'ERR_INVALID_ARG_TYPE',
@@ -645,8 +657,9 @@ export function createBufferModule(P) {
         TypeErrorCtor,
       );
     }
-    const bpe = view.BYTES_PER_ELEMENT || 1;
     const total = P.typedArrayLengthGet(view);
+    const totalBytes = typedArrayByteLengthGet(view);
+    const bpe = total > 0 ? totalBytes / total : 1;
     let off = 0;
     if (offset !== undefined) {
       if (typeof offset !== 'number' || !numberIsInteger(offset) || offset < 0) {
@@ -671,12 +684,12 @@ export function createBufferModule(P) {
 
   // Prototype methods
   Buffer.prototype.toString = function toString(encoding, start, end) {
-    const len = this.length;
-    if (len === 0) return '';
     const enc =
       encoding === undefined
         ? 'utf8'
         : assertValidEncoding(typeof encoding === 'string' ? encoding : P.String(encoding));
+    const len = this.length;
+    if (len === 0) return '';
     let s = 0;
     if (start !== undefined) {
       const sn = P.Number(start);
@@ -908,8 +921,16 @@ export function createBufferModule(P) {
       byteOffset = 0;
     }
     const len = this.length;
-    let start = byteOffset === undefined ? 0 : byteOffset | 0;
+    let start = 0;
+    if (byteOffset !== undefined) {
+      const n = P.Number(byteOffset);
+      if (P.numberIsNaN(n)) start = 0;
+      else if (n === Infinity) start = len;
+      else if (n === -Infinity) start = 0;
+      else start = mathTrunc(n);
+    }
     if (start < 0) start = mathMax(0, len + start);
+    if (start > len) start = len;
     if (typeof val === 'number') {
       const needle = val & 0xff;
       for (let i = start; i < len; i++) {
@@ -937,8 +958,16 @@ export function createBufferModule(P) {
       byteOffset = this.length - 1;
     }
     const len = this.length;
-    let start = byteOffset === undefined ? len - 1 : byteOffset | 0;
+    let start = len - 1;
+    if (byteOffset !== undefined) {
+      const n = P.Number(byteOffset);
+      if (P.numberIsNaN(n)) start = len - 1;
+      else if (n === Infinity) start = len - 1;
+      else if (n === -Infinity) start = -1;
+      else start = mathTrunc(n);
+    }
     if (start < 0) start = len + start;
+    if (start < 0) return -1;
     if (typeof val === 'number') {
       const needle = val & 0xff;
       for (let i = mathMin(start, len - 1); i >= 0; i--) {
@@ -1458,7 +1487,7 @@ export function createBufferModule(P) {
     if (arrayBufferIsView(input)) {
       const ab =
         input instanceof DataViewCtor ? dataViewBufferGet(input) : typedArrayBufferGet(input);
-      if (ab.detached) {
+      if (isArrayBufferDetached(ab)) {
         throw createNodeError(
           'ERR_INVALID_STATE',
           'Cannot validate a detached ArrayBuffer',
@@ -1475,11 +1504,8 @@ export function createBufferModule(P) {
           : typedArrayByteLengthGet(input),
       );
     }
-    if (
-      input instanceof ArrayBufferCtor ||
-      (typeof SharedArrayBuffer !== 'undefined' && input instanceof SharedArrayBuffer)
-    ) {
-      if (input.detached) {
+    if (input instanceof ArrayBufferCtor || isSharedArrayBuffer(input)) {
+      if (isArrayBufferDetached(input)) {
         throw createNodeError(
           'ERR_INVALID_STATE',
           'Cannot validate a detached ArrayBuffer',
@@ -1520,7 +1546,9 @@ export function createBufferModule(P) {
     kMaxLength,
     kStringMaxLength,
     get INSPECT_MAX_BYTES() {
-      return inspectMaxBytes;
+      return native && typeof native.getCompatOverride === 'function'
+        ? native.getCompatOverride(0, inspectMaxBytes)
+        : inspectMaxBytes;
     },
     set INSPECT_MAX_BYTES(v) {
       if (typeof v !== 'number') {
@@ -1533,7 +1561,11 @@ export function createBufferModule(P) {
           RangeErrorCtor,
         );
       }
-      inspectMaxBytes = v;
+      if (native && typeof native.setCompatOverride === 'function') {
+        native.setCompatOverride(0, v);
+      } else {
+        inspectMaxBytes = v;
+      }
     },
     constants,
     isUtf8,

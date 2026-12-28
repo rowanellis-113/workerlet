@@ -11,7 +11,7 @@ Protocol descriptor v2 or later carries the capability bits.
 
 | Flag | Capability | Effect in the User Runtime |
 | --- | --- | --- |
-| `nodejs_compat` | `WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT` (bit 11) | Enables built-in imports and the globals `Buffer`, `process`, `global`, `setImmediate` and `clearImmediate`. |
+| `nodejs_compat` | `WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT` (bit 11) | Enables built-in imports and the globals `Buffer`, `process`, `global`, `setImmediate`, `clearImmediate`, and Node-compatible `Timeout`-returning `setTimeout`/`setInterval` (with `Symbol.toPrimitive` numeric coercion and real C-level `.unref()`). |
 | `service_worker_syntax` | `WORKERLET_PROTOCOL_CAP_SERVICE_WORKER` (bit 12) | Enables `FetchEvent` and global fetch listeners. Requires `WORKERLET_PROTOCOL_CAP_MODULE_WORKER` for tail tasks. |
 
 The flags are independent. Omit `compatibility.flags` to inherit Host
@@ -56,6 +56,30 @@ after building the test target.
 - **Built-ins (`PROTO-ISO-01`).** Modules capture Web Streams, URI encoding,
   map iteration and typed-array operations at startup. They check options with
   `Object.hasOwn` and pass raw `ArrayBuffer` values through native bridges.
+- **Timers (`TIMER-ISO-01`).** With `nodejs_compat` enabled, `globalThis.setTimeout`
+  and `globalThis.setInterval` return Node `Timeout` objects (`ref`, `unref`,
+  `hasRef`, `refresh`, `close`, `Symbol.toPrimitive`, `Symbol.dispose`) so
+  Node npm packages work without porting; pure-Web mode (`nodejs_compat` off)
+  retains WHATWG numeric timer IDs. `.unref()` routes to txiki's C-level
+  unreffed timer handle (`setTimeoutUnref`) so settled requests and `101`
+  WebSocket upgrades cancel unreffed handles without poisoning the Worker.
+  `.refresh()` is pinned to the timer's originating `RequestToken` generation
+  and creation-time `AsyncLocalStorage` snapshot. Unlike `workerd`, which keeps
+  numeric `globalThis.setTimeout` IDs even under `nodejs_compat`, workerlet
+  returns `Timeout` objects with numeric `Symbol.toPrimitive` coercion so both
+  Node `.unref()`/`.refresh()` callers and `clearTimeout(+id)` callers succeed.
+- **Streaming compression (`ZLIB-STREAM-01`).** `node:zlib` streams (`Gzip`,
+  `Gunzip`, `Deflate`, `Inflate`, `DeflateRaw`, `InflateRaw`, `Unzip`) hold a
+  stateful miniz `mz_stream` handle billed to QuickJS `js_heap_limit`. They
+  support incremental `Z_NO_FLUSH` through `Z_FINISH` flushes, cumulative
+  `maxOutputLength` enforcement, allocation-free `.reset()`, and idempotent
+  `.close()` cleanup before GC. `Z_BLOCK`, Brotli, Zstd, and preset
+  dictionaries fail closed with `ERR_ZLIB_UNSUPPORTED`.
+- **Per-request mutable defaults.** `buffer.INSPECT_MAX_BYTES` and
+  `stream.setDefaultHighWaterMark()` write into a per-`RequestToken` override
+  table cleared when the request ends, preventing cross-request leakage.
+  `process.on('uncaughtException' | 'unhandledRejection')` listeners are tagged
+  by `RequestToken` generation and never fire across concurrent requests.
 
 ### Cryptographic operations (`CRYPTO-SEC-01`)
 

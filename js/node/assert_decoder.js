@@ -107,7 +107,7 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule) {
       if (err === null || (typeof err !== 'object' && typeof err !== 'function')) return false;
       if (error instanceof ErrorCtor) {
         if (err.name !== error.name) return false;
-        if (error.message !== '' && err.message !== error.message) return false;
+        if (err.message !== error.message) return false;
         if (error.code !== undefined && !objectIs(err.code, error.code)) return false;
       }
       const keys = P.objectKeys(error);
@@ -224,9 +224,30 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule) {
       message = error;
       error = undefined;
     }
+    let promise;
+    if (typeof asyncFn === 'function') {
+      try {
+        promise = asyncFn();
+      } catch (e) {
+        if (error === undefined || matchesError(e, error)) {
+          failAssert(e, undefined, message || `Got unwanted rejection: ${e}`, 'doesNotReject');
+        }
+        throw e;
+      }
+      if (!isValidThenable(promise)) {
+        throw createNodeError(
+          'ERR_INVALID_RETURN_VALUE',
+          `Expected instance of Promise to be returned from the "promiseFn" function but got ${promise === null ? 'null' : typeof promise === 'undefined' ? 'undefined' : typeof promise}.`,
+          TypeErrorCtor,
+        );
+      }
+    } else if (isValidThenable(asyncFn)) {
+      promise = asyncFn;
+    } else {
+      throw P.invalidArgType('asyncFn', 'Function or Promise', asyncFn);
+    }
     try {
-      const p = typeof asyncFn === 'function' ? asyncFn() : asyncFn;
-      await p;
+      await promise;
     } catch (e) {
       if (error === undefined || matchesError(e, error)) {
         failAssert(e, undefined, message || `Got unwanted rejection: ${e}`, 'doesNotReject');
@@ -400,7 +421,18 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule) {
 
   StringDecoder.prototype.write = function write(buf) {
     if (typeof buf === 'string') return buf;
-    const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+    let bytes;
+    if (Buffer.isBuffer(buf)) {
+      bytes = buf;
+    } else if (P.arrayBufferIsView(buf)) {
+      const isDv = buf instanceof P.DataView;
+      const ab = isDv ? P.dataViewBufferGet(buf) : P.typedArrayBufferGet(buf);
+      const bo = isDv ? P.dataViewByteOffsetGet(buf) : P.typedArrayByteOffsetGet(buf);
+      const bl = isDv ? P.dataViewByteLengthGet(buf) : P.typedArrayByteLengthGet(buf);
+      bytes = Buffer.from(ab, bo, bl);
+    } else {
+      bytes = Buffer.from(buf);
+    }
     if (bytes.length === 0) return '';
     if (this.encoding === 'utf8') {
       return textDecoderDecode(this._td, bytes, { stream: true });

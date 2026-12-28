@@ -93,6 +93,9 @@ export function createMiscModules(P, native, globalsState) {
   function coerceIpInput(input) {
     if (typeof input === 'string') return input;
     if (input === null || input === undefined) return '';
+    if (typeof input === 'symbol') {
+      throw new TypeErrorCtor('Cannot convert a Symbol value to a string');
+    }
     return P.String(input);
   }
 
@@ -136,6 +139,7 @@ export function createMiscModules(P, native, globalsState) {
         (cc >= 97 && cc <= 122) ||
         cc === 45 ||
         cc === 46 ||
+        cc === 58 ||
         cc === 95;
       if (!ok) return false;
     }
@@ -195,7 +199,7 @@ export function createMiscModules(P, native, globalsState) {
     return function unsupportedNet() {
       throw createNodeError(
         'ERR_METHOD_NOT_IMPLEMENTED',
-        `net.${name} is not implemented in workerlet v0.7.1`,
+        `net.${name} is not implemented in workerlet`,
       );
     };
   }
@@ -276,31 +280,57 @@ export function createMiscModules(P, native, globalsState) {
   ttyModule.default = ttyModule;
 
   // ---- node:console ----
+  function formatConsoleLine(args) {
+    const parts = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      P.arrayPush(parts, typeof a === 'string' ? a : P.String(a));
+    }
+    return `${P.arrayJoin(parts, ' ')}\n`;
+  }
+
   class Console {
     constructor(stdout, stderr) {
+      if (
+        stdout &&
+        typeof stdout === 'object' &&
+        typeof stdout.write !== 'function' &&
+        'stdout' in stdout
+      ) {
+        stderr = stdout.stderr;
+        stdout = stdout.stdout;
+      }
+      if (!stdout || typeof stdout.write !== 'function') {
+        throw P.invalidArgType('stdout', 'WritableStream', stdout);
+      }
+      if (stderr !== undefined && (!stderr || typeof stderr.write !== 'function')) {
+        throw P.invalidArgType('stderr', 'WritableStream', stderr);
+      }
       this._stdout = stdout;
       this._stderr = stderr || stdout;
     }
     log(...args) {
-      globalConsole.log(...args);
+      this._stdout.write(formatConsoleLine(args));
     }
     info(...args) {
-      globalConsole.info(...args);
-    }
-    warn(...args) {
-      globalConsole.warn(...args);
-    }
-    error(...args) {
-      globalConsole.error(...args);
+      this._stdout.write(formatConsoleLine(args));
     }
     debug(...args) {
-      globalConsole.debug(...args);
+      this._stdout.write(formatConsoleLine(args));
+    }
+    warn(...args) {
+      this._stderr.write(formatConsoleLine(args));
+    }
+    error(...args) {
+      this._stderr.write(formatConsoleLine(args));
     }
     trace(...args) {
-      globalConsole.trace(...args);
+      this._stderr.write(`Trace: ${formatConsoleLine(args)}`);
     }
     assert(cond, ...args) {
-      globalConsole.assert(cond, ...args);
+      if (!cond) {
+        this._stderr.write(`Assertion failed: ${formatConsoleLine(args)}`);
+      }
     }
   }
   const consoleModule = {

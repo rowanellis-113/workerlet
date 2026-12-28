@@ -183,8 +183,9 @@ export function createCommonShim(requireFn, hooks = {}) {
   }
 
   function expectWarning() {
-    // workerlet does not emit Node process warnings; accept expectWarning calls
-    // as a compatibility no-op unless the test separately asserts on stderr.
+    // PR31-P0-1: workerlet does not emit Node process warnings; skip rather than
+    // silently turning warning-only tests into vacuous passes.
+    skip('process warnings are not emitted in workerlet');
   }
 
   function allowGlobals() {}

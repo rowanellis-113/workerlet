@@ -135,8 +135,9 @@ export function initNodeCryptoModule(P, native, globalsState) {
     proto.listenerCount = function listenerCount(ev) {
       return this._streamMixin ? this._streamMixin.em.listenerCount(ev) : 0;
     };
-    proto.emit = function emit(ev, ...args) {
-      return ensureStreamMixin(this, flushFn, writeFn).em.emit(ev, ...args);
+    proto.emit = function emit(ev) {
+      const em = ensureStreamMixin(this, flushFn, writeFn).em;
+      return P.reflectApply(em.emit, em, arguments);
     };
     P.objectDefineProperty(proto, 'destroyed', {
       configurable: true,
@@ -181,6 +182,21 @@ export function initNodeCryptoModule(P, native, globalsState) {
         encoding = undefined;
       }
       const st = ensureStreamMixin(this, flushFn, writeFn);
+      if (st.destroyed) {
+        const err = createNodeError(
+          'ERR_STREAM_DESTROYED',
+          'Cannot call write after a stream was destroyed',
+        );
+        if (typeof cb === 'function') cb(err);
+        st.em.emit('error', err);
+        return false;
+      }
+      if (st.ended) {
+        const err = createNodeError('ERR_STREAM_WRITE_AFTER_END', 'write after end');
+        if (typeof cb === 'function') cb(err);
+        st.em.emit('error', err);
+        return false;
+      }
       try {
         const out = writeFn(this, chunk, encoding);
         if (out && out.length > 0) {
@@ -242,8 +258,12 @@ export function initNodeCryptoModule(P, native, globalsState) {
       return typeof all[0] === 'string' ? P.arrayJoin(all, '') : Buffer.concat(all);
     };
     proto.pipe = function pipe(dest) {
+      const st = ensureStreamMixin(this, flushFn, writeFn);
       this.on('data', (chunk) => dest.write(chunk));
       this.on('end', () => dest.end());
+      if (st.ended && st.chunks.length === 0) {
+        native.enqueueNextTick(() => dest.end());
+      }
       return dest;
     };
   }
@@ -732,15 +752,9 @@ export function initNodeCryptoModule(P, native, globalsState) {
       if (options === null || typeof options !== 'object') {
         throw P.invalidArgType('options', 'Object', options);
       }
-      if (
-        options.disableEntropyCache !== undefined &&
-        typeof options.disableEntropyCache !== 'boolean'
-      ) {
-        throw P.invalidArgType(
-          'options.disableEntropyCache',
-          'boolean',
-          options.disableEntropyCache,
-        );
+      const disableCache = P.getOpt(options, 'disableEntropyCache');
+      if (disableCache !== undefined && typeof disableCache !== 'boolean') {
+        throw P.invalidArgType('options.disableEntropyCache', 'boolean', disableCache);
       }
     }
     return webcrypto.randomUUID();
@@ -803,25 +817,17 @@ export function initNodeCryptoModule(P, native, globalsState) {
   }
 
   function parseScryptOpts(options) {
-    const N =
-      options && options.N !== undefined
-        ? options.N
-        : options && options.cost !== undefined
-          ? options.cost
-          : 16384;
-    const r =
-      options && options.r !== undefined
-        ? options.r
-        : options && options.blockSize !== undefined
-          ? options.blockSize
-          : 8;
-    const p =
-      options && options.p !== undefined
-        ? options.p
-        : options && options.parallelization !== undefined
-          ? options.parallelization
-          : 1;
-    const maxmem = options && options.maxmem !== undefined ? options.maxmem : 32 * 1024 * 1024;
+    const optN = P.getOpt(options, 'N');
+    const optCost = P.getOpt(options, 'cost');
+    const optR = P.getOpt(options, 'r');
+    const optBlockSize = P.getOpt(options, 'blockSize');
+    const optP = P.getOpt(options, 'p');
+    const optParallel = P.getOpt(options, 'parallelization');
+    const optMaxmem = P.getOpt(options, 'maxmem');
+    const N = optN !== undefined ? optN : optCost !== undefined ? optCost : 16384;
+    const r = optR !== undefined ? optR : optBlockSize !== undefined ? optBlockSize : 8;
+    const p = optP !== undefined ? optP : optParallel !== undefined ? optParallel : 1;
+    const maxmem = optMaxmem !== undefined ? optMaxmem : 32 * 1024 * 1024;
     validateNonNegInt(N, 'N', 0x7fffffff);
     validateNonNegInt(r, 'r', 0x7fffffff);
     validateNonNegInt(p, 'p', 0x7fffffff);
@@ -848,7 +854,7 @@ export function initNodeCryptoModule(P, native, globalsState) {
   function scrypt(password, salt, keylen, options, callback) {
     if (typeof options === 'function') {
       callback = options;
-      options = {};
+      options = undefined;
     }
     if (typeof callback !== 'function') {
       throw createNodeError(
@@ -909,7 +915,7 @@ export function initNodeCryptoModule(P, native, globalsState) {
     return function unsupportedCryptoFn() {
       throw createNodeError(
         'ERR_UNSUPPORTED_OPERATION',
-        `crypto.${name} is not supported in workerlet v0.7.1`,
+        `crypto.${name} is not supported in workerlet`,
       );
     };
   }

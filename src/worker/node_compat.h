@@ -75,6 +75,8 @@ class WorkerNodeCompatState {
     bool env_has(const std::string& key);
     bool env_delete(JSContext* ctx, const std::string& key);
     JSValue env_keys(JSContext* ctx);
+    double get_compat_override(int slot, double fallback) const;
+    void set_compat_override(int slot, double value);
 
     JSValue populate_c_module_exports(JSContext* ctx, JSModuleDef* m);
 
@@ -116,6 +118,14 @@ class WorkerNodeCompatState {
 
     // ENV-ISO-01: per-RequestToken generation COW overlay (present=false = deleted).
     std::unordered_map<uint64_t, EnvCowOverlay> env_cow_by_generation_;
+
+    // Per-RequestToken mutable compat defaults (INSPECT_MAX_BYTES, stream default HWM).
+    struct CompatOverrides {
+        bool has[3] = {false, false, false};
+        double values[3] = {0.0, 0.0, 0.0};
+    };
+    CompatOverrides compat_defaults_;
+    std::unordered_map<uint64_t, CompatOverrides> compat_overrides_by_generation_;
 
     // Service Worker syntax state (V070-DELTA-P2-2, backed by real Event/EventTarget).
     JSValue sw_fetch_adapter_ = JS_UNDEFINED;

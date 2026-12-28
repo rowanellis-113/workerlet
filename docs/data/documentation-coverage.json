@@ -222,7 +222,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "350c0c9dddcdc2180dfa1af623308141356291e359c3042e76f2a06a9a685976",
+      "sha256": "9bbf38c5447d6ed9bd86e1ed65e70d294d47bd0f04e26def347130671da3ee10",
       "review": "Compatibility negotiation, built-in lookup, callback context, fetch dispatch and workerd differences."
     },
     {
@@ -1008,7 +1008,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "e562205bff551f38d0c1a58d9fe57938dd0acf9c881866afc911f801efc1e9e4",
+      "sha256": "f67cc4e9b05c117a1a74f7824e819ead6d7b400ec471f41205ca0ab92762a47a",
       "review": "FetchRPC v4 framing, HELLO negotiation, compatibility bits and upgrade metadata.",
       "archivedSource": "docs/history/archives/2026-11-17/fetchrpc-v4.md.txt"
     },
@@ -1085,7 +1085,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "73b4f77ffd35eab4ec89e495f10aec44eeaf12888fb2f88d7ec4c283f36a32f1",
+      "sha256": "ce926d0c86a5b1735f94eb0b23c76271e30321fdc55292db31778bc1d2e36d04",
       "review": "Pinned Web tests, deviation IDs, public API checks, workerd differences and application impact.",
       "lineCount": 411
     },

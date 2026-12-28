@@ -37,13 +37,26 @@ test('manifest.json schema and disjoint classification sets', () => {
   for (const [file, reason] of Object.entries(manifest.expectedFail)) {
     assert.ok(!seen.has(file), `overlap with expectedFail: ${file}`);
     assert.ok(typeof reason === 'string' && reason.length > 0, `empty reason for ${file}`);
+    assert.doesNotMatch(
+      reason,
+      /file:\/\/\/[A-Za-z]:|AppData\/Local\/Temp|\/Users\/|C:\\Users\\/i,
+      `expectedFail reason must not contain local temp/user path for ${file}`,
+    );
     seen.add(file);
   }
 
+  assert.equal(typeof manifest.corpusFileDigests, 'object');
+  assert.match(manifest.corpusFileDigests.LICENSE, /^[0-9a-f]{64}$/);
   for (const file of seen) {
     assert.ok(
       MODULE_PREFIX_RULES.some(([, re]) => re.test(file)),
       `classified file does not match any supported module prefix: ${file}`,
+    );
+    const key = `test/parallel/${file}`;
+    assert.match(
+      manifest.corpusFileDigests[key] || '',
+      /^[0-9a-f]{64}$/,
+      `missing or invalid SHA-256 digest in corpusFileDigests for ${key}`,
     );
   }
   assert.deepEqual(
@@ -126,6 +139,7 @@ test('common-shim tracks mustCall, mustCallAtLeast, mustNotCall, expectsError, a
   common2.__verifyMustCalls();
 
   assert.throws(() => common2.skip('not supported'), NodeTestSkip);
+  assert.throws(() => common2.expectWarning('DeprecationWarning', 'msg'), NodeTestSkip);
   assert.ok(common2.getBufferSources(Buffer.from('abcd')).length >= 5);
   assert.equal(common2.invalidArgTypeHelper(null), ' Received null');
 });

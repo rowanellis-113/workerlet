@@ -125,8 +125,11 @@ export function createUtilModules(P, native, bufferModule, processObj) {
       return val.stack || `${val.name || 'Error'}: ${val.message || ''}`;
     }
     if (Buffer.isBuffer(val)) {
+      // PR31-P0-5: cap formatted bytes, guard circular extra properties with `seen`,
+      // and avoid O(val.length) Object.keys() allocation on large Buffers.
       const maxBytes = bufferModule.INSPECT_MAX_BYTES;
-      const limit = val.length > maxBytes ? maxBytes : val.length;
+      const cappedMax = maxBytes > 65536 ? 65536 : maxBytes;
+      const limit = val.length > cappedMax ? cappedMax : val.length;
       const parts = [];
       for (let i = 0; i < limit; i++) {
         const b = val[i];
@@ -136,13 +139,22 @@ export function createUtilModules(P, native, bufferModule, processObj) {
       if (rem > 0) {
         arrayPush(parts, `... ${rem} more byte${rem === 1 ? '' : 's'}`);
       }
-      const extraKeys = objectKeys(val);
       const extras = [];
-      for (let i = 0; i < extraKeys.length; i++) {
-        const k = extraKeys[i];
-        const idx = P.Number(k);
-        if (P.numberIsInteger(idx) && idx >= 0 && idx < val.length && P.String(idx) === k) continue;
-        arrayPush(extras, `${k}: ${inspectValue(val[k], depth + 1, maxDepth, seen)}`);
+      if (val.length <= 4096 && depth <= maxDepth) {
+        setAdd(seen, val);
+        try {
+          const extraKeys = objectKeys(val);
+          for (let i = 0; i < extraKeys.length; i++) {
+            const k = extraKeys[i];
+            const idx = P.Number(k);
+            if (P.numberIsInteger(idx) && idx >= 0 && idx < val.length && P.String(idx) === k) {
+              continue;
+            }
+            arrayPush(extras, `${k}: ${inspectValue(val[k], depth + 1, maxDepth, seen)}`);
+          }
+        } finally {
+          setDelete(seen, val);
+        }
       }
       const bytesStr = arrayJoin(parts, ' ');
       const extraStr = arrayJoin(extras, ', ');
@@ -246,7 +258,7 @@ export function createUtilModules(P, native, bufferModule, processObj) {
             } else if (typeof v === 'symbol') {
               out += 'NaN';
             } else {
-              const n = next === 105 ? P.Number.parseInt(v, 10) : P.Number(v);
+              const n = next === 105 ? P.numberParseInt(v, 10) : P.Number(v);
               out += objectIs(n, -0) ? '-0' : P.String(n);
             }
             argIdx++;
@@ -257,7 +269,7 @@ export function createUtilModules(P, native, bufferModule, processObj) {
             if (typeof v === 'symbol') {
               out += 'NaN';
             } else {
-              const n = P.Number.parseFloat(v);
+              const n = P.numberParseFloat(v);
               out += objectIs(n, -0) ? '-0' : P.String(n);
             }
             argIdx++;

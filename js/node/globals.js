@@ -17,7 +17,7 @@ import { createBufferModule } from './buffer.js';
 
 export function initNodeCompatGlobals(native) {
   const P = captureNodePrimordials();
-  const bufferModule = createBufferModule(P);
+  const bufferModule = createBufferModule(P, native);
   const { Buffer } = bufferModule;
 
   const {
@@ -108,6 +108,9 @@ export function initNodeCompatGlobals(native) {
     return P.mathTrunc(n);
   }
 
+  const intrinsicSetTimeoutUnref =
+    typeof native.setTimeoutUnref === 'function' ? native.setTimeoutUnref : intrinsicSetTimeout;
+
   function Timeout(callback, delay, args, isRepeat) {
     this._callback = callback;
     this._delay = normalizeTimerDelay(delay);
@@ -116,22 +119,80 @@ export function initNodeCompatGlobals(native) {
     this._destroyed = false;
     this._refed = true;
     this._id = 0;
-    this._schedule();
+    this._deadline = performance.now() + this._delay;
+    this._originGen = native.currentRequestGeneration();
+    this._als = native.alsGetSnapshot();
+    this._schedule(this._delay);
   }
 
-  Timeout.prototype._schedule = function _schedule() {
+  Timeout.prototype._cancelNative = function _cancelNative() {
+    if (this._id > 0) {
+      if (this._repeat !== null && this._refed) {
+        intrinsicClearInterval(this._id);
+      } else {
+        intrinsicClearTimeout(this._id);
+      }
+      this._id = 0;
+    }
+  };
+
+  Timeout.prototype._schedule = function _schedule(delayOverride) {
     const self = this;
+    const d = delayOverride !== undefined ? delayOverride : this._delay;
+    this._deadline = performance.now() + d;
     if (this._repeat !== null) {
-      this._id = intrinsicSetInterval(() => {
-        if (self._destroyed) return;
-        reflectApply(self._callback, self, self._args);
-      }, this._delay);
-    } else {
+      if (this._refed) {
+        this._id = intrinsicSetInterval(() => {
+          if (self._destroyed) return;
+          self._deadline = performance.now() + self._delay;
+          reflectApply(self._callback, self, self._args);
+        }, d);
+      } else {
+        // Real C-level unreffed repeating timer via setTimeoutUnref chaining so
+        // tjs_cancel_unreffed_context_timers cancels it cleanly on terminal settlement.
+        const step = () => {
+          if (self._destroyed || self._refed) return;
+          self._deadline = performance.now() + self._delay;
+          self._id = intrinsicSetTimeoutUnref(step, self._delay);
+          reflectApply(self._callback, self, self._args);
+        };
+        this._id = intrinsicSetTimeoutUnref(step, d);
+      }
+    } else if (this._refed) {
       this._id = intrinsicSetTimeout(() => {
         if (self._destroyed) return;
         self._destroyed = true;
+        self._id = 0;
         reflectApply(self._callback, self, self._args);
-      }, this._delay);
+      }, d);
+    } else {
+      this._id = intrinsicSetTimeoutUnref(() => {
+        if (self._destroyed) return;
+        self._destroyed = true;
+        self._id = 0;
+        reflectApply(self._callback, self, self._args);
+      }, d);
+    }
+  };
+
+  Timeout.prototype._rescheduleWithRef = function _rescheduleWithRef(nextRefed) {
+    if (this._refed === nextRefed) return;
+    if (this._destroyed || this._id <= 0) {
+      this._refed = nextRefed;
+      return;
+    }
+    if (native.currentRequestGeneration() !== this._originGen || !native.isRequestActive()) {
+      this._refed = nextRefed;
+      return;
+    }
+    const rem = P.mathMax(0, P.mathFloor(this._deadline - performance.now()));
+    this._cancelNative();
+    this._refed = nextRefed;
+    const prevAls = native.alsSwapSnapshot(this._als);
+    try {
+      this._schedule(rem);
+    } finally {
+      native.alsSwapSnapshot(prevAls);
     }
   };
 
@@ -140,28 +201,36 @@ export function initNodeCompatGlobals(native) {
   };
 
   Timeout.prototype.ref = function ref() {
-    this._refed = true;
+    this._rescheduleWithRef(true);
     return this;
   };
 
   Timeout.prototype.unref = function unref() {
-    this._refed = false;
+    this._rescheduleWithRef(false);
     return this;
   };
 
   Timeout.prototype.refresh = function refresh() {
-    if (this._repeat !== null) {
-      intrinsicClearInterval(this._id);
-    } else {
-      intrinsicClearTimeout(this._id);
+    // PR31-P0-2: never hijack another request's RequestToken / ALS / env or orphan
+    // an in-flight cross-origin timer.
+    if (native.currentRequestGeneration() !== this._originGen || !native.isRequestActive()) {
+      return this;
     }
+    this._cancelNative();
     this._destroyed = false;
-    this._schedule();
+    const prevAls = native.alsSwapSnapshot(this._als);
+    try {
+      this._schedule(this._delay);
+    } finally {
+      native.alsSwapSnapshot(prevAls);
+    }
     return this;
   };
 
   Timeout.prototype.close = function close() {
-    clearTimeout(this);
+    const ct = globalThis.clearTimeout;
+    if (typeof ct === 'function') ct(this);
+    else clearTimeout(this);
     return this;
   };
 
@@ -171,7 +240,9 @@ export function initNodeCompatGlobals(native) {
 
   if (P.symDispose) {
     Timeout.prototype[P.symDispose] = function disposeTimeout() {
-      clearTimeout(this);
+      const ct = globalThis.clearTimeout;
+      if (typeof ct === 'function') ct(this);
+      else clearTimeout(this);
     };
   }
 
@@ -193,20 +264,16 @@ export function initNodeCompatGlobals(native) {
     if (timer == null) return;
     if (timer instanceof Timeout) {
       timer._destroyed = true;
-      if (timer._repeat !== null) intrinsicClearInterval(timer._id);
-      else intrinsicClearTimeout(timer._id);
+      timer._cancelNative();
       return;
     }
-    if (typeof timer === 'object' && typeof timer._id === 'number') {
-      timer._destroyed = true;
-      intrinsicClearTimeout(timer._id);
-      intrinsicClearInterval(timer._id);
-      return;
-    }
-    const id = P.Number(timer);
-    if (P.numberIsFinite(id)) {
-      intrinsicClearTimeout(id);
-      intrinsicClearInterval(id);
+    // PR31-P1-5: only accept numeric or string timer IDs (never Symbol/BigInt/plain objects/Immediate).
+    if (typeof timer === 'number' || typeof timer === 'string') {
+      const id = P.Number(timer);
+      if (P.numberIsFinite(id)) {
+        intrinsicClearTimeout(id);
+        intrinsicClearInterval(id);
+      }
     }
   }
 
@@ -215,33 +282,67 @@ export function initNodeCompatGlobals(native) {
   }
 
   function Immediate(callback, args) {
+    this._callback = callback;
+    this._args = args;
     this._destroyed = false;
     this._refed = true;
+    this._originGen = native.currentRequestGeneration();
+    this._als = native.alsGetSnapshot();
+    this._id = 0;
+    this._schedule();
+  }
+
+  Immediate.prototype._schedule = function _schedule() {
     const self = this;
-    this._id = intrinsicSetTimeout(() => {
+    const sched = this._refed ? intrinsicSetTimeout : intrinsicSetTimeoutUnref;
+    this._id = sched(() => {
       if (self._destroyed) return;
       self._destroyed = true;
-      reflectApply(callback, self, args);
+      self._id = 0;
+      reflectApply(self._callback, self, self._args);
     }, 0);
-  }
+  };
 
   Immediate.prototype.hasRef = function hasRef() {
     return this._refed;
   };
 
+  Immediate.prototype._rescheduleWithRef = function _rescheduleWithRef(nextRefed) {
+    if (this._refed === nextRefed) return;
+    if (this._destroyed || this._id <= 0) {
+      this._refed = nextRefed;
+      return;
+    }
+    if (native.currentRequestGeneration() !== this._originGen || !native.isRequestActive()) {
+      this._refed = nextRefed;
+      return;
+    }
+    intrinsicClearTimeout(this._id);
+    this._id = 0;
+    this._refed = nextRefed;
+    const prevAls = native.alsSwapSnapshot(this._als);
+    try {
+      this._schedule();
+    } finally {
+      native.alsSwapSnapshot(prevAls);
+    }
+  };
+
   Immediate.prototype.ref = function ref() {
-    this._refed = true;
+    this._rescheduleWithRef(true);
     return this;
   };
 
   Immediate.prototype.unref = function unref() {
-    this._refed = false;
+    this._rescheduleWithRef(false);
     return this;
   };
 
   if (P.symDispose) {
     Immediate.prototype[P.symDispose] = function disposeImmediate() {
-      clearImmediate(this);
+      const ci = globalThis.clearImmediate;
+      if (typeof ci === 'function') ci(this);
+      else clearImmediate(this);
     };
   }
 
@@ -253,12 +354,15 @@ export function initNodeCompatGlobals(native) {
   }
 
   function clearImmediate(immediate) {
-    if (immediate == null) return;
-    if (typeof immediate === 'object' && typeof immediate._id === 'number') {
-      immediate._destroyed = true;
-      intrinsicClearTimeout(immediate._id);
-    } else if (typeof immediate === 'number') {
-      intrinsicClearTimeout(immediate);
+    if (!(immediate instanceof Immediate)) return;
+    immediate._destroyed = true;
+    intrinsicClearTimeout(immediate._id);
+  }
+
+  function validateTimerSignal(signal) {
+    if (signal === undefined) return;
+    if (signal === null || typeof signal !== 'object' || !('aborted' in signal)) {
+      throw invalidArgType('options.signal', 'an instance of AbortSignal', signal);
     }
   }
 
@@ -266,7 +370,13 @@ export function initNodeCompatGlobals(native) {
   // util.promisify(setTimeout) / util.promisify(setImmediate) match Node.js.
   function promisifiedSetTimeout(delay, value, options) {
     const signal = P.getOpt(options, 'signal');
+    const refOpt = P.getOpt(options, 'ref');
     return new P.Promise((resolve, reject) => {
+      try {
+        validateTimerSignal(signal);
+      } catch (err) {
+        return reject(err);
+      }
       if (signal && signal.aborted) {
         return reject(
           signal.reason !== undefined
@@ -282,16 +392,23 @@ export function initNodeCompatGlobals(native) {
             : createNodeError('ABORT_ERR', 'The operation was aborted'),
         );
       };
-      const id = intrinsicSetTimeout(() => {
+      const sched = refOpt === false ? intrinsicSetTimeoutUnref : intrinsicSetTimeout;
+      const id = sched(() => {
         if (signal) signal.removeEventListener('abort', onAbort);
         resolve(value);
-      }, delay);
+      }, normalizeTimerDelay(delay));
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
     });
   }
   function promisifiedSetImmediate(value, options) {
     const signal = P.getOpt(options, 'signal');
+    const refOpt = P.getOpt(options, 'ref');
     return new P.Promise((resolve, reject) => {
+      try {
+        validateTimerSignal(signal);
+      } catch (err) {
+        return reject(err);
+      }
       if (signal && signal.aborted) {
         return reject(
           signal.reason !== undefined
@@ -311,6 +428,7 @@ export function initNodeCompatGlobals(native) {
         if (signal) signal.removeEventListener('abort', onAbort);
         resolve(value);
       });
+      if (refOpt === false) imm.unref();
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
     });
   }
@@ -408,10 +526,16 @@ export function initNodeCompatGlobals(native) {
   // ---- process object ----
   const versions = objectFreeze({
     node: '22.14.0',
-    workerlet: native.workerletVersion || '0.7.1',
+    workerlet: native.workerletVersion || '0.7.2',
   });
 
+  // PR31-P0-3: error-channel process listeners ('uncaughtException' / 'unhandledRejection')
+  // are tagged with their registering RequestToken generation so errors never leak
+  // across concurrent requests.
   const processListeners = { __proto__: null };
+  function isRequestScopedProcessEvent(ev) {
+    return ev === 'uncaughtException' || ev === 'unhandledRejection';
+  }
 
   const processObj = {
     env: processEnv,
@@ -480,7 +604,10 @@ export function initNodeCompatGlobals(native) {
     on(event, fn) {
       if (typeof fn !== 'function') return this;
       const list = processListeners[event] || (processListeners[event] = []);
-      P.arrayPush(list, fn);
+      const entry = isRequestScopedProcessEvent(event)
+        ? { fn, gen: native.currentRequestGeneration() }
+        : fn;
+      P.arrayPush(list, entry);
       return this;
     },
     addListener(event, fn) {
@@ -498,8 +625,13 @@ export function initNodeCompatGlobals(native) {
     off(event, fn) {
       const list = processListeners[event];
       if (!list) return this;
+      const scoped = isRequestScopedProcessEvent(event);
+      const curGen = scoped ? native.currentRequestGeneration() : 0;
       for (let i = list.length - 1; i >= 0; i--) {
-        if (list[i] === fn || list[i].listener === fn) {
+        const entry = list[i];
+        const lfn = scoped ? entry.fn : entry;
+        if (scoped && entry.gen !== curGen) continue;
+        if (lfn === fn || lfn.listener === fn) {
           P.arraySplice(list, i, 1);
           if (list.length === 0) delete processListeners[event];
           break;
@@ -513,26 +645,60 @@ export function initNodeCompatGlobals(native) {
     removeAllListeners(event) {
       if (event === undefined) {
         const keys = P.objectKeys(processListeners);
-        for (let i = 0; i < keys.length; i++) delete processListeners[keys[i]];
+        for (let i = 0; i < keys.length; i++) {
+          this.removeAllListeners(keys[i]);
+        }
+      } else if (isRequestScopedProcessEvent(event)) {
+        const list = processListeners[event];
+        if (!list) return this;
+        const curGen = native.currentRequestGeneration();
+        const kept = [];
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].gen !== curGen) P.arrayPush(kept, list[i]);
+        }
+        if (kept.length === 0) delete processListeners[event];
+        else processListeners[event] = kept;
       } else {
         delete processListeners[event];
       }
       return this;
     },
     listeners(event) {
-      return processListeners[event] ? arraySlice(processListeners[event]) : [];
+      const list = processListeners[event];
+      if (!list) return [];
+      if (!isRequestScopedProcessEvent(event)) return arraySlice(list);
+      const curGen = native.currentRequestGeneration();
+      const out = [];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].gen === curGen) P.arrayPush(out, list[i].fn);
+      }
+      return out;
     },
     listenerCount(event) {
-      return processListeners[event] ? processListeners[event].length : 0;
+      const list = processListeners[event];
+      if (!list) return 0;
+      if (!isRequestScopedProcessEvent(event)) return list.length;
+      const curGen = native.currentRequestGeneration();
+      let count = 0;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].gen === curGen) count++;
+      }
+      return count;
     },
     emit(event, ...args) {
       const list = processListeners[event];
       if (!list || list.length === 0) return false;
+      const scoped = isRequestScopedProcessEvent(event);
+      const curGen = scoped ? native.currentRequestGeneration() : 0;
       const snap = arraySlice(list);
+      let invoked = false;
       for (let i = 0; i < snap.length; i++) {
-        reflectApply(snap[i], this, args);
+        const entry = snap[i];
+        if (scoped && entry.gen !== curGen) continue;
+        invoked = true;
+        reflectApply(scoped ? entry.fn : entry, this, args);
       }
-      return true;
+      return invoked;
     },
   };
 

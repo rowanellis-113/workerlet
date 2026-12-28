@@ -624,7 +624,9 @@ assert.equal(currentStatus.runtime.defaultWireVersion, 4);
 assert.equal(currentStatus.checkout.kind, 'runtime-feature-successor');
 assert.equal(currentStatus.checkout.branch, 'main');
 assert.equal(currentStatus.checkout.baseCommit, currentStatus.stable.sourceCommit);
-assert.deepEqual(currentStatus.checkout.buildInputChanges, {});
+assert.deepEqual(Object.keys(currentStatus.checkout.buildInputChanges).sort(), [
+  'cmake/build_tests.cmake',
+]);
 assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(), [
   'js/node/assert_decoder.js',
   'js/node/buffer.js',
@@ -648,6 +650,9 @@ assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(),
   'src/runtime/client.cc',
   'src/runtime/sandboxed_compile.cc',
   'src/runtime/sandboxed_compile.h',
+  'src/worker/node_compat.cc',
+  'src/worker/node_compat.h',
+  'src/worker/node_zlib.cc',
   'src/worker/worker_binding_rpc.cc',
   'src/worker/worker_lifecycle_reclaim.cc',
   'src/worker/worker_main.cc',
@@ -658,7 +663,7 @@ assert.equal(currentStatus.checkout.releaseQualificationInherited, false);
 assert.equal(currentStatus.runtime.version, targetVersion);
 assert.equal(
   currentStatus.runtime.sourceScope,
-  `qualified stable interface baseline (${targetTag}); current checkout has declared runtime changes`,
+  `qualified stable interface baseline (${targetTag}); current checkout has declared build and runtime changes`,
 );
 assert.equal(currentStatus.conformance.referenceProfile, profileV2.id);
 assert.deepEqual(

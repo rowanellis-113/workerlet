@@ -574,23 +574,6 @@ export function createPathModules(P) {
         stringCharCodeAt(path, 1) === 58
       ) {
         start = 2;
-      } else if (
-        path.length >= 2 &&
-        isWinSep(stringCharCodeAt(path, 0)) &&
-        isWinSep(stringCharCodeAt(path, 1))
-      ) {
-        let j = 2;
-        let last = j;
-        while (j < path.length && !isWinSep(stringCharCodeAt(path, j))) j++;
-        if (j < path.length && j !== last) {
-          last = j;
-          while (j < path.length && isWinSep(stringCharCodeAt(path, j))) j++;
-          if (j < path.length && j !== last) {
-            last = j;
-            while (j < path.length && !isWinSep(stringCharCodeAt(path, j))) j++;
-            start = j;
-          }
-        }
       }
       for (let i = path.length - 1; i >= start; --i) {
         if (isWinSep(stringCharCodeAt(path, i))) {
@@ -697,7 +680,7 @@ export function createPathModules(P) {
           }
         }
       }
-      ret.base = win32.basename(path);
+      ret.base = win32.basename(stringSlice(path, ret.root.length));
       ret.ext = win32.extname(ret.base);
       ret.name = stringSlice(ret.base, 0, ret.base.length - ret.ext.length);
       const dir = win32.dirname(path);

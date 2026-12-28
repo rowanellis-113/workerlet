@@ -29,18 +29,19 @@ export function createObservableModules(P, native, globalTimers) {
   const processObj = globalTimers.processModule ? globalTimers.processModule.default : null;
 
   function deferChannelError(err) {
-    const fn = () => {
-      if (processObj && processObj.listenerCount('uncaughtException') > 0) {
-        processObj.emit('uncaughtException', err);
+    // PR31-P0-3: use native.enqueueNextTick directly (PROTO-ISO-01), only deliver
+    // to same-request 'uncaughtException' listeners, and route unhandled errors to
+    // reportError() so settled/top-level scopes never kill the Worker via TJS_Stop.
+    native.enqueueNextTick(() => {
+      if (processObj && processObj.emit('uncaughtException', err)) {
+        return;
+      }
+      if (P.reportError) {
+        P.reportError(err);
       } else {
         throw err;
       }
-    };
-    if (processObj && typeof processObj.nextTick === 'function') {
-      processObj.nextTick(fn);
-    } else {
-      P.queueMicrotask(fn);
-    }
+    });
   }
 
   // ---- node:async_hooks (ALS-ISO-01) ----
@@ -62,7 +63,9 @@ export function createObservableModules(P, native, globalTimers) {
     } else {
       mapDelete(next, key);
     }
-    return next;
+    // PR31-P1-3: restore undefined when empty so QuickJS-Turbo's ALS fast paths
+    // remain active and top-level evaluation stays clean.
+    return P.mapSizeGet(next) === 0 ? undefined : next;
   }
 
   class AsyncLocalStorage {
@@ -456,8 +459,9 @@ export function createObservableModules(P, native, globalTimers) {
       if (!subscribers || typeof subscribers !== 'object') return;
       for (let i = 0; i < TRACING_EVENTS.length; i++) {
         const ev = TRACING_EVENTS[i];
-        if (typeof subscribers[ev] === 'function') {
-          this[ev].subscribe(subscribers[ev]);
+        const fn = P.getOpt(subscribers, ev);
+        if (typeof fn === 'function') {
+          this[ev].subscribe(fn);
         }
       }
     }
@@ -467,8 +471,9 @@ export function createObservableModules(P, native, globalTimers) {
       let ok = true;
       for (let i = 0; i < TRACING_EVENTS.length; i++) {
         const ev = TRACING_EVENTS[i];
-        if (typeof subscribers[ev] === 'function') {
-          if (!this[ev].unsubscribe(subscribers[ev])) ok = false;
+        const fn = P.getOpt(subscribers, ev);
+        if (typeof fn === 'function') {
+          if (!this[ev].unsubscribe(fn)) ok = false;
         }
       }
       return ok;
@@ -524,12 +529,14 @@ export function createObservableModules(P, native, globalTimers) {
     }
 
     traceCallback(fn, position = -1, context = {}, thisArg, ...args) {
+      // PR31-P2-1: fast-path when no subscribers are active, and avoid overwriting
+      // context.result set by synchronous callbacks via traceSync().
+      if (!this.hasSubscribers) return reflectApply(fn, thisArg, args);
       const cbIdx = position < 0 ? args.length + position : position;
       const origCb = args[cbIdx];
       if (typeof origCb !== 'function') {
         throw invalidArgType('callback', 'function', origCb);
       }
-      if (!this.hasSubscribers) return reflectApply(fn, thisArg, args);
       const self = this;
       args[cbIdx] = function tracedCallback(...cbArgs) {
         if (cbArgs[0]) {
@@ -546,7 +553,17 @@ export function createObservableModules(P, native, globalTimers) {
           }
         });
       };
-      return this.traceSync(fn, context, thisArg, ...args);
+      return this.start.runStores(context, () => {
+        try {
+          return reflectApply(fn, thisArg, args);
+        } catch (err) {
+          context.error = err;
+          this.error.publish(context);
+          throw err;
+        } finally {
+          this.end.publish(context);
+        }
+      });
     }
   }
 
@@ -581,15 +598,32 @@ export function createObservableModules(P, native, globalTimers) {
     return createNodeError('ABORT_ERR', 'The operation was aborted');
   }
 
+  function validatePromiseTimerSignal(signal) {
+    if (signal === undefined) return;
+    if (signal === null || typeof signal !== 'object' || !('aborted' in signal)) {
+      throw invalidArgType('options.signal', 'an instance of AbortSignal', signal);
+    }
+  }
+
   function setTimeoutPromise(delay = 1, value, options) {
     const signal = P.getOpt(options, 'signal');
+    const refOpt = P.getOpt(options, 'ref');
     return new PromiseCtor((resolve, reject) => {
+      try {
+        validatePromiseTimerSignal(signal);
+      } catch (err) {
+        return reject(err);
+      }
       if (signal && signal.aborted) return reject(makeAbortError(signal));
       const onAbort = () => {
         intrinsicClearTimeout(id);
         reject(makeAbortError(signal));
       };
-      const id = intrinsicSetTimeout(() => {
+      const sched =
+        refOpt === false && typeof native.setTimeoutUnref === 'function'
+          ? native.setTimeoutUnref
+          : intrinsicSetTimeout;
+      const id = sched(() => {
         if (signal) signal.removeEventListener('abort', onAbort);
         resolve(value);
       }, delay);
@@ -599,7 +633,13 @@ export function createObservableModules(P, native, globalTimers) {
 
   function setImmediatePromise(value, options) {
     const signal = P.getOpt(options, 'signal');
+    const refOpt = P.getOpt(options, 'ref');
     return new PromiseCtor((resolve, reject) => {
+      try {
+        validatePromiseTimerSignal(signal);
+      } catch (err) {
+        return reject(err);
+      }
       if (signal && signal.aborted) return reject(makeAbortError(signal));
       const onAbort = () => {
         globalTimers.clearImmediate(imm);
@@ -609,12 +649,14 @@ export function createObservableModules(P, native, globalTimers) {
         if (signal) signal.removeEventListener('abort', onAbort);
         resolve(value);
       });
+      if (refOpt === false) imm.unref();
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
     });
   }
 
   async function* setIntervalPromise(delay = 1, value, options) {
     const signal = P.getOpt(options, 'signal');
+    validatePromiseTimerSignal(signal);
     while (true) {
       if (signal && signal.aborted) throw makeAbortError(signal);
       await setTimeoutPromise(delay, value, options);

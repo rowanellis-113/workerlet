@@ -197,7 +197,7 @@ outstanding. These observations do not constitute signed release receipts.
 | Outbound HTTP | Connections can be reused when authority, TLS and egress checks match. |
 | [Module Workers](../design/runtime/module-worker-runtime.md) | All `workerlet/app-v4` handlers receive `request`, frozen `env` and request-local `ctx`. |
 | `ctx.waitUntil()` | Up to 64 registrations per invocation. The post-response deadline is at most 30s. |
-| [Node.js built-ins](../guides/use-nodejs-compat.md) | `workerlet/app-v4` with `nodejs_compat`. Each module exposes a subset of APIs. |
+| [Node.js built-ins](../guides/use-nodejs-compat.md) | `workerlet/app-v4` with `nodejs_compat`. Each module exposes a subset of APIs. `globalThis.setTimeout`/`setInterval` return Node `Timeout` objects (with numeric `Symbol.toPrimitive` coercion and C-level `.unref()`); pure-Web mode retains numeric WHATWG IDs. Verified against pinned upstream `nodejs/node v24.14.0` `test/parallel` and `test_nodejs_compat.cc`. |
 | Legacy fetch events | `workerlet/app-v4` with `service_worker_syntax`. A successful `respondWith()` stops later listeners. |
 | `navigator.userAgent` | `workerlet-runtime` |
 

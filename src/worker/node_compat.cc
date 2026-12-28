@@ -215,6 +215,50 @@ JSValue js_als_is_top_level(JSContext* ctx, JSValueConst, int, JSValueConst*, in
     return JS_NewBool(ctx, top_level);
 }
 
+// ---- RequestToken generation isolation hooks (PR31-P0-2/P0-3/P0-5) ----
+JSValue js_current_request_generation(JSContext* ctx, JSValueConst, int, JSValueConst*, int,
+                                      JSValue* func_data) {
+    WorkerNodeCompatState* st = get_compat_state(func_data[0]);
+    if (!st || !st->worker())
+        return JS_NewFloat64(ctx, 0.0);
+    const RequestToken* tok = st->worker()->active_token();
+    return JS_NewFloat64(ctx, tok ? static_cast<double>(tok->generation) : 0.0);
+}
+
+JSValue js_is_request_active(JSContext* ctx, JSValueConst, int, JSValueConst*, int,
+                             JSValue* func_data) {
+    WorkerNodeCompatState* st = get_compat_state(func_data[0]);
+    if (!st || !st->worker())
+        return JS_FALSE;
+    const RequestToken* tok = st->worker()->active_token();
+    return JS_NewBool(ctx, tok != nullptr && !tok->terminal);
+}
+
+JSValue js_get_compat_override(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
+                               JSValue* func_data) {
+    WorkerNodeCompatState* st = get_compat_state(func_data[0]);
+    if (!st || argc < 2)
+        return JS_UNDEFINED;
+    int32_t slot = 0;
+    double fallback = 0.0;
+    if (JS_ToInt32(ctx, &slot, argv[0]) < 0 || JS_ToFloat64(ctx, &fallback, argv[1]) < 0)
+        return JS_EXCEPTION;
+    return JS_NewFloat64(ctx, st->get_compat_override(slot, fallback));
+}
+
+JSValue js_set_compat_override(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
+                               JSValue* func_data) {
+    WorkerNodeCompatState* st = get_compat_state(func_data[0]);
+    if (!st || argc < 2)
+        return JS_UNDEFINED;
+    int32_t slot = 0;
+    double value = 0.0;
+    if (JS_ToInt32(ctx, &slot, argv[0]) < 0 || JS_ToFloat64(ctx, &value, argv[1]) < 0)
+        return JS_EXCEPTION;
+    st->set_compat_override(slot, value);
+    return JS_UNDEFINED;
+}
+
 // ---- node:module & process.getBuiltinModule C++ bridge ----
 JSValue js_list_builtin_modules(JSContext* ctx, JSValueConst, int, JSValueConst*) {
     JSValue arr = JS_NewArray(ctx);
@@ -566,11 +610,43 @@ void WorkerNodeCompatState::shutdown(JSContext* ctx) {
     JS_FreeValue(active_ctx, native_bridge_);
     native_bridge_ = JS_UNDEFINED;
     env_cow_by_generation_.clear();
+    compat_overrides_by_generation_.clear();
     ctx_ = nullptr;
 }
 
 void WorkerNodeCompatState::clear_request_env(uint64_t token_generation) {
     env_cow_by_generation_.erase(token_generation);
+    compat_overrides_by_generation_.erase(token_generation);
+}
+
+double WorkerNodeCompatState::get_compat_override(int slot, double fallback) const {
+    if (slot < 0 || slot >= 3)
+        return fallback;
+    const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
+    if (tok != nullptr) {
+        auto it = compat_overrides_by_generation_.find(tok->generation);
+        if (it != compat_overrides_by_generation_.end() && it->second.has[slot]) {
+            return it->second.values[slot];
+        }
+    }
+    if (compat_defaults_.has[slot]) {
+        return compat_defaults_.values[slot];
+    }
+    return fallback;
+}
+
+void WorkerNodeCompatState::set_compat_override(int slot, double value) {
+    if (slot < 0 || slot >= 3)
+        return;
+    const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
+    if (tok != nullptr) {
+        CompatOverrides& ov = compat_overrides_by_generation_[tok->generation];
+        ov.has[slot] = true;
+        ov.values[slot] = value;
+    } else {
+        compat_defaults_.has[slot] = true;
+        compat_defaults_.values[slot] = value;
+    }
 }
 
 JSValue WorkerNodeCompatState::eval_bytecode_slice_export(JSContext* ctx, const uint8_t* bytes,
@@ -650,23 +726,38 @@ bool WorkerNodeCompatState::init_nodejs_compat(JSContext* ctx, uv_loop_t* loop,
 #else
     const char* arch_str = "x64";
 #endif
-    bool ok = def_data("envGet", js_env_get, 1) && def_data("envSet", js_env_set, 2) &&
-              def_data("envHas", js_env_has, 1) && def_data("envDelete", js_env_delete, 1) &&
-              def_data("envKeys", js_env_keys, 0) &&
-              def_fn("enqueueNextTick", js_enqueue_next_tick, 1) &&
-              def_fn("alsGetSnapshot", js_als_get_snapshot, 0) &&
-              def_fn("alsSwapSnapshot", js_als_swap_snapshot, 1) &&
-              def_data("alsIsTopLevel", js_als_is_top_level, 0) &&
-              def_fn("listBuiltinModules", js_list_builtin_modules, 0) &&
-              def_fn("isBuiltinModule", js_is_builtin_module, 1) &&
-              def_data("getBuiltinModule", js_get_builtin_module, 1) &&
-              def_fn("utilTypeCheck", js_util_type_check, 2) &&
-              JS_DefinePropertyValueStr(ctx, native_bridge_, "arch", JS_NewString(ctx, arch_str),
-                                        0) >= 0 &&
-              JS_DefinePropertyValueStr(ctx, native_bridge_, "workerletVersion",
-                                        JS_NewString(ctx, WORKERLET_RUNTIME_VERSION), 0) >= 0 &&
-              install_node_crypto_natives(ctx, loop, native_bridge_, crypto_quota_) &&
-              install_node_zlib_natives(ctx, native_bridge_);
+    JSValue set_timeout_unref = JS_UNDEFINED;
+    if (worker_ && worker_->tjs_runtime()) {
+        JSValue core = TJS_GetInternalCore(worker_->tjs_runtime());
+        set_timeout_unref = JS_GetPropertyStr(ctx, core, "setTimeoutUnref");
+        if (JS_IsException(set_timeout_unref)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            set_timeout_unref = JS_UNDEFINED;
+        }
+    }
+    bool ok =
+        def_data("envGet", js_env_get, 1) && def_data("envSet", js_env_set, 2) &&
+        def_data("envHas", js_env_has, 1) && def_data("envDelete", js_env_delete, 1) &&
+        def_data("envKeys", js_env_keys, 0) && def_fn("enqueueNextTick", js_enqueue_next_tick, 1) &&
+        def_fn("alsGetSnapshot", js_als_get_snapshot, 0) &&
+        def_fn("alsSwapSnapshot", js_als_swap_snapshot, 1) &&
+        def_data("alsIsTopLevel", js_als_is_top_level, 0) &&
+        JS_DefinePropertyValueStr(ctx, native_bridge_, "setTimeoutUnref", set_timeout_unref, 0) >=
+            0 &&
+        def_data("currentRequestGeneration", js_current_request_generation, 0) &&
+        def_data("isRequestActive", js_is_request_active, 0) &&
+        def_data("getCompatOverride", js_get_compat_override, 2) &&
+        def_data("setCompatOverride", js_set_compat_override, 2) &&
+        def_fn("listBuiltinModules", js_list_builtin_modules, 0) &&
+        def_fn("isBuiltinModule", js_is_builtin_module, 1) &&
+        def_data("getBuiltinModule", js_get_builtin_module, 1) &&
+        def_fn("utilTypeCheck", js_util_type_check, 2) &&
+        JS_DefinePropertyValueStr(ctx, native_bridge_, "arch", JS_NewString(ctx, arch_str), 0) >=
+            0 &&
+        JS_DefinePropertyValueStr(ctx, native_bridge_, "workerletVersion",
+                                  JS_NewString(ctx, WORKERLET_RUNTIME_VERSION), 0) >= 0 &&
+        install_node_crypto_natives(ctx, loop, native_bridge_, crypto_quota_) &&
+        install_node_zlib_natives(ctx, native_bridge_);
 
     JS_FreeValue(ctx, holder_val);
     if (!ok) {

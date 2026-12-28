@@ -4,8 +4,13 @@ window.WORKERLET_SITE_STATUS = {
   "checkout": {
     "baseCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
     "branch": "main",
-    "buildInputChanges": {},
-    "changeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, and align nodejs_compat built-in modules against upstream nodejs/node v24.14.0 test/parallel.",
+    "buildInputChanges": {
+      "cmake/build_tests.cmake": {
+        "currentGitObject": "d0fd9eef5a07c0d4cfbc0f27fdaa56adf1eea0f4",
+        "qualifiedGitObject": "b72729f4ebaa4d686c1f11370f086edf034fa2e0"
+      }
+    },
+    "changeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, implement stateful miniz ZLIB-STREAM-01 streaming, and harden nodejs_compat built-in modules with a verified upstream nodejs/node v24.14.0 test/parallel compatibility gate.",
     "headerSHA256": "b01cecec8841e1c792af4c9643ee7629276dcd12c9c789fa433f2576d3792171",
     "inputManifest": "docs/data/runtime-source-manifest.json",
     "kind": "runtime-feature-successor",
@@ -13,11 +18,11 @@ window.WORKERLET_SITE_STATUS = {
     "releaseQualificationInherited": false,
     "runtimeInputChanges": {
       "js/node/assert_decoder.js": {
-        "currentGitObject": "f1c72d41867b89d1a382357403c19ed38eb0c24a",
+        "currentGitObject": "8f5822475bb715f3f2537d5d7b2e70b27db20900",
         "qualifiedGitObject": "4739ec217b1c8d4b87d650ce0a5814f4684f09cc"
       },
       "js/node/buffer.js": {
-        "currentGitObject": "b54cd2ef4747958ed107a672fbd264b70fa18417",
+        "currentGitObject": "0f755414ac2e87cd8d47f1ccc5ac129c3a4c4fdb",
         "qualifiedGitObject": "0d03e2396a5011cc936441da014395f7b9dc4c30"
       },
       "js/node/core_modules.js": {
@@ -25,47 +30,47 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "1d696c6540223e0e7efe5915cd80174ecfec5b5a"
       },
       "js/node/crypto.js": {
-        "currentGitObject": "62328c89a831ab5c7f0a22d23fcc8f60e7ffa2b9",
+        "currentGitObject": "078bd51685bf15b94d22f41e427148a52454f81b",
         "qualifiedGitObject": "92558180a52abd5a10ae7c2e63267229e94a9f87"
       },
       "js/node/events.js": {
-        "currentGitObject": "74ac9a4d8fa5e685e5c42cc2beb8ecf5a08474b6",
+        "currentGitObject": "999246c3898e3fd42cec7142e9a757899357c2ab",
         "qualifiedGitObject": "94333f65c33cd304fbf5caa40a0d32cb925fc97f"
       },
       "js/node/globals.js": {
-        "currentGitObject": "b7d20e9dff21449e5780dbfeb26d768f05ad47ab",
+        "currentGitObject": "b58a3c61d8b1b806749f18469708cdf2c6892a67",
         "qualifiedGitObject": "048bb43c5541e5e7aeba693330baa28d34d59748"
       },
       "js/node/misc_modules.js": {
-        "currentGitObject": "8ea06877695e7d2917776e0eb1a16a130f89c162",
+        "currentGitObject": "4dbe4638e977876dc1e547321662c8cfb6e7e072",
         "qualifiedGitObject": "a821f0cd9715cc013f5552745c37b5ea7ca0c50d"
       },
       "js/node/observables.js": {
-        "currentGitObject": "8a2f8283b7e20c1667cb70d868de084ee8aa29c2",
+        "currentGitObject": "2a7ab35dd63b9c4e32df48c1435ecacb62775385",
         "qualifiedGitObject": "448b113889548e771518712f0d3c5fafa21a211c"
       },
       "js/node/path.js": {
-        "currentGitObject": "e7138c448f5780866715cb04b4cdf6cea90751ec",
+        "currentGitObject": "2e17ed57fa04b5afebc9f1a23b6ecc23c2a63a4b",
         "qualifiedGitObject": "bbedaa0d523eac41d10df30e1b858a7677e5784f"
       },
       "js/node/primordials.js": {
-        "currentGitObject": "f416a203f016ead47ebe976547d0ab24a46763c3",
+        "currentGitObject": "677fc8007243a5801d2284225871e32e4a96da73",
         "qualifiedGitObject": "26782361794423255ffd1ae47c83c371ff135dc3"
       },
       "js/node/stream.js": {
-        "currentGitObject": "1808bdfbd20806aad91c0d2d27ae34e3c178640e",
+        "currentGitObject": "219098df44e1a5ac6c336466e7f49135f714b97b",
         "qualifiedGitObject": "cece1bf2bf2903ec777742b89fb22d9b5baf7681"
       },
       "js/node/url_qs.js": {
-        "currentGitObject": "51c0f38f8c0e8faa055cef58526bf7dca2b5c4d2",
+        "currentGitObject": "7917735ed8fa3eacfc5613df094002d84ca8c78d",
         "qualifiedGitObject": "8490edbd2bbac7151f1d17a56bbba57eaba92096"
       },
       "js/node/util.js": {
-        "currentGitObject": "eb0d691d3f5e366944c6b81006e4d8de766dbbbd",
+        "currentGitObject": "c991bc34db8baa56c57bad3a4450a5aef71717b6",
         "qualifiedGitObject": "077a20eaf97cbf78ddb92efe365cb4bdbc94053a"
       },
       "js/node/zlib.js": {
-        "currentGitObject": "45acce64d35735155142b17cc4ccdfe51c3cfb0e",
+        "currentGitObject": "8a0349e2598511991ce6db772807bc267f4b9d23",
         "qualifiedGitObject": "d5618058ae6abf3ef9ef04661a438d76add0c5f8"
       },
       "src/common/win32_compat.h": {
@@ -99,6 +104,18 @@ window.WORKERLET_SITE_STATUS = {
       "src/runtime/sandboxed_compile.h": {
         "currentGitObject": "5b6f00a456c3d70ab6280652b2dac34b398d3405",
         "qualifiedGitObject": "4cbb14bd9c5dd17ce19a88be53a2a249767d311c"
+      },
+      "src/worker/node_compat.cc": {
+        "currentGitObject": "97b17846211495ea72d07c2875be4265e35e2f4a",
+        "qualifiedGitObject": "a6dfaada7839e45e053cee02c1d7e81a4c2a8aa0"
+      },
+      "src/worker/node_compat.h": {
+        "currentGitObject": "92e977f9b1bb40084d6e586d43792bf783feff31",
+        "qualifiedGitObject": "c7e9722e3feb54024152242861339546a9dcf3b5"
+      },
+      "src/worker/node_zlib.cc": {
+        "currentGitObject": "ccc87d79a296df16cc2a796d72d77e9776dddb77",
+        "qualifiedGitObject": "062d94919b68c693b0856a0af9acdbe1250b4e01"
       },
       "src/worker/worker_binding_rpc.cc": {
         "currentGitObject": "fccd4c1123d748d50f658438c8a605f49061f1d1",
@@ -525,7 +542,7 @@ window.WORKERLET_SITE_STATUS = {
     "sdkPatchCount": 10,
     "sourceCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
     "sourceManifest": "docs/data/runtime-source-manifest.json",
-    "sourceScope": "qualified stable interface baseline (v0.7.2); current checkout has declared runtime changes",
+    "sourceScope": "qualified stable interface baseline (v0.7.2); current checkout has declared build and runtime changes",
     "sourceTree": "90743b1ac9615054accc74754b776586cf235592",
     "txiki": {
       "commit": "5133e8a48d57d0634705915537247c8abcc4d6de",
@@ -548,7 +565,7 @@ window.WORKERLET_SITE_STATUS = {
     "version": "0.7.2"
   },
   "schema": 1,
-  "sourceChangeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, and align nodejs_compat built-in modules against upstream nodejs/node v24.14.0 test/parallel.",
+  "sourceChangeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, implement stateful miniz ZLIB-STREAM-01 streaming, and harden nodejs_compat built-in modules with a verified upstream nodejs/node v24.14.0 test/parallel compatibility gate.",
   "stable": {
     "assets": [
       {

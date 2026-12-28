@@ -56,7 +56,7 @@ Capability bits (bit index → meaning):
 | 8 | `CAP_INSPECTOR` | internal single-worker loopback CDP inspector frames (`29..31`, §4a; `LocalDevHost` `--inspect*` when `WORKERLET_ENABLE_DEBUGGER=ON`; never exposed via public C ABI `workerlet_protocol_options`) |
 | 9 | `CAP_MODULE_WORKER` | Native Module Worker runtime (`workerlet/app-v4`; enables Hello Module Worker extension §1.2.2, `kTailLifecycle = 32` §4b, `kOwnerTailTask = 5` channels, and `env_entries` without `workerlet:env`) |
 | 10 | `CAP_WORKER_MEMORY` | Internal finite Worker memory budget in HELLO (§1.2.3), confirmed by READY |
-| 11 | `CAP_NODEJS_COMPAT` | Opt-in Node.js compatibility layer (`workerlet/app-v4`, `compatibility.flags: ["nodejs_compat"]`; User Runtime only; enables `Buffer`, `process`, `global`, `setImmediate`, `clearImmediate`, and 30 `node:*`/bare built-in modules, plus `env_entries` without `workerlet:env`) |
+| 11 | `CAP_NODEJS_COMPAT` | Opt-in Node.js compatibility layer (`workerlet/app-v4`, `compatibility.flags: ["nodejs_compat"]`; User Runtime only; enables `Buffer`, `process`, `global`, `setImmediate`, `clearImmediate`, Node `Timeout`-returning `setTimeout`/`setInterval` with numeric `Symbol.toPrimitive` coercion, and 30 `node:*`/bare built-in modules, plus `env_entries` without `workerlet:env`) |
 | 12 | `CAP_SERVICE_WORKER` | Opt-in legacy Service Worker syntax (`workerlet/app-v4`, `compatibility.flags: ["service_worker_syntax"]`; User Runtime only; requires `CAP_MODULE_WORKER` bit 9) |
 | 13..31 | reserved | **must be zero**; a nonzero reserved bit or an unknown capability bit is a fatal protocol error |
 

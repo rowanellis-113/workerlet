@@ -136,10 +136,8 @@ export function createUrlAndQsModules(P) {
 
   function qsStringify(obj, sep = '&', eq = '=', options) {
     if (obj === null || typeof obj !== 'object') return '';
-    const encodeFn =
-      options && typeof options.encodeURIComponent === 'function'
-        ? options.encodeURIComponent
-        : qsEscape;
+    const encOpt = P.getOpt(options, 'encodeURIComponent');
+    const encodeFn = typeof encOpt === 'function' ? encOpt : qsEscape;
     const keys = objectKeys(obj);
     const parts = [];
     for (let i = 0; i < keys.length; i++) {
@@ -319,11 +317,11 @@ export function createUrlAndQsModules(P) {
     if (urlObject instanceof URLCtor) {
       if (!options) return urlObject.href;
       let href = urlObject.href;
-      if (options.fragment === false) {
+      if (P.getOpt(options, 'fragment') === false) {
         const hashIdx = stringIndexOf(href, '#');
         if (hashIdx !== -1) href = stringSlice(href, 0, hashIdx);
       }
-      if (options.search === false) {
+      if (P.getOpt(options, 'search') === false) {
         const qIdx = stringIndexOf(href, '?');
         if (qIdx !== -1) {
           const hashIdx = stringIndexOf(href, '#', qIdx);
@@ -333,7 +331,7 @@ export function createUrlAndQsModules(P) {
               : stringSlice(href, 0, qIdx);
         }
       }
-      if (options.auth === false && (urlObject.username || urlObject.password)) {
+      if (P.getOpt(options, 'auth') === false && (urlObject.username || urlObject.password)) {
         const clone = new URLCtor(href);
         clone.username = '';
         clone.password = '';
@@ -449,6 +447,7 @@ export function createUrlAndQsModules(P) {
       hostname = stringSlice(hostname, 1, hostname.length - 1);
     }
     const options = {
+      __proto__: null,
       protocol: u.protocol,
       hostname,
       hash: u.hash,

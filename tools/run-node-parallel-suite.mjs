@@ -372,7 +372,7 @@ function createRunnerHarness(testFilename) {
       try {
         return fn.apply(this, args);
       } catch (err) {
-        recordUnhandledError(err);
+        if (!process.emit('uncaughtException', err)) recordUnhandledError(err);
       }
     };
     handle = _origSetTimeout(wrapped, ms);
@@ -397,7 +397,7 @@ function createRunnerHarness(testFilename) {
         activeTimers.delete(handle);
         allTimers.delete(handle);
         _origClearInterval(handle);
-        recordUnhandledError(err);
+        if (!process.emit('uncaughtException', err)) recordUnhandledError(err);
       }
     };
     handle = _origSetInterval(wrapped, ms);
@@ -506,7 +506,7 @@ function createRunnerHarness(testFilename) {
         try {
           fn(...args);
         } catch (err) {
-          recordUnhandledError(err);
+          if (!process.emit('uncaughtException', err)) recordUnhandledError(err);
         }
       });
     };
@@ -942,6 +942,7 @@ async function runSingleTest({
       entry: 'bundle.mjs',
       compatibility: { flags: ['nodejs_compat'] },
       pool: { workers: 1 },
+      worker: { jsHeap: '160MiB', memoryMax: '384MiB' },
       request: { timeout: `${Math.ceil(timeoutMs / 1000)}s` },
     }) + '\n',
     'utf8',

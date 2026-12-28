@@ -626,8 +626,10 @@ assert.equal(currentStatus.checkout.branch, 'main');
 assert.equal(currentStatus.checkout.baseCommit, currentStatus.stable.sourceCommit);
 assert.deepEqual(Object.keys(currentStatus.checkout.buildInputChanges).sort(), [
   'cmake/build_tests.cmake',
+  'cmake/build_worker.cmake',
 ]);
 assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(), [
+  'js/dom-exception.js',
   'js/node/assert_decoder.js',
   'js/node/buffer.js',
   'js/node/core_modules.js',
@@ -639,6 +641,9 @@ assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(),
   'js/node/path.js',
   'js/node/primordials.js',
   'js/node/stream.js',
+  'js/node/streams/internal_shim.js',
+  'js/node/streams/node_core.js',
+  'js/node/streams/primordials_adapter.js',
   'js/node/url_qs.js',
   'js/node/util.js',
   'js/node/zlib.js',

@@ -258,6 +258,7 @@ export function initNodeZlibModule(P, native, globalsState) {
     this._zlibMode = mode;
     this._flushFlag = parsed.flush;
     this._finishFlush = parsed.finishFlush;
+    this._pendingFlushes = [];
     this._zlibClosed = false;
     this._zlibHandle = native.zlibStreamCreate(
       mode,
@@ -268,38 +269,53 @@ export function initNodeZlibModule(P, native, globalsState) {
   }
 
   ZlibBase.prototype._transform = function _transform(chunk, _enc, cb) {
-    if (this._zlibClosed || !this._zlibHandle) {
+    if (this._zlibClosed || !this._zlibHandle || this.destroyed) {
       cb();
       return;
     }
-    try {
-      const out = wrapArrayBuffer(
-        native.zlibStreamProcess(this._zlibHandle, toBytes(chunk), this._flushFlag),
-      );
-      if (out.length > 0) this.push(out);
-      cb();
-    } catch (err) {
-      this._releaseZlibHandle();
-      cb(err);
-    }
+    const bytes = toBytes(chunk);
+    const isQueuedFlush = bytes.length === 0 && this._pendingFlushes.length > 0;
+    const flag = isQueuedFlush ? P.arrayShift(this._pendingFlushes) : this._flushFlag;
+    native.enqueueNextTick(() => {
+      if (this._zlibClosed || !this._zlibHandle || this.destroyed) {
+        cb();
+        return;
+      }
+      try {
+        const out = wrapArrayBuffer(
+          native.zlibStreamProcess(this._zlibHandle, isQueuedFlush ? null : bytes, flag),
+        );
+        if (out.length > 0 && !this.destroyed) this.push(out);
+        cb();
+      } catch (err) {
+        this._releaseZlibHandle();
+        cb(err);
+      }
+    });
   };
 
   ZlibBase.prototype._flush = function _flush(cb) {
-    if (this._zlibClosed || !this._zlibHandle) {
+    if (this._zlibClosed || !this._zlibHandle || this.destroyed) {
       cb();
       return;
     }
-    try {
-      const out = wrapArrayBuffer(
-        native.zlibStreamProcess(this._zlibHandle, null, this._finishFlush),
-      );
-      if (out.length > 0) this.push(out);
-      this._releaseZlibHandle();
-      cb();
-    } catch (err) {
-      this._releaseZlibHandle();
-      cb(err);
-    }
+    native.enqueueNextTick(() => {
+      if (this._zlibClosed || !this._zlibHandle || this.destroyed) {
+        cb();
+        return;
+      }
+      try {
+        const out = wrapArrayBuffer(
+          native.zlibStreamProcess(this._zlibHandle, null, this._finishFlush),
+        );
+        if (out.length > 0 && !this.destroyed) this.push(out);
+        this._releaseZlibHandle();
+        cb();
+      } catch (err) {
+        this._releaseZlibHandle();
+        cb(err);
+      }
+    });
   };
 
   ZlibBase.prototype._releaseZlibHandle = function _releaseZlibHandle() {
@@ -329,15 +345,17 @@ export function initNodeZlibModule(P, native, globalsState) {
       if (typeof cb === 'function') native.enqueueNextTick(cb);
       return;
     }
-    try {
-      const out = wrapArrayBuffer(native.zlibStreamProcess(this._zlibHandle, null, validKind));
-      if (out.length > 0) this.push(out);
+    const ws = this._writableState;
+    if (ws && ws.ended) {
       if (typeof cb === 'function') native.enqueueNextTick(cb);
-    } catch (err) {
-      this._releaseZlibHandle();
-      this.destroy(err);
-      if (typeof cb === 'function') native.enqueueNextTick(() => cb(err));
+      return;
     }
+    if (ws && ws.ending) {
+      if (typeof cb === 'function') this.once('end', cb);
+      return;
+    }
+    P.arrayPush(this._pendingFlushes, validKind);
+    this.write(Buffer.alloc(0), '', typeof cb === 'function' ? cb : undefined);
   };
 
   ZlibBase.prototype.reset = function reset() {

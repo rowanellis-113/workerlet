@@ -178,6 +178,48 @@ export function installStructuredCloneDomExceptionSupport() {
   const mapSet = Map.prototype.set;
   const setAdd = Set.prototype.add;
 
+  function isTransferableReadableStream(v) {
+    return (
+      typeof globalThis.ReadableStream === 'function' && v instanceof globalThis.ReadableStream
+    );
+  }
+  function isTransferableWritableStream(v) {
+    return (
+      typeof globalThis.WritableStream === 'function' && v instanceof globalThis.WritableStream
+    );
+  }
+  function isTransferableTransformStream(v) {
+    return (
+      typeof globalThis.TransformStream === 'function' && v instanceof globalThis.TransformStream
+    );
+  }
+  function isTransferableStream(v) {
+    return (
+      isTransferableReadableStream(v) ||
+      isTransferableWritableStream(v) ||
+      isTransferableTransformStream(v)
+    );
+  }
+  function transferStreamObject(stream) {
+    const TS = globalThis.TransformStream;
+    if (isTransferableReadableStream(stream)) {
+      const ts = new TS();
+      stream.pipeTo(ts.writable).catch(() => {});
+      return ts.readable;
+    }
+    if (isTransferableWritableStream(stream)) {
+      const ts = new TS();
+      ts.readable.pipeTo(stream).catch(() => {});
+      return ts.writable;
+    }
+    const readable = transferStreamObject(stream.readable);
+    const writable = transferStreamObject(stream.writable);
+    const out = Object.create(globalThis.TransformStream.prototype);
+    defineProperty(out, 'readable', { value: readable, configurable: true, enumerable: true });
+    defineProperty(out, 'writable', { value: writable, configurable: true, enumerable: true });
+    return out;
+  }
+
   function cloneGraph(value, transfers, portPlaceholders, isMessagePort) {
     // Capture the graph before detaching anything. Records carry clone identity across
     // cycles. Container links are installed after transferred buffers and ports exist.
@@ -203,6 +245,9 @@ export function installStructuredCloneDomExceptionSupport() {
       const record = { copy: undefined };
       seen.set(source, record);
       if (transfers.has(source)) return record;
+      if (isTransferableStream(source)) {
+        throw cloneError('Stream must be listed in the transfer list');
+      }
       const kind = classOf(source);
       if (kind === ordinary || kind === array) {
         const copy = kind === array ? new Array(source.length) : {};
@@ -256,13 +301,26 @@ export function installStructuredCloneDomExceptionSupport() {
     }
 
     const root = capture(value);
-    // Validate all listed buffers are still live before detaching any of them.
-    for (const buffer of transfers) {
-      if (detached.call(buffer)) throw cloneError('Transfer buffer was detached during clone');
+    // Validate all listed buffers/streams are still live before detaching any of them.
+    for (const item of transfers) {
+      if (core.isArrayBuffer(item)) {
+        if (detached.call(item)) throw cloneError('Transfer buffer was detached during clone');
+      } else if (isTransferableTransformStream(item)) {
+        if (item.readable.locked || item.writable.locked) {
+          throw cloneError('Cannot transfer a locked stream');
+        }
+      } else if (isTransferableStream(item)) {
+        if (item.locked) throw cloneError('Cannot transfer a locked stream');
+      }
     }
-    for (const buffer of transfers) {
-      if (seen.has(buffer)) seen.get(buffer).copy = cloneNative(buffer);
-      core.detachArrayBuffer(buffer);
+    for (const item of transfers) {
+      if (core.isArrayBuffer(item)) {
+        if (seen.has(item)) seen.get(item).copy = cloneNative(item);
+        core.detachArrayBuffer(item);
+      } else if (isTransferableStream(item)) {
+        const transferred = transferStreamObject(item);
+        if (seen.has(item)) seen.get(item).copy = transferred;
+      }
     }
     return () => {
       for (const createView of views) createView();
@@ -289,11 +347,11 @@ export function installStructuredCloneDomExceptionSupport() {
         }
         items.push(item);
       }
-      for (const buffer of items) {
-        if (!core.isArrayBuffer(buffer) || transfers.has(buffer)) {
+      for (const item of items) {
+        if ((!core.isArrayBuffer(item) && !isTransferableStream(item)) || transfers.has(item)) {
           throw cloneError('Expected distinct ArrayBuffers in transfer list');
         }
-        transfers.add(buffer);
+        transfers.add(item);
       }
     }
 

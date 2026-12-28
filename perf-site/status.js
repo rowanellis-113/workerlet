@@ -8,15 +8,23 @@ window.WORKERLET_SITE_STATUS = {
       "cmake/build_tests.cmake": {
         "currentGitObject": "d0fd9eef5a07c0d4cfbc0f27fdaa56adf1eea0f4",
         "qualifiedGitObject": "b72729f4ebaa4d686c1f11370f086edf034fa2e0"
+      },
+      "cmake/build_worker.cmake": {
+        "currentGitObject": "e85e4b3a7fd8d75446bcf222410af3cb8e6692da",
+        "qualifiedGitObject": "0789813ac66f4fb6adf8aca334f94bd7da2abe65"
       }
     },
-    "changeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, implement stateful miniz ZLIB-STREAM-01 streaming, and harden nodejs_compat built-in modules with a verified upstream nodejs/node v24.14.0 test/parallel compatibility gate.",
+    "changeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, implement stateful miniz ZLIB-STREAM-01 streaming, add upstream nodejs/node v24.14.0 test/parallel AST capability gate, and port Node.js v24.14.0 MIT streams/webstreams adapters with structuredClone stream transfer.",
     "headerSHA256": "b01cecec8841e1c792af4c9643ee7629276dcd12c9c789fa433f2576d3792171",
     "inputManifest": "docs/data/runtime-source-manifest.json",
     "kind": "runtime-feature-successor",
     "protocolSHA256": "5731283d7c1569d8193199200888ecedc3d10eae5944a2c61620f8070224ae81",
     "releaseQualificationInherited": false,
     "runtimeInputChanges": {
+      "js/dom-exception.js": {
+        "currentGitObject": "74d71b61440bef1f20543cfc67e9634608cde46a",
+        "qualifiedGitObject": "ccf0d8886ac04dab1b799c7ba8f45a40cee58cd0"
+      },
       "js/node/assert_decoder.js": {
         "currentGitObject": "ee80070a8ba4b06e24eea9e752125e8b9de98af5",
         "qualifiedGitObject": "4739ec217b1c8d4b87d650ce0a5814f4684f09cc"
@@ -38,11 +46,11 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "94333f65c33cd304fbf5caa40a0d32cb925fc97f"
       },
       "js/node/globals.js": {
-        "currentGitObject": "9ad4887ee960a0c595d7204dc0df0ed15f2e8dbd",
+        "currentGitObject": "3bc13b39748d1767bace81882dfe59caff146e0c",
         "qualifiedGitObject": "048bb43c5541e5e7aeba693330baa28d34d59748"
       },
       "js/node/misc_modules.js": {
-        "currentGitObject": "2d2e0a7a978f4c3771623a770c0d9bcd9a282c6a",
+        "currentGitObject": "40267f2fc072f18e733589d92448a9bc1a9540fd",
         "qualifiedGitObject": "a821f0cd9715cc013f5552745c37b5ea7ca0c50d"
       },
       "js/node/observables.js": {
@@ -58,19 +66,31 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "26782361794423255ffd1ae47c83c371ff135dc3"
       },
       "js/node/stream.js": {
-        "currentGitObject": "df48e67524e1c68edb4a1b2ec4184ea7cfd247bd",
+        "currentGitObject": "2718611c82f7b9289ece94ef6131b85aec5eeaa3",
         "qualifiedGitObject": "cece1bf2bf2903ec777742b89fb22d9b5baf7681"
+      },
+      "js/node/streams/internal_shim.js": {
+        "currentGitObject": "487af34456c4bc9ec7120bbde3ccd8782e17a6de",
+        "qualifiedGitObject": null
+      },
+      "js/node/streams/node_core.js": {
+        "currentGitObject": "6f05d9ff2e6a6ba1c248ed770883f38c752eaba4",
+        "qualifiedGitObject": null
+      },
+      "js/node/streams/primordials_adapter.js": {
+        "currentGitObject": "0e0225a90624cddcb2b41e3fe8190e82667496fd",
+        "qualifiedGitObject": null
       },
       "js/node/url_qs.js": {
         "currentGitObject": "7917735ed8fa3eacfc5613df094002d84ca8c78d",
         "qualifiedGitObject": "8490edbd2bbac7151f1d17a56bbba57eaba92096"
       },
       "js/node/util.js": {
-        "currentGitObject": "db79a5394df227719721881250e262f014f16575",
+        "currentGitObject": "b10e97e160f7703dc5a9958b4d282803b1ec29c9",
         "qualifiedGitObject": "077a20eaf97cbf78ddb92efe365cb4bdbc94053a"
       },
       "js/node/zlib.js": {
-        "currentGitObject": "8a0349e2598511991ce6db772807bc267f4b9d23",
+        "currentGitObject": "0519581bb7125942dc0004e7687258b9730d97be",
         "qualifiedGitObject": "d5618058ae6abf3ef9ef04661a438d76add0c5f8"
       },
       "src/common/win32_compat.h": {
@@ -565,7 +585,7 @@ window.WORKERLET_SITE_STATUS = {
     "version": "0.7.2"
   },
   "schema": 1,
-  "sourceChangeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, implement stateful miniz ZLIB-STREAM-01 streaming, and harden nodejs_compat built-in modules with a verified upstream nodejs/node v24.14.0 test/parallel compatibility gate.",
+  "sourceChangeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, implement stateful miniz ZLIB-STREAM-01 streaming, add upstream nodejs/node v24.14.0 test/parallel AST capability gate, and port Node.js v24.14.0 MIT streams/webstreams adapters with structuredClone stream transfer.",
   "stable": {
     "assets": [
       {

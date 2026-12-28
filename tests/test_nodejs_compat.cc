@@ -2250,7 +2250,7 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
                 if (url.pathname === '/req2') {
                     // Per-request overrides and process listeners from /req1 must NOT leak into /req2
                     assert.strictEqual(bufferMod.INSPECT_MAX_BYTES, 50);
-                    assert.strictEqual(stream.getDefaultHighWaterMark(false), 16384);
+                    assert.strictEqual(stream.getDefaultHighWaterMark(false), 65536);
                     assert.strictEqual(eventsMod.EventEmitter.defaultMaxListeners, 10);
                     assert.strictEqual(eventsMod.EventEmitter.captureRejections, false);
                     assert.strictEqual(process.listenerCount('uncaughtException'), 0);

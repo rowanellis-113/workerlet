@@ -116,10 +116,7 @@ test('classifyParallelFile skips unsupported modules, flags, unsupported deps, a
     },
   );
   assert.deepEqual(
-    classifyParallelFile(
-      'test-process-exit.js',
-      "require('../common'); process.exit(0);",
-    ),
+    classifyParallelFile('test-process-exit.js', "require('../common'); process.exit(0);"),
     {
       runnable: false,
       bucket: 'process',

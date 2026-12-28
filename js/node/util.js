@@ -103,7 +103,17 @@ export function createUtilModules(P, native, bufferModule, processObj) {
     if (t === 'number') return objectIs(val, -0) ? '-0' : P.String(val);
     if (t === 'bigint') return `${val}n`;
     if (t === 'symbol') return P.String(val);
-    if (t === 'string') return jsonStringify(val);
+    if (t === 'string') {
+      const json = jsonStringify(val);
+      const inner = P.stringSlice(json, 1, -1);
+      if (!P.stringIncludes(val, "'")) {
+        return `'${P.stringReplace(inner, /\\"/g, '"')}'`;
+      }
+      if (!P.stringIncludes(val, '"')) {
+        return json;
+      }
+      return `'${P.stringReplace(P.stringReplace(inner, /\\"/g, '"'), /'/g, "\\'")}'`;
+    }
     if (types.isProxy(val)) {
       try {
         objectGetPrototypeOf(val);

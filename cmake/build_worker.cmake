@@ -400,7 +400,7 @@ if(WORKERLET_BUILD_WORKER)
 
     # Separate lazy .rodata bytecode slices for v0.7.0 nodejs_compat (zero
     # startup/heap cost when WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT is inactive).
-    file(GLOB WORKERLET_NODE_JS_DEPS CONFIGURE_DEPENDS
+    file(GLOB_RECURSE WORKERLET_NODE_JS_DEPS CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/js/node/*.js")
     set(WORKERLET_NODE_COMPAT_BYTECODE_SRCS "")
     foreach(WORKERLET_NODE_SLICE IN ITEMS

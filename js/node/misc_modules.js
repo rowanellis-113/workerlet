@@ -292,33 +292,70 @@ export function createMiscModules(P, native, globalsState, utilModule) {
     return `${P.arrayJoin(parts, ' ')}\n`;
   }
 
+  const consoleErrorState = new P.WeakMap();
+
   function writeConsoleStream(stream, data, ignoreErrors) {
     if (!ignoreErrors) {
       stream.write(data);
       return;
     }
-    let tempErrListener = null;
     const hasEmitter = typeof stream.on === 'function' && typeof stream.off === 'function';
-    if (hasEmitter) {
-      tempErrListener = () => {};
-      stream.on('error', tempErrListener);
+    if (!hasEmitter) {
+      try {
+        stream.write(data);
+      } catch {
+        // ignoreErrors: true suppresses synchronous write errors per Node Console semantics.
+      }
+      return;
     }
-    try {
-      stream.write(data);
-    } catch {
-      // ignoreErrors: true suppresses synchronous write errors per Node Console semantics.
-    } finally {
-      if (tempErrListener) {
-        // Defer removal by one nextTick so asynchronous error emissions queued
-        // synchronously inside Writable._write (e.g. throw null) are also caught.
+    let entry = P.weakMapGet(consoleErrorState, stream);
+    if (!entry) {
+      entry = { pending: 0, listener: () => {}, attached: false, cleanupQueued: false };
+      P.weakMapSet(consoleErrorState, stream, entry);
+    }
+    if (!entry.attached) {
+      entry.attached = true;
+      stream.on('error', entry.listener);
+    }
+    const finishOne = () => {
+      if (entry.pending > 0) entry.pending--;
+      if (entry.pending === 0 && !entry.cleanupQueued) {
+        entry.cleanupQueued = true;
+        // Defer removal by two nextTicks because Writable.onwriteError invokes
+        // the write callback before calling errorOrDestroy() (which queues the
+        // 'error' event onto the next tick).
         native.enqueueNextTick(() => {
-          try {
-            stream.off('error', tempErrListener);
-          } catch {
-            // ignore cleanup failures
-          }
+          native.enqueueNextTick(() => {
+            entry.cleanupQueued = false;
+            if (entry.pending === 0 && entry.attached) {
+              entry.attached = false;
+              try {
+                stream.off('error', entry.listener);
+              } catch {
+                // ignore cleanup failures
+              }
+            }
+          });
         });
       }
+    };
+    entry.pending++;
+    const isNodeWritable = Boolean(stream._writableState);
+    try {
+      if (isNodeWritable) {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          finishOne();
+        };
+        stream.write(data, done);
+      } else {
+        stream.write(data);
+        finishOne();
+      }
+    } catch {
+      finishOne();
     }
   }
 

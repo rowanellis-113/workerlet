@@ -94,11 +94,15 @@ export function initNodeCompatGlobals(native) {
         TypeErrorCtor,
       );
     }
-    if (args.length === 0) {
-      native.enqueueNextTick(callback);
-    } else {
-      native.enqueueNextTick(() => reflectApply(callback, undefined, args));
-    }
+    native.enqueueNextTick(() => {
+      try {
+        reflectApply(callback, undefined, args);
+      } catch (err) {
+        if (processObj.emit('uncaughtException', err)) return;
+        if (P.reportError) P.reportError(err);
+        else throw err;
+      }
+    });
   }
 
   // ---- Node.js Timeout / Immediate wrappers (nodejs_compat mode only) ----
@@ -471,37 +475,102 @@ export function initNodeCompatGlobals(native) {
   }
   hrtime.bigint = hrtimeBigInt;
 
-  // ---- Minimal stdio stream shims (no ambient OS access) ----
-  const stdoutShim = {
-    isTTY: false,
-    write(chunk) {
-      if (globalConsole && typeof globalConsole.log === 'function') {
-        const text =
-          typeof chunk === 'string'
-            ? chunk
-            : Buffer.isBuffer(chunk)
-              ? chunk.toString('utf8')
-              : P.String(chunk);
-        globalConsole.log(text);
+  // ---- Minimal stdio stream shims (no ambient OS access; request-scoped listeners) ----
+  function makeStdioShim(isErr) {
+    const bagKey = isErr ? 'stderrListeners' : 'stdoutListeners';
+    function getListeners(create) {
+      const bag = native.getRequestBag(create);
+      if (!bag) return null;
+      if (!bag[bagKey]) {
+        if (!create) return null;
+        bag[bagKey] = { __proto__: null };
       }
-      return true;
-    },
-  };
-  const stderrShim = {
-    isTTY: false,
-    write(chunk) {
-      if (globalConsole && typeof globalConsole.error === 'function') {
-        const text =
-          typeof chunk === 'string'
-            ? chunk
-            : Buffer.isBuffer(chunk)
-              ? chunk.toString('utf8')
-              : P.String(chunk);
-        globalConsole.error(text);
-      }
-      return true;
-    },
-  };
+      return bag[bagKey];
+    }
+    const shim = {
+      isTTY: false,
+      writable: true,
+      write(chunk, encoding, cb) {
+        if (typeof encoding === 'function') cb = encoding;
+        const fn = isErr
+          ? globalConsole && globalConsole.error
+          : globalConsole && globalConsole.log;
+        if (typeof fn === 'function') {
+          const text =
+            typeof chunk === 'string'
+              ? chunk
+              : Buffer.isBuffer(chunk)
+                ? chunk.toString('utf8')
+                : P.String(chunk);
+          reflectApply(fn, globalConsole, [text]);
+        }
+        if (typeof cb === 'function') cb();
+        return true;
+      },
+      end(chunk, encoding, cb) {
+        if (typeof chunk === 'function') {
+          cb = chunk;
+          chunk = undefined;
+        } else if (typeof encoding === 'function') {
+          cb = encoding;
+        }
+        if (chunk !== undefined) this.write(chunk);
+        if (typeof cb === 'function') cb();
+        return this;
+      },
+      on(ev, fn) {
+        if (typeof fn !== 'function') return this;
+        const listeners = getListeners(true);
+        if (!listeners) return this;
+        const list = listeners[ev] || (listeners[ev] = []);
+        P.arrayPush(list, fn);
+        return this;
+      },
+      addListener(ev, fn) {
+        return this.on(ev, fn);
+      },
+      once(ev, fn) {
+        if (typeof fn !== 'function') return this;
+        const wrap = (...a) => {
+          this.off(ev, wrap);
+          return reflectApply(fn, this, a);
+        };
+        wrap.listener = fn;
+        return this.on(ev, wrap);
+      },
+      off(ev, fn) {
+        const listeners = getListeners(false);
+        const list = listeners && listeners[ev];
+        if (!list) return this;
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i] === fn || list[i].listener === fn) {
+            P.arraySplice(list, i, 1);
+            if (list.length === 0) delete listeners[ev];
+            break;
+          }
+        }
+        return this;
+      },
+      removeListener(ev, fn) {
+        return this.off(ev, fn);
+      },
+      listenerCount(ev) {
+        const listeners = getListeners(false);
+        return listeners && listeners[ev] ? listeners[ev].length : 0;
+      },
+      emit(ev, ...args) {
+        const listeners = getListeners(false);
+        const list = listeners && listeners[ev];
+        if (!list || list.length === 0) return false;
+        const snap = arraySlice(list);
+        for (let i = 0; i < snap.length; i++) reflectApply(snap[i], this, args);
+        return true;
+      },
+    };
+    return shim;
+  }
+  const stdoutShim = makeStdioShim(false);
+  const stderrShim = makeStdioShim(true);
 
   function selectPublicBuiltinExport(id, mod) {
     if (mod === undefined) return undefined;
@@ -586,6 +655,15 @@ export function initNodeCompatGlobals(native) {
     },
     uptime() {
       return performance.now() / 1000;
+    },
+    memoryUsage() {
+      return {
+        rss: 0,
+        heapTotal: 0,
+        heapUsed: 0,
+        external: 0,
+        arrayBuffers: 0,
+      };
     },
     emitWarning(warning, type, code) {
       const msg =
@@ -707,6 +785,7 @@ export function initNodeCompatGlobals(native) {
     exit: processObj.exit,
     abort: processObj.abort,
     uptime: processObj.uptime,
+    memoryUsage: processObj.memoryUsage,
     emitWarning: processObj.emitWarning,
     getBuiltinModule: processObj.getBuiltinModule,
     on: processObj.on.bind(processObj),

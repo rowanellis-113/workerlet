@@ -825,6 +825,9 @@ function checkoutPinnedNode(manifest, targetDir) {
   execFileSync('git', ['-C', targetDir, 'remote', 'add', 'origin', manifest.repository], {
     stdio: 'inherit',
   });
+  execFileSync('git', ['-C', targetDir, 'config', 'core.autocrlf', 'false'], {
+    stdio: 'inherit',
+  });
   execFileSync('git', ['-C', targetDir, 'config', 'core.sparseCheckout', 'true'], {
     stdio: 'inherit',
   });
@@ -862,7 +865,23 @@ async function runPool(items, concurrency, fn) {
 }
 
 function sha256File(filePath) {
-  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+  const raw = fs.readFileSync(filePath);
+  // Normalize CRLF -> LF so upstream text corpus digests match canonical Git blobs
+  // across Linux, macOS, and Windows regardless of core.autocrlf settings.
+  let crlfCount = 0;
+  for (let i = 0; i + 1 < raw.length; i++) {
+    if (raw[i] === 0x0d && raw[i + 1] === 0x0a) crlfCount++;
+  }
+  if (crlfCount === 0) {
+    return crypto.createHash('sha256').update(raw).digest('hex');
+  }
+  const normalized = Buffer.allocUnsafe(raw.length - crlfCount);
+  let out = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === 0x0d && i + 1 < raw.length && raw[i + 1] === 0x0a) continue;
+    normalized[out++] = raw[i];
+  }
+  return crypto.createHash('sha256').update(normalized).digest('hex');
 }
 
 function verifyCorpusDigests(manifest, nodeRoot, candidates) {

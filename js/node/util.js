@@ -125,14 +125,31 @@ export function createUtilModules(P, native, bufferModule, processObj) {
       return val.stack || `${val.name || 'Error'}: ${val.message || ''}`;
     }
     if (Buffer.isBuffer(val)) {
-      const limit = val.length > 50 ? 50 : val.length;
+      const maxBytes = bufferModule.INSPECT_MAX_BYTES;
+      const limit = val.length > maxBytes ? maxBytes : val.length;
       const parts = [];
       for (let i = 0; i < limit; i++) {
         const b = val[i];
         arrayPush(parts, (b < 16 ? '0' : '') + P.numberToString(b, 16));
       }
-      const suffix = val.length > 50 ? ` ... ${val.length - 50} more bytes` : '';
-      return `<Buffer ${arrayJoin(parts, ' ')}${suffix}>`;
+      const rem = val.length - limit;
+      if (rem > 0) {
+        arrayPush(parts, `... ${rem} more byte${rem === 1 ? '' : 's'}`);
+      }
+      const extraKeys = objectKeys(val);
+      const extras = [];
+      for (let i = 0; i < extraKeys.length; i++) {
+        const k = extraKeys[i];
+        const idx = P.Number(k);
+        if (P.numberIsInteger(idx) && idx >= 0 && idx < val.length && P.String(idx) === k) continue;
+        arrayPush(extras, `${k}: ${inspectValue(val[k], depth + 1, maxDepth, seen)}`);
+      }
+      const bytesStr = arrayJoin(parts, ' ');
+      const extraStr = arrayJoin(extras, ', ');
+      if (bytesStr && extraStr) return `<Buffer ${bytesStr}, ${extraStr}>`;
+      if (bytesStr) return `<Buffer ${bytesStr}>`;
+      if (extraStr) return `<Buffer ${extraStr}>`;
+      return '<Buffer >';
     }
     if (depth > maxDepth) {
       return arrayIsArray(val) ? '[Array]' : '[Object]';
@@ -224,13 +241,25 @@ export function createUtilModules(P, native, bufferModule, processObj) {
             continue;
           }
           if (next === 100 || next === 105) {
-            out += typeof v === 'bigint' ? `${v}n` : P.String(P.Number(v));
+            if (typeof v === 'bigint') {
+              out += `${v}n`;
+            } else if (typeof v === 'symbol') {
+              out += 'NaN';
+            } else {
+              const n = next === 105 ? P.Number.parseInt(v, 10) : P.Number(v);
+              out += objectIs(n, -0) ? '-0' : P.String(n);
+            }
             argIdx++;
             i++;
             continue;
           }
           if (next === 102) {
-            out += P.String(P.Number(v));
+            if (typeof v === 'symbol') {
+              out += 'NaN';
+            } else {
+              const n = P.Number.parseFloat(v);
+              out += objectIs(n, -0) ? '-0' : P.String(n);
+            }
             argIdx++;
             i++;
             continue;
@@ -267,19 +296,14 @@ export function createUtilModules(P, native, bufferModule, processObj) {
   }
 
   function inherits(ctor, superCtor) {
-    if (typeof ctor !== 'function') {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "ctor" argument must be of type function.',
-        TypeErrorCtor,
-      );
+    if (ctor === undefined || ctor === null) {
+      throw P.invalidArgType('ctor', 'function', ctor);
     }
-    if (typeof superCtor !== 'function' || superCtor.prototype === undefined) {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "superCtor" argument must be of type function.',
-        TypeErrorCtor,
-      );
+    if (superCtor === undefined || superCtor === null) {
+      throw P.invalidArgType('superCtor', 'function', superCtor);
+    }
+    if (superCtor.prototype === undefined) {
+      throw P.invalidArgType('superCtor.prototype', 'object', superCtor.prototype);
     }
     objectDefineProperty(ctor, 'super_', {
       value: superCtor,
@@ -352,6 +376,9 @@ export function createUtilModules(P, native, bufferModule, processObj) {
   }
 
   function deprecate(fn, msg, code) {
+    if (code !== undefined && typeof code !== 'string') {
+      throw P.invalidArgType('code', 'string', code);
+    }
     let warned = false;
     return function deprecated(...args) {
       if (!warned) {

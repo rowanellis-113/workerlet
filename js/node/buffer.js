@@ -74,7 +74,7 @@ export function createBufferModule(P) {
 
   const kMaxLength = 0x7fffffff;
   const kStringMaxLength = 0x1fffffe8;
-  const INSPECT_MAX_BYTES = 50;
+  let inspectMaxBytes = 50;
 
   const HEX_CHARS = '0123456789abcdef';
   const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -673,7 +673,10 @@ export function createBufferModule(P) {
   Buffer.prototype.toString = function toString(encoding, start, end) {
     const len = this.length;
     if (len === 0) return '';
-    const enc = assertValidEncoding(encoding);
+    const enc =
+      encoding === undefined
+        ? 'utf8'
+        : assertValidEncoding(typeof encoding === 'string' ? encoding : P.String(encoding));
     let s = 0;
     if (start !== undefined) {
       const sn = P.Number(start);
@@ -686,6 +689,24 @@ export function createBufferModule(P) {
     }
     return decodeBytesToString(this, s, e, enc);
   };
+
+  objectDefineProperty(Buffer.prototype, 'parent', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      if (!Buffer.isBuffer(this)) return undefined;
+      return typedArrayBufferGet(this);
+    },
+  });
+
+  objectDefineProperty(Buffer.prototype, 'offset', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      if (!Buffer.isBuffer(this)) return undefined;
+      return typedArrayByteOffsetGet(this);
+    },
+  });
 
   Buffer.prototype.toJSON = function toJSON() {
     const data = [];
@@ -808,23 +829,26 @@ export function createBufferModule(P) {
 
   Buffer.prototype.copy = function copy(target, targetStart, sourceStart, sourceEnd) {
     if (!arrayBufferIsView(target)) {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "target" argument must be an instance of Buffer or Uint8Array.',
-        TypeErrorCtor,
-      );
+      throw P.invalidArgType('target', 'Buffer or Uint8Array', target);
     }
     const tgt = target instanceof Uint8ArrayCtor ? target : viewToUint8(target);
-    const clampIndex = (val, def, max) => {
+    const parseCopyIdx = (val, def, max, name) => {
       if (val === undefined) return def;
       const n = P.Number(val);
-      if (n !== n || n <= 0) return 0;
+      if (P.numberIsNaN(n)) return 0;
+      if (n < 0) {
+        throw createNodeError(
+          'ERR_OUT_OF_RANGE',
+          `The value of "${name}" is out of range. It must be >= 0. Received ${val}`,
+          RangeErrorCtor,
+        );
+      }
       if (n >= max) return max;
       return mathFloor(n);
     };
-    const ts = clampIndex(targetStart, 0, tgt.length);
-    const ss = clampIndex(sourceStart, 0, this.length);
-    const se = clampIndex(sourceEnd, this.length, this.length);
+    const ts = parseCopyIdx(targetStart, 0, tgt.length, 'targetStart');
+    const ss = parseCopyIdx(sourceStart, 0, this.length, 'sourceStart');
+    const se = parseCopyIdx(sourceEnd, this.length, this.length, 'sourceEnd');
     if (ts >= tgt.length || ss >= se) return 0;
     const count = mathMin(se - ss, tgt.length - ts);
     typedArraySet(tgt, typedArraySubarray(this, ss, ss + count), ts);
@@ -852,24 +876,29 @@ export function createBufferModule(P) {
     sourceEnd,
   ) {
     if (!arrayBufferIsView(target)) {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "target" argument must be an instance of Buffer or Uint8Array.',
-        TypeErrorCtor,
-      );
+      throw P.invalidArgType('target', 'Buffer or Uint8Array', target);
     }
     const tgt = target instanceof Uint8ArrayCtor ? target : viewToUint8(target);
-    const clampIndex = (val, def, max) => {
+    const validateCompareIdx = (val, def, max, name) => {
       if (val === undefined) return def;
-      const n = P.Number(val);
-      if (n !== n || n <= 0) return 0;
-      if (n >= max) return max;
-      return mathFloor(n);
+      if (typeof val !== 'number') {
+        throw P.invalidArgType(name, 'number', val);
+      }
+      if (!numberIsInteger(val) || val < 0 || val > max) {
+        throw createNodeError(
+          'ERR_OUT_OF_RANGE',
+          `The value of "${name}" is out of range. It must be >= 0 and <= ${max}. Received ${val}`,
+          RangeErrorCtor,
+        );
+      }
+      return val;
     };
-    const ts = clampIndex(targetStart, 0, tgt.length);
-    const te = clampIndex(targetEnd, tgt.length, tgt.length);
-    const ss = clampIndex(sourceStart, 0, this.length);
-    const se = clampIndex(sourceEnd, this.length, this.length);
+    const ts = validateCompareIdx(targetStart, 0, kMaxLength, 'targetStart');
+    const te = validateCompareIdx(targetEnd, tgt.length, tgt.length, 'targetEnd');
+    const ss = validateCompareIdx(sourceStart, 0, kMaxLength, 'sourceStart');
+    const se = validateCompareIdx(sourceEnd, this.length, this.length, 'sourceEnd');
+    if (ts >= te) return ss >= se ? 0 : 1;
+    if (ss >= se) return -1;
     return Buffer.compare(typedArraySubarray(this, ss, se), typedArraySubarray(tgt, ts, te));
   };
 
@@ -993,11 +1022,7 @@ export function createBufferModule(P) {
 
   function checkByteLength(byteLength) {
     if (typeof byteLength !== 'number') {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "byteLength" argument must be of type number.',
-        TypeErrorCtor,
-      );
+      throw P.invalidArgType('byteLength', 'number', byteLength);
     }
     if (!numberIsInteger(byteLength) || byteLength < 1 || byteLength > 6) {
       throw createNodeError(
@@ -1010,24 +1035,35 @@ export function createBufferModule(P) {
 
   function checkOffset(buf, offset, ext) {
     if (typeof offset !== 'number') {
+      throw P.invalidArgType('offset', 'number', offset);
+    }
+    if (buf.length < ext && numberIsInteger(offset) && offset >= 0) {
       throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "offset" argument must be of type number.',
-        TypeErrorCtor,
+        'ERR_OUT_OF_RANGE',
+        'Attempt to access memory outside buffer bounds',
+        RangeErrorCtor,
       );
     }
-    if (!numberIsInteger(offset) || offset < 0 || offset + ext > buf.length) {
-      throw createNodeError('ERR_OUT_OF_RANGE', 'Index out of range', RangeErrorCtor);
+    const max = buf.length - ext;
+    if (!numberIsInteger(offset) || offset < 0 || offset > max) {
+      if (max < 0) {
+        throw createNodeError(
+          'ERR_OUT_OF_RANGE',
+          'Attempt to access memory outside buffer bounds',
+          RangeErrorCtor,
+        );
+      }
+      throw createNodeError(
+        'ERR_OUT_OF_RANGE',
+        `The value of "offset" is out of range. It must be >= 0 and <= ${max}. Received ${offset}`,
+        RangeErrorCtor,
+      );
     }
   }
 
   function checkIntValue(value, min, max) {
     if (typeof value !== 'number') {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "value" argument must be of type number.',
-        TypeErrorCtor,
-      );
+      throw P.invalidArgType('value', 'number', value);
     }
     if (!numberIsInteger(value) || value < min || value > max) {
       throw createNodeError(
@@ -1040,11 +1076,7 @@ export function createBufferModule(P) {
 
   function checkBigIntValue(value, min, max) {
     if (typeof value !== 'bigint') {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "value" argument must be of type bigint.',
-        TypeErrorCtor,
-      );
+      throw P.invalidArgType('value', 'bigint', value);
     }
     if (value < min || value > max) {
       throw createNodeError(
@@ -1422,11 +1454,19 @@ export function createBufferModule(P) {
   }
   SlowBuffer.prototype = Buffer.prototype;
 
-  function isUtf8(input) {
-    let bytes;
+  function toInputBytesOrThrow(input) {
     if (arrayBufferIsView(input)) {
-      bytes = new Uint8ArrayCtor(
-        input instanceof DataViewCtor ? dataViewBufferGet(input) : typedArrayBufferGet(input),
+      const ab =
+        input instanceof DataViewCtor ? dataViewBufferGet(input) : typedArrayBufferGet(input);
+      if (ab.detached) {
+        throw createNodeError(
+          'ERR_INVALID_STATE',
+          'Cannot validate a detached ArrayBuffer',
+          P.Error,
+        );
+      }
+      return new Uint8ArrayCtor(
+        ab,
         input instanceof DataViewCtor
           ? dataViewByteOffsetGet(input)
           : typedArrayByteOffsetGet(input),
@@ -1434,15 +1474,25 @@ export function createBufferModule(P) {
           ? dataViewByteLengthGet(input)
           : typedArrayByteLengthGet(input),
       );
-    } else if (input instanceof ArrayBufferCtor) {
-      bytes = new Uint8ArrayCtor(input);
-    } else {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "input" argument must be an instance of ArrayBuffer or ArrayBufferView.',
-        TypeErrorCtor,
-      );
     }
+    if (
+      input instanceof ArrayBufferCtor ||
+      (typeof SharedArrayBuffer !== 'undefined' && input instanceof SharedArrayBuffer)
+    ) {
+      if (input.detached) {
+        throw createNodeError(
+          'ERR_INVALID_STATE',
+          'Cannot validate a detached ArrayBuffer',
+          P.Error,
+        );
+      }
+      return new Uint8ArrayCtor(input);
+    }
+    throw P.invalidArgType('input', 'an instance of ArrayBuffer or ArrayBufferView', input);
+  }
+
+  function isUtf8(input) {
+    const bytes = toInputBytesOrThrow(input);
     try {
       textDecoderDecode(P.textDecoderFatalUtf8, bytes);
       return true;
@@ -1452,26 +1502,7 @@ export function createBufferModule(P) {
   }
 
   function isAscii(input) {
-    let bytes;
-    if (arrayBufferIsView(input)) {
-      bytes = new Uint8ArrayCtor(
-        input instanceof DataViewCtor ? dataViewBufferGet(input) : typedArrayBufferGet(input),
-        input instanceof DataViewCtor
-          ? dataViewByteOffsetGet(input)
-          : typedArrayByteOffsetGet(input),
-        input instanceof DataViewCtor
-          ? dataViewByteLengthGet(input)
-          : typedArrayByteLengthGet(input),
-      );
-    } else if (input instanceof ArrayBufferCtor) {
-      bytes = new Uint8ArrayCtor(input);
-    } else {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "input" argument must be an instance of ArrayBuffer or ArrayBufferView.',
-        TypeErrorCtor,
-      );
-    }
+    const bytes = toInputBytesOrThrow(input);
     for (let i = 0; i < bytes.length; i++) {
       if ((bytes[i] & 0x80) !== 0) return false;
     }
@@ -1488,7 +1519,22 @@ export function createBufferModule(P) {
     SlowBuffer,
     kMaxLength,
     kStringMaxLength,
-    INSPECT_MAX_BYTES,
+    get INSPECT_MAX_BYTES() {
+      return inspectMaxBytes;
+    },
+    set INSPECT_MAX_BYTES(v) {
+      if (typeof v !== 'number') {
+        throw P.invalidArgType('INSPECT_MAX_BYTES', 'number', v);
+      }
+      if (P.numberIsNaN(v) || v < 0) {
+        throw createNodeError(
+          'ERR_OUT_OF_RANGE',
+          `The value of "INSPECT_MAX_BYTES" is out of range. It must be >= 0. Received ${v}`,
+          RangeErrorCtor,
+        );
+      }
+      inspectMaxBytes = v;
+    },
     constants,
     isUtf8,
     isAscii,

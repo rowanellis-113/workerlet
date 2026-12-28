@@ -19,6 +19,7 @@ export function captureNodePrimordials() {
   const RangeErrorCtor = RangeError;
   const SyntaxErrorCtor = SyntaxError;
   const ReferenceErrorCtor = ReferenceError;
+  const URIErrorCtor = URIError;
   const MapCtor = Map;
   const SetCtor = Set;
   const WeakMapCtor = WeakMap;
@@ -67,6 +68,7 @@ export function captureNodePrimordials() {
     RangeError: RangeErrorCtor,
     SyntaxError: SyntaxErrorCtor,
     ReferenceError: ReferenceErrorCtor,
+    URIError: URIErrorCtor,
     Map: MapCtor,
     Set: SetCtor,
     WeakMap: WeakMapCtor,
@@ -269,6 +271,8 @@ export function captureNodePrimordials() {
 
     // Well-known symbols
     symToStringTag: SymbolCtor.toStringTag,
+    symToPrimitive: SymbolCtor.toPrimitive,
+    symDispose: SymbolCtor.dispose || null,
     symIterator: SymbolCtor.iterator,
     symAsyncIterator: SymbolCtor.asyncIterator,
     symSpecies: SymbolCtor.species,
@@ -277,6 +281,10 @@ export function captureNodePrimordials() {
   };
 
   // Helper for Node-style coded errors without ambient prototype lookups.
+  function nodeErrorToString() {
+    return `${this.name} [${this.code}]: ${this.message}`;
+  }
+
   P.createNodeError = function createNodeError(code, message, BaseCtor = ErrorCtor) {
     const err = new BaseCtor(message);
     P.objectDefineProperty(err, 'code', {
@@ -285,7 +293,48 @@ export function captureNodePrimordials() {
       enumerable: false,
       configurable: true,
     });
+    P.objectDefineProperty(err, 'toString', {
+      value: nodeErrorToString,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
     return err;
+  };
+
+  // Formats the " Received ..." suffix matching Node.js ERR_INVALID_ARG_TYPE.
+  P.formatReceived = function formatReceived(actual) {
+    if (actual === null) return ' Received null';
+    if (actual === undefined) return ' Received undefined';
+    const t = typeof actual;
+    if (t === 'function') return ` Received function ${actual.name}`;
+    if (t === 'object') {
+      const ctorName = actual.constructor && actual.constructor.name;
+      return ctorName
+        ? ` Received an instance of ${ctorName}`
+        : ' Received [Object: null prototype] {}';
+    }
+    let text;
+    if (t === 'string') {
+      text = `'${actual}'`;
+    } else if (t === 'bigint') {
+      text = `${actual}n`;
+    } else if (t === 'symbol') {
+      text = StringCtor(actual);
+    } else {
+      text = StringCtor(actual);
+    }
+    if (text.length > 28) text = `${P.stringSlice(text, 0, 25)}...`;
+    return ` Received type ${t} (${text})`;
+  };
+
+  P.invalidArgType = function invalidArgType(name, expected, actual) {
+    const kind = P.stringIncludes(name, '.') ? 'property' : 'argument';
+    return P.createNodeError(
+      'ERR_INVALID_ARG_TYPE',
+      `The "${name}" ${kind} must be of type ${expected}.${P.formatReceived(actual)}`,
+      TypeErrorCtor,
+    );
   };
 
   // Safe own-property option lookup immune to Object.prototype pollution.

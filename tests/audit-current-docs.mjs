@@ -626,6 +626,20 @@ assert.equal(currentStatus.checkout.branch, 'main');
 assert.equal(currentStatus.checkout.baseCommit, currentStatus.stable.sourceCommit);
 assert.deepEqual(currentStatus.checkout.buildInputChanges, {});
 assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(), [
+  'js/node/assert_decoder.js',
+  'js/node/buffer.js',
+  'js/node/core_modules.js',
+  'js/node/crypto.js',
+  'js/node/events.js',
+  'js/node/globals.js',
+  'js/node/misc_modules.js',
+  'js/node/observables.js',
+  'js/node/path.js',
+  'js/node/primordials.js',
+  'js/node/stream.js',
+  'js/node/url_qs.js',
+  'js/node/util.js',
+  'js/node/zlib.js',
   'src/common/win32_compat.h',
   'src/host/local_bytecode_cache.cc',
   'src/host/local_dev_host.cc',

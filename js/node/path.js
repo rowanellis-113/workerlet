@@ -255,7 +255,7 @@ export function createPathModules(P) {
       if (
         suffix &&
         suffix.length > 0 &&
-        suffix.length <= base.length &&
+        (suffix.length < base.length || (suffix.length === base.length && start === 0)) &&
         stringEndsWith(base, suffix)
       ) {
         return stringSlice(base, 0, base.length - suffix.length);
@@ -362,7 +362,11 @@ export function createPathModules(P) {
             if (j < len && j !== last) {
               last = j;
               while (j < len && !isWinSep(stringCharCodeAt(path, j))) j++;
-              if (j === len) return `\\\\${firstPart}\\${stringSlice(path, last)}\\`;
+              if (j === len) {
+                return firstPart === '.' || firstPart === '?'
+                  ? `\\\\${firstPart}\\${stringSlice(path, last)}`
+                  : `\\\\${firstPart}\\${stringSlice(path, last)}\\`;
+              }
               if (j !== last) {
                 device = `\\\\${firstPart}\\${stringSlice(path, last, j)}`;
                 rootEnd = j;
@@ -604,7 +608,7 @@ export function createPathModules(P) {
       if (
         suffix &&
         suffix.length > 0 &&
-        suffix.length <= base.length &&
+        (suffix.length < base.length || (suffix.length === base.length && start === 0)) &&
         stringEndsWith(base, suffix)
       ) {
         return stringSlice(base, 0, base.length - suffix.length);
@@ -674,6 +678,24 @@ export function createPathModules(P) {
             : stringSlice(path, 0, 2);
       } else if (isWinSep(stringCharCodeAt(path, 0))) {
         ret.root = stringSlice(path, 0, 1);
+        if (path.length >= 2 && isWinSep(stringCharCodeAt(path, 1))) {
+          let j = 2;
+          let last = j;
+          while (j < path.length && !isWinSep(stringCharCodeAt(path, j))) j++;
+          if (j < path.length && j !== last) {
+            last = j;
+            while (j < path.length && isWinSep(stringCharCodeAt(path, j))) j++;
+            if (j < path.length && j !== last) {
+              last = j;
+              while (j < path.length && !isWinSep(stringCharCodeAt(path, j))) j++;
+              if (j === path.length) {
+                ret.root = path;
+              } else if (j !== last) {
+                ret.root = stringSlice(path, 0, j + 1);
+              }
+            }
+          }
+        }
       }
       ret.base = win32.basename(path);
       ret.ext = win32.extname(ret.base);

@@ -333,35 +333,42 @@ export function initNodeCryptoModule(P, native, globalsState) {
     return new KeyObject(native.cryptoCreatePrivateKey(normalizeKeyInput(key)));
   }
 
-  // ---- Hash (stream-free fast path) ----
-  class Hash {
-    constructor(algorithm, options) {
-      if (typeof algorithm !== 'string') {
-        throw createNodeError(
-          'ERR_INVALID_ARG_TYPE',
-          'The "algorithm" argument must be of type string.',
-          TypeErrorCtor,
-        );
-      }
-      const optLen = P.getOpt(options, 'outputLength');
-      const outLen = optLen !== undefined ? validateNonNegInt(optLen, 'options.outputLength') : -1;
-      this._handle = native.cryptoHashCreate(algorithm, outLen);
+  function validateCipherEncoding(enc) {
+    if (enc === undefined || enc === 'buffer') return undefined;
+    if (typeof enc !== 'string' || !Buffer.isEncoding(enc)) {
+      throw createNodeError('ERR_UNKNOWN_ENCODING', `Unknown encoding: ${enc}`, TypeErrorCtor);
     }
-    update(data, inputEncoding) {
-      native.cryptoHashUpdate(this._handle, toBytes(data, inputEncoding));
-      return this;
-    }
-    digest(encoding) {
-      return formatOutput(native.cryptoHashDigest(this._handle), encoding);
-    }
-    copy(options) {
-      const optLen = P.getOpt(options, 'outputLength');
-      const outLen = optLen !== undefined ? validateNonNegInt(optLen, 'options.outputLength') : -1;
-      const clone = P.objectCreate(Hash.prototype);
-      clone._handle = native.cryptoHashCopy(this._handle, outLen);
-      return clone;
-    }
+    const low = P.stringToLowerCase(enc);
+    if (low === 'utf-8') return 'utf8';
+    if (low === 'utf-16le' || low === 'ucs2' || low === 'ucs-2') return 'utf16le';
+    if (low === 'binary') return 'latin1';
+    return low;
   }
+
+  // ---- Hash (stream-free fast path, callable with or without `new`) ----
+  function Hash(algorithm, options) {
+    if (!(this instanceof Hash)) return new Hash(algorithm, options);
+    if (typeof algorithm !== 'string') {
+      throw P.invalidArgType('algorithm', 'string', algorithm);
+    }
+    const optLen = P.getOpt(options, 'outputLength');
+    const outLen = optLen !== undefined ? validateNonNegInt(optLen, 'options.outputLength') : -1;
+    this._handle = native.cryptoHashCreate(algorithm, outLen);
+  }
+  Hash.prototype.update = function update(data, inputEncoding) {
+    native.cryptoHashUpdate(this._handle, toBytes(data, inputEncoding));
+    return this;
+  };
+  Hash.prototype.digest = function digest(encoding) {
+    return formatOutput(native.cryptoHashDigest(this._handle), encoding);
+  };
+  Hash.prototype.copy = function copy(options) {
+    const optLen = P.getOpt(options, 'outputLength');
+    const outLen = optLen !== undefined ? validateNonNegInt(optLen, 'options.outputLength') : -1;
+    const clone = P.objectCreate(Hash.prototype);
+    clone._handle = native.cryptoHashCopy(this._handle, outLen);
+    return clone;
+  };
   installLazyStreamMethods(
     Hash.prototype,
     (self, chunk, enc) => {
@@ -381,27 +388,22 @@ export function initNodeCryptoModule(P, native, globalsState) {
     return h.digest(outputEncoding);
   }
 
-  // ---- Hmac (stream-free fast path) ----
-  class Hmac {
-    constructor(algorithm, key) {
-      if (typeof algorithm !== 'string') {
-        throw createNodeError(
-          'ERR_INVALID_ARG_TYPE',
-          'The "algorithm" argument must be of type string.',
-          TypeErrorCtor,
-        );
-      }
-      const keyBytes = key instanceof KeyObject ? key.export() : toBytes(key);
-      this._handle = native.cryptoHmacCreate(algorithm, keyBytes);
+  // ---- Hmac (stream-free fast path, callable with or without `new`) ----
+  function Hmac(algorithm, key) {
+    if (!(this instanceof Hmac)) return new Hmac(algorithm, key);
+    if (typeof algorithm !== 'string') {
+      throw P.invalidArgType('algorithm', 'string', algorithm);
     }
-    update(data, inputEncoding) {
-      native.cryptoHmacUpdate(this._handle, toBytes(data, inputEncoding));
-      return this;
-    }
-    digest(encoding) {
-      return formatOutput(native.cryptoHmacDigest(this._handle), encoding);
-    }
+    const keyBytes = key instanceof KeyObject ? key.export() : toBytes(key);
+    this._handle = native.cryptoHmacCreate(algorithm, keyBytes);
   }
+  Hmac.prototype.update = function update(data, inputEncoding) {
+    native.cryptoHmacUpdate(this._handle, toBytes(data, inputEncoding));
+    return this;
+  };
+  Hmac.prototype.digest = function digest(encoding) {
+    return formatOutput(native.cryptoHmacDigest(this._handle), encoding);
+  };
   installLazyStreamMethods(
     Hmac.prototype,
     (self, chunk, enc) => {
@@ -429,71 +431,93 @@ export function initNodeCryptoModule(P, native, globalsState) {
     return tl;
   }
 
-  class Cipheriv {
-    constructor(algorithm, key, iv, options) {
-      const keyBytes = key instanceof KeyObject ? key.export() : toBytes(key);
-      const ivBytes = iv === null || iv === undefined ? new Uint8ArrayCtor(0) : toBytes(iv);
-      const authTagLength = parseAuthTagLengthOpt(options);
-      this._handle = native.cryptoCipherCreate(algorithm, keyBytes, ivBytes, true, authTagLength);
-    }
-    setAAD(buffer, options) {
-      const plaintextLen =
-        options && typeof options.plaintextLength === 'number' ? options.plaintextLength : -1;
-      native.cryptoCipherSetAAD(this._handle, toBytes(buffer), plaintextLen);
-      return this;
-    }
-    setAutoPadding(autoPadding = true) {
-      native.cryptoCipherSetAutoPadding(this._handle, !!autoPadding);
-      return this;
-    }
-    update(data, inputEncoding, outputEncoding) {
-      const out = native.cryptoCipherUpdate(this._handle, toBytes(data, inputEncoding));
-      return formatOutput(out, outputEncoding);
-    }
-    final(outputEncoding) {
-      const out = native.cryptoCipherFinal(this._handle);
-      return formatOutput(out, outputEncoding);
-    }
-    getAuthTag() {
-      return wrapArrayBuffer(native.cryptoCipherGetAuthTag(this._handle));
-    }
+  function Cipheriv(algorithm, key, iv, options) {
+    if (!(this instanceof Cipheriv)) return new Cipheriv(algorithm, key, iv, options);
+    const keyBytes = key instanceof KeyObject ? key.export() : toBytes(key);
+    const ivBytes = iv === null || iv === undefined ? new Uint8ArrayCtor(0) : toBytes(iv);
+    const authTagLength = parseAuthTagLengthOpt(options);
+    this._handle = native.cryptoCipherCreate(algorithm, keyBytes, ivBytes, true, authTagLength);
+    this._outEncoding = undefined;
   }
+  Cipheriv.prototype.setAAD = function setAAD(buffer, options) {
+    const plaintextLen =
+      options && typeof options.plaintextLength === 'number' ? options.plaintextLength : -1;
+    native.cryptoCipherSetAAD(this._handle, toBytes(buffer), plaintextLen);
+    return this;
+  };
+  Cipheriv.prototype.setAutoPadding = function setAutoPadding(autoPadding = true) {
+    native.cryptoCipherSetAutoPadding(this._handle, !!autoPadding);
+    return this;
+  };
+  Cipheriv.prototype.update = function update(data, inputEncoding, outputEncoding) {
+    const normOut = validateCipherEncoding(outputEncoding);
+    if (normOut !== undefined) {
+      if (this._outEncoding !== undefined && this._outEncoding !== normOut) {
+        throw createNodeError('ERR_CRYPTO_INVALID_STATE', 'Cannot change encoding', P.Error);
+      }
+      this._outEncoding = normOut;
+    }
+    const out = native.cryptoCipherUpdate(this._handle, toBytes(data, inputEncoding));
+    return formatOutput(out, outputEncoding);
+  };
+  Cipheriv.prototype.final = function final(outputEncoding) {
+    const normOut = validateCipherEncoding(outputEncoding);
+    if (normOut !== undefined && this._outEncoding !== undefined && this._outEncoding !== normOut) {
+      throw createNodeError('ERR_CRYPTO_INVALID_STATE', 'Cannot change encoding', P.Error);
+    }
+    const out = native.cryptoCipherFinal(this._handle);
+    return formatOutput(out, outputEncoding);
+  };
+  Cipheriv.prototype.getAuthTag = function getAuthTag() {
+    return wrapArrayBuffer(native.cryptoCipherGetAuthTag(this._handle));
+  };
   installLazyStreamMethods(
     Cipheriv.prototype,
     (self, chunk, enc) => self.update(chunk, enc),
     (self) => self.final(),
   );
 
-  class Decipheriv {
-    constructor(algorithm, key, iv, options) {
-      const keyBytes = key instanceof KeyObject ? key.export() : toBytes(key);
-      const ivBytes = iv === null || iv === undefined ? new Uint8ArrayCtor(0) : toBytes(iv);
-      const authTagLength = parseAuthTagLengthOpt(options);
-      this._handle = native.cryptoCipherCreate(algorithm, keyBytes, ivBytes, false, authTagLength);
-    }
-    setAAD(buffer, options) {
-      const plaintextLen =
-        options && typeof options.plaintextLength === 'number' ? options.plaintextLength : -1;
-      native.cryptoCipherSetAAD(this._handle, toBytes(buffer), plaintextLen);
-      return this;
-    }
-    setAuthTag(buffer, encoding) {
-      native.cryptoCipherSetAuthTag(this._handle, toBytes(buffer, encoding));
-      return this;
-    }
-    setAutoPadding(autoPadding = true) {
-      native.cryptoCipherSetAutoPadding(this._handle, !!autoPadding);
-      return this;
-    }
-    update(data, inputEncoding, outputEncoding) {
-      const out = native.cryptoCipherUpdate(this._handle, toBytes(data, inputEncoding));
-      return formatOutput(out, outputEncoding);
-    }
-    final(outputEncoding) {
-      const out = native.cryptoCipherFinal(this._handle);
-      return formatOutput(out, outputEncoding);
-    }
+  function Decipheriv(algorithm, key, iv, options) {
+    if (!(this instanceof Decipheriv)) return new Decipheriv(algorithm, key, iv, options);
+    const keyBytes = key instanceof KeyObject ? key.export() : toBytes(key);
+    const ivBytes = iv === null || iv === undefined ? new Uint8ArrayCtor(0) : toBytes(iv);
+    const authTagLength = parseAuthTagLengthOpt(options);
+    this._handle = native.cryptoCipherCreate(algorithm, keyBytes, ivBytes, false, authTagLength);
+    this._outEncoding = undefined;
   }
+  Decipheriv.prototype.setAAD = function setAAD(buffer, options) {
+    const plaintextLen =
+      options && typeof options.plaintextLength === 'number' ? options.plaintextLength : -1;
+    native.cryptoCipherSetAAD(this._handle, toBytes(buffer), plaintextLen);
+    return this;
+  };
+  Decipheriv.prototype.setAuthTag = function setAuthTag(buffer, encoding) {
+    native.cryptoCipherSetAuthTag(this._handle, toBytes(buffer, encoding));
+    return this;
+  };
+  Decipheriv.prototype.setAutoPadding = function setAutoPadding(autoPadding = true) {
+    native.cryptoCipherSetAutoPadding(this._handle, !!autoPadding);
+    return this;
+  };
+  Decipheriv.prototype.update = function update(data, inputEncoding, outputEncoding) {
+    const normOut = validateCipherEncoding(outputEncoding);
+    if (normOut !== undefined) {
+      if (this._outEncoding !== undefined && this._outEncoding !== normOut) {
+        throw createNodeError('ERR_CRYPTO_INVALID_STATE', 'Cannot change encoding', P.Error);
+      }
+      this._outEncoding = normOut;
+    }
+    const out = native.cryptoCipherUpdate(this._handle, toBytes(data, inputEncoding));
+    return formatOutput(out, outputEncoding);
+  };
+  Decipheriv.prototype.final = function final(outputEncoding) {
+    const normOut = validateCipherEncoding(outputEncoding);
+    if (normOut !== undefined && this._outEncoding !== undefined && this._outEncoding !== normOut) {
+      throw createNodeError('ERR_CRYPTO_INVALID_STATE', 'Cannot change encoding', P.Error);
+    }
+    const out = native.cryptoCipherFinal(this._handle);
+    return formatOutput(out, outputEncoding);
+  };
   installLazyStreamMethods(
     Decipheriv.prototype,
     (self, chunk, enc) => self.update(chunk, enc),
@@ -703,7 +727,22 @@ export function initNodeCryptoModule(P, native, globalsState) {
     return val;
   }
 
-  function randomUUID() {
+  function randomUUID(options) {
+    if (options !== undefined) {
+      if (options === null || typeof options !== 'object') {
+        throw P.invalidArgType('options', 'Object', options);
+      }
+      if (
+        options.disableEntropyCache !== undefined &&
+        typeof options.disableEntropyCache !== 'boolean'
+      ) {
+        throw P.invalidArgType(
+          'options.disableEntropyCache',
+          'boolean',
+          options.disableEntropyCache,
+        );
+      }
+    }
     return webcrypto.randomUUID();
   }
 

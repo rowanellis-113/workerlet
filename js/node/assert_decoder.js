@@ -104,13 +104,19 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule) {
       }
     }
     if (typeof error === 'object' && error !== null) {
+      if (err === null || (typeof err !== 'object' && typeof err !== 'function')) return false;
+      if (error instanceof ErrorCtor) {
+        if (err.name !== error.name) return false;
+        if (error.message !== '' && err.message !== error.message) return false;
+        if (error.code !== undefined && !objectIs(err.code, error.code)) return false;
+      }
       const keys = P.objectKeys(error);
       for (let i = 0; i < keys.length; i++) {
         const k = keys[i];
         const exp = error[k];
         if (exp instanceof RegExpCtor) {
           if (!regexpTest(exp, P.String(err[k]))) return false;
-        } else if (!objectIs(err[k], exp)) {
+        } else if (!utilModule.isDeepStrictEqual(err[k], exp)) {
           return false;
         }
       }
@@ -153,6 +159,15 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule) {
     }
   }
 
+  function isValidThenable(val) {
+    return (
+      val !== null &&
+      typeof val === 'object' &&
+      typeof val.then === 'function' &&
+      typeof val.catch === 'function'
+    );
+  }
+
   async function rejects(asyncFn, error, message) {
     if (typeof error === 'string') {
       message = error;
@@ -160,12 +175,38 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule) {
     }
     let threw = false;
     let caught;
-    try {
-      const p = typeof asyncFn === 'function' ? asyncFn() : asyncFn;
-      await p;
-    } catch (e) {
-      threw = true;
-      caught = e;
+    if (typeof asyncFn === 'function') {
+      let ret;
+      try {
+        ret = asyncFn();
+      } catch (e) {
+        threw = true;
+        caught = e;
+      }
+      if (!threw) {
+        if (!isValidThenable(ret)) {
+          throw createNodeError(
+            'ERR_INVALID_RETURN_VALUE',
+            `Expected instance of Promise to be returned from the "promiseFn" function but got ${ret === null ? 'null' : typeof ret === 'undefined' ? 'undefined' : typeof ret}.`,
+            TypeErrorCtor,
+          );
+        }
+        try {
+          await ret;
+        } catch (e) {
+          threw = true;
+          caught = e;
+        }
+      }
+    } else if (isValidThenable(asyncFn)) {
+      try {
+        await asyncFn;
+      } catch (e) {
+        threw = true;
+        caught = e;
+      }
+    } else {
+      throw P.invalidArgType('asyncFn', 'Function or Promise', asyncFn);
     }
     if (!threw) failAssert(undefined, error, message || 'Missing expected rejection.', 'rejects');
     if (error !== undefined && !matchesError(caught, error)) {
@@ -348,80 +389,81 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule) {
     throw createNodeError('ERR_UNKNOWN_ENCODING', `Unknown encoding: ${enc}`, TypeErrorCtor);
   }
 
-  class StringDecoder {
-    constructor(encoding = 'utf8') {
-      this.encoding = normalizeDecoderEncoding(encoding);
-      this._pending = new Uint8ArrayCtor(0);
-      this._td = this.encoding === 'utf8' ? new TextDecoderCtor('utf-8') : null;
+  function StringDecoder(encoding = 'utf8') {
+    if (!(this instanceof StringDecoder)) {
+      return new StringDecoder(encoding);
     }
-
-    write(buf) {
-      if (typeof buf === 'string') return buf;
-      const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
-      if (bytes.length === 0) return '';
-      if (this.encoding === 'utf8') {
-        return textDecoderDecode(this._td, bytes, { stream: true });
-      }
-      if (this.encoding === 'latin1' || this.encoding === 'ascii' || this.encoding === 'hex') {
-        return bytes.toString(this.encoding);
-      }
-      let combined;
-      if (this._pending.length > 0) {
-        combined = new Uint8ArrayCtor(this._pending.length + bytes.length);
-        typedArraySet(combined, this._pending, 0);
-        typedArraySet(combined, bytes, this._pending.length);
-      } else {
-        combined = bytes;
-      }
-      const mod = this.encoding === 'utf16le' ? 2 : 3;
-      const rem = combined.length % mod;
-      let usable = combined.length - rem;
-      // For UTF-16LE, hold back a trailing high surrogate (0xD800..0xDBFF) so
-      // astral characters split across chunks assemble without torn surrogates.
-      if (this.encoding === 'utf16le' && usable >= 2) {
-        const lastUnit = combined[usable - 2] | (combined[usable - 1] << 8);
-        if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
-          usable -= 2;
-        }
-      }
-      const leftover = combined.length - usable;
-      this._pending =
-        leftover > 0
-          ? new Uint8ArrayCtor(P.safeUint8Subarray(combined, usable))
-          : new Uint8ArrayCtor(0);
-      if (usable === 0) return '';
-      return Buffer.from(
-        P.typedArrayBufferGet(combined),
-        P.typedArrayByteOffsetGet(combined),
-        usable,
-      ).toString(this.encoding);
-    }
-
-    end(buf) {
-      let out = '';
-      if (buf !== undefined) out += this.write(buf);
-      if (this.encoding === 'utf8') {
-        out += textDecoderDecode(this._td, new Uint8ArrayCtor(0), { stream: false });
-      } else if (this._pending.length > 0) {
-        const tail = this._pending;
-        this._pending = new Uint8ArrayCtor(0);
-        if (this.encoding === 'base64' || this.encoding === 'base64url') {
-          out += Buffer.from(
-            P.typedArrayBufferGet(tail),
-            P.typedArrayByteOffsetGet(tail),
-            tail.byteLength,
-          ).toString(this.encoding);
-        } else if (this.encoding === 'utf16le' && tail.length >= 2) {
-          out += Buffer.from(
-            P.typedArrayBufferGet(tail),
-            P.typedArrayByteOffsetGet(tail),
-            tail.length & ~1,
-          ).toString('utf16le');
-        }
-      }
-      return out;
-    }
+    this.encoding = normalizeDecoderEncoding(encoding);
+    this._pending = new Uint8ArrayCtor(0);
+    this._td = this.encoding === 'utf8' ? new TextDecoderCtor('utf-8') : null;
   }
+
+  StringDecoder.prototype.write = function write(buf) {
+    if (typeof buf === 'string') return buf;
+    const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+    if (bytes.length === 0) return '';
+    if (this.encoding === 'utf8') {
+      return textDecoderDecode(this._td, bytes, { stream: true });
+    }
+    if (this.encoding === 'latin1' || this.encoding === 'ascii' || this.encoding === 'hex') {
+      return bytes.toString(this.encoding);
+    }
+    let combined;
+    if (this._pending.length > 0) {
+      combined = new Uint8ArrayCtor(this._pending.length + bytes.length);
+      typedArraySet(combined, this._pending, 0);
+      typedArraySet(combined, bytes, this._pending.length);
+    } else {
+      combined = bytes;
+    }
+    const mod = this.encoding === 'utf16le' ? 2 : 3;
+    const rem = combined.length % mod;
+    let usable = combined.length - rem;
+    // For UTF-16LE, hold back a trailing high surrogate (0xD800..0xDBFF) so
+    // astral characters split across chunks assemble without torn surrogates.
+    if (this.encoding === 'utf16le' && usable >= 2) {
+      const lastUnit = combined[usable - 2] | (combined[usable - 1] << 8);
+      if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+        usable -= 2;
+      }
+    }
+    const leftover = combined.length - usable;
+    this._pending =
+      leftover > 0
+        ? new Uint8ArrayCtor(P.safeUint8Subarray(combined, usable))
+        : new Uint8ArrayCtor(0);
+    if (usable === 0) return '';
+    return Buffer.from(
+      P.typedArrayBufferGet(combined),
+      P.typedArrayByteOffsetGet(combined),
+      usable,
+    ).toString(this.encoding);
+  };
+
+  StringDecoder.prototype.end = function end(buf) {
+    let out = '';
+    if (buf !== undefined) out += this.write(buf);
+    if (this.encoding === 'utf8') {
+      out += textDecoderDecode(this._td, new Uint8ArrayCtor(0), { stream: false });
+    } else if (this._pending.length > 0) {
+      const tail = this._pending;
+      this._pending = new Uint8ArrayCtor(0);
+      if (this.encoding === 'base64' || this.encoding === 'base64url') {
+        out += Buffer.from(
+          P.typedArrayBufferGet(tail),
+          P.typedArrayByteOffsetGet(tail),
+          tail.byteLength,
+        ).toString(this.encoding);
+      } else if (this.encoding === 'utf16le' && tail.length >= 2) {
+        out += Buffer.from(
+          P.typedArrayBufferGet(tail),
+          P.typedArrayByteOffsetGet(tail),
+          tail.length & ~1,
+        ).toString('utf16le');
+      }
+    }
+    return out;
+  };
 
   const stringDecoderModule = {
     StringDecoder,

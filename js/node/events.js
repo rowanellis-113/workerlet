@@ -1,13 +1,16 @@
 // workerlet node:events implementation (PROTO-ISO-01).
 
-export function createEventsModule(P) {
+export function createEventsModule(P, utilModule) {
   const {
     Symbol: SymbolCtor,
     Promise: PromiseCtor,
+    WeakMap: WeakMapCtor,
     TypeError: TypeErrorCtor,
     RangeError: RangeErrorCtor,
     Error: ErrorCtor,
+    AbortSignal: AbortSignalCtor,
     objectCreate,
+    objectDefineProperty,
     objectKeys,
     objectGetOwnPropertySymbols,
     arrayPush,
@@ -16,20 +19,47 @@ export function createEventsModule(P) {
     arraySplice,
     arrayConcat,
     reflectApply,
+    weakMapGet,
+    weakMapSet,
+    weakMapHas,
     createNodeError,
+    invalidArgType,
   } = P;
 
   const errorMonitor = SymbolCtor.for('events.errorMonitor');
   const captureRejectionSymbol = SymbolCtor.for('nodejs.rejection');
+  const eventTargetMaxListeners = new WeakMapCtor();
+  let defaultMaxListenersValue = 10;
 
   function checkListener(listener) {
     if (typeof listener !== 'function') {
+      throw invalidArgType('listener', 'function', listener);
+    }
+  }
+
+  function validateMaxListeners(n, name) {
+    if (typeof n !== 'number') {
+      throw invalidArgType(name, 'number', n);
+    }
+    if (P.numberIsNaN(n) || n < 0) {
       throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "listener" argument must be of type function.',
-        TypeErrorCtor,
+        'ERR_OUT_OF_RANGE',
+        `The value of "${name}" is out of range. It must be a non-negative number. Received ${n}`,
+        RangeErrorCtor,
       );
     }
+  }
+
+  function formatUnhandledErrorContext(er) {
+    if (typeof er === 'string') return `'${er}'`;
+    if (utilModule && typeof utilModule.inspect === 'function') {
+      try {
+        return utilModule.inspect(er);
+      } catch {
+        // Fall back to Object.prototype.toString when custom inspect throws.
+      }
+    }
+    return P.objectToString(er);
   }
 
   function EventEmitter(opts) {
@@ -37,7 +67,17 @@ export function createEventsModule(P) {
   }
 
   EventEmitter.EventEmitter = EventEmitter;
-  EventEmitter.defaultMaxListeners = 10;
+  objectDefineProperty(EventEmitter, 'defaultMaxListeners', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      return defaultMaxListenersValue;
+    },
+    set(v) {
+      validateMaxListeners(v, 'defaultMaxListeners');
+      defaultMaxListenersValue = v;
+    },
+  });
   EventEmitter.errorMonitor = errorMonitor;
   EventEmitter.captureRejectionSymbol = captureRejectionSymbol;
   EventEmitter.captureRejections = false;
@@ -49,7 +89,10 @@ export function createEventsModule(P) {
     }
     this._maxListeners = this._maxListeners || undefined;
     if (opts && opts.captureRejections !== undefined) {
-      this._captureRejections = !!opts.captureRejections;
+      if (typeof opts.captureRejections !== 'boolean') {
+        throw invalidArgType('options.captureRejections', 'boolean', opts.captureRejections);
+      }
+      this._captureRejections = opts.captureRejections;
     }
   };
 
@@ -58,13 +101,7 @@ export function createEventsModule(P) {
   EventEmitter.prototype._maxListeners = undefined;
 
   EventEmitter.prototype.setMaxListeners = function setMaxListeners(n) {
-    if (typeof n !== 'number' || n < 0 || P.numberIsNaN(n)) {
-      throw createNodeError(
-        'ERR_OUT_OF_RANGE',
-        'The value of "n" is out of range.',
-        RangeErrorCtor,
-      );
-    }
+    validateMaxListeners(n, 'n');
     this._maxListeners = n;
     return this;
   };
@@ -73,6 +110,33 @@ export function createEventsModule(P) {
     if (this._maxListeners === undefined) return EventEmitter.defaultMaxListeners;
     return this._maxListeners;
   };
+
+  function addCatch(that, promise, type, args) {
+    if (!that._captureRejections && !EventEmitter.captureRejections) return;
+    if (promise !== null && (typeof promise === 'object' || typeof promise === 'function')) {
+      const then = promise.then;
+      if (typeof then === 'function') {
+        reflectApply(then, promise, [
+          undefined,
+          (err) => {
+            P.queueMicrotask(() => {
+              if (typeof that[captureRejectionSymbol] === 'function') {
+                reflectApply(that[captureRejectionSymbol], that, [err, type, ...args]);
+              } else {
+                const prev = that._captureRejections;
+                that._captureRejections = false;
+                try {
+                  that.emit('error', err);
+                } finally {
+                  that._captureRejections = prev;
+                }
+              }
+            });
+          },
+        ]);
+      }
+    }
+  }
 
   EventEmitter.prototype.emit = function emit(type, ...args) {
     let doError = type === 'error';
@@ -88,18 +152,24 @@ export function createEventsModule(P) {
     if (doError) {
       const er = args.length > 0 ? args[0] : undefined;
       if (er instanceof ErrorCtor) throw er;
-      const err = new ErrorCtor(`Unhandled error.${er ? ` (${er})` : ''}`);
+      const err = createNodeError(
+        'ERR_UNHANDLED_ERROR',
+        `Unhandled error.${er !== undefined ? ` (${formatUnhandledErrorContext(er)})` : ''}`,
+        ErrorCtor,
+      );
       err.context = er;
       throw err;
     }
     const handler = events[type];
     if (handler === undefined) return false;
     if (typeof handler === 'function') {
-      reflectApply(handler, this, args);
+      const res = reflectApply(handler, this, args);
+      if (res !== undefined && res !== null) addCatch(this, res, type, args);
     } else {
       const listeners = arraySlice(handler);
       for (let i = 0; i < listeners.length; ++i) {
-        reflectApply(listeners[i], this, args);
+        const res = reflectApply(listeners[i], this, args);
+        if (res !== undefined && res !== null) addCatch(this, res, type, args);
       }
     }
     return true;
@@ -210,14 +280,36 @@ export function createEventsModule(P) {
   EventEmitter.prototype.removeAllListeners = function removeAllListeners(type) {
     const events = this._events;
     if (events === undefined) return this;
+    // Fast path when no removeListener listeners are registered.
+    if (events.removeListener === undefined) {
+      if (arguments.length === 0) {
+        this._events = objectCreate(null);
+        this._eventsCount = 0;
+      } else if (events[type] !== undefined) {
+        if (--this._eventsCount === 0) this._events = objectCreate(null);
+        else delete events[type];
+      }
+      return this;
+    }
+    // Slow path: emit 'removeListener' in LIFO order.
     if (arguments.length === 0) {
+      const keys = arrayConcat(objectKeys(events), objectGetOwnPropertySymbols(events));
+      for (let i = 0; i < keys.length; i++) {
+        if (keys[i] === 'removeListener') continue;
+        this.removeAllListeners(keys[i]);
+      }
+      this.removeAllListeners('removeListener');
       this._events = objectCreate(null);
       this._eventsCount = 0;
       return this;
     }
-    if (events[type] !== undefined) {
-      delete events[type];
-      if (--this._eventsCount === 0) this._events = objectCreate(null);
+    const listeners = events[type];
+    if (typeof listeners === 'function') {
+      this.removeListener(type, listeners);
+    } else if (listeners !== undefined) {
+      for (let i = listeners.length - 1; i >= 0; i--) {
+        this.removeListener(type, listeners[i]);
+      }
     }
     return this;
   };
@@ -244,12 +336,26 @@ export function createEventsModule(P) {
     return arraySlice(evlistener);
   };
 
-  EventEmitter.prototype.listenerCount = function listenerCount(type) {
+  EventEmitter.prototype.listenerCount = function listenerCount(type, listener) {
     const events = this._events;
     if (events !== undefined) {
       const evlistener = events[type];
-      if (typeof evlistener === 'function') return 1;
-      if (evlistener !== undefined) return evlistener.length;
+      if (typeof evlistener === 'function') {
+        if (listener !== undefined) {
+          return evlistener === listener || evlistener.listener === listener ? 1 : 0;
+        }
+        return 1;
+      }
+      if (evlistener !== undefined) {
+        if (listener !== undefined) {
+          let count = 0;
+          for (let i = 0; i < evlistener.length; i++) {
+            if (evlistener[i] === listener || evlistener[i].listener === listener) count++;
+          }
+          return count;
+        }
+        return evlistener.length;
+      }
     }
     return 0;
   };
@@ -270,13 +376,39 @@ export function createEventsModule(P) {
     return [];
   };
 
+  EventEmitter.getMaxListeners = function getMaxListeners(emitterOrTarget) {
+    if (emitterOrTarget && typeof emitterOrTarget.getMaxListeners === 'function') {
+      return emitterOrTarget.getMaxListeners();
+    }
+    if (emitterOrTarget && typeof emitterOrTarget.addEventListener === 'function') {
+      if (weakMapHas(eventTargetMaxListeners, emitterOrTarget)) {
+        return weakMapGet(eventTargetMaxListeners, emitterOrTarget);
+      }
+      if (AbortSignalCtor && emitterOrTarget instanceof AbortSignalCtor) {
+        return 0;
+      }
+      return EventEmitter.defaultMaxListeners;
+    }
+    throw invalidArgType('emitterOrTarget', 'EventEmitter or EventTarget', emitterOrTarget);
+  };
+
   EventEmitter.setMaxListeners = function setMaxListeners(
     n = EventEmitter.defaultMaxListeners,
     ...targets
   ) {
+    validateMaxListeners(n, 'n');
+    if (targets.length === 0) {
+      EventEmitter.defaultMaxListeners = n;
+      return;
+    }
     for (let i = 0; i < targets.length; i++) {
-      if (targets[i] && typeof targets[i].setMaxListeners === 'function') {
-        targets[i].setMaxListeners(n);
+      const target = targets[i];
+      if (target && typeof target.setMaxListeners === 'function') {
+        target.setMaxListeners(n);
+      } else if (target && typeof target.addEventListener === 'function') {
+        weakMapSet(eventTargetMaxListeners, target, n);
+      } else {
+        throw invalidArgType('eventTarget', 'EventEmitter or EventTarget', target);
       }
     }
   };
@@ -442,6 +574,7 @@ export function createEventsModule(P) {
     captureRejectionSymbol,
     listenerCount: EventEmitter.listenerCount,
     getEventListeners: EventEmitter.getEventListeners,
+    getMaxListeners: EventEmitter.getMaxListeners,
     setMaxListeners: EventEmitter.setMaxListeners,
     get defaultMaxListeners() {
       return EventEmitter.defaultMaxListeners;

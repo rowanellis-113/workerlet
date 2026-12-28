@@ -34,7 +34,10 @@ export function initNodeCompatGlobals(native) {
     console: globalConsole,
     setTimeout: intrinsicSetTimeout,
     clearTimeout: intrinsicClearTimeout,
+    setInterval: intrinsicSetInterval,
+    clearInterval: intrinsicClearInterval,
     createNodeError,
+    invalidArgType,
     reflectApply,
   } = P;
 
@@ -98,29 +101,155 @@ export function initNodeCompatGlobals(native) {
     }
   }
 
-  // ---- setImmediate / clearImmediate ----
+  // ---- Node.js Timeout / Immediate wrappers (nodejs_compat mode only) ----
+  function normalizeTimerDelay(delay) {
+    const n = P.Number(delay);
+    if (!P.numberIsFinite(n) || n < 0 || n > 2147483647) return 0;
+    return P.mathTrunc(n);
+  }
+
+  function Timeout(callback, delay, args, isRepeat) {
+    this._callback = callback;
+    this._delay = normalizeTimerDelay(delay);
+    this._args = args;
+    this._repeat = isRepeat ? this._delay : null;
+    this._destroyed = false;
+    this._refed = true;
+    this._id = 0;
+    this._schedule();
+  }
+
+  Timeout.prototype._schedule = function _schedule() {
+    const self = this;
+    if (this._repeat !== null) {
+      this._id = intrinsicSetInterval(() => {
+        if (self._destroyed) return;
+        reflectApply(self._callback, self, self._args);
+      }, this._delay);
+    } else {
+      this._id = intrinsicSetTimeout(() => {
+        if (self._destroyed) return;
+        self._destroyed = true;
+        reflectApply(self._callback, self, self._args);
+      }, this._delay);
+    }
+  };
+
+  Timeout.prototype.hasRef = function hasRef() {
+    return this._refed;
+  };
+
+  Timeout.prototype.ref = function ref() {
+    this._refed = true;
+    return this;
+  };
+
+  Timeout.prototype.unref = function unref() {
+    this._refed = false;
+    return this;
+  };
+
+  Timeout.prototype.refresh = function refresh() {
+    if (this._repeat !== null) {
+      intrinsicClearInterval(this._id);
+    } else {
+      intrinsicClearTimeout(this._id);
+    }
+    this._destroyed = false;
+    this._schedule();
+    return this;
+  };
+
+  Timeout.prototype.close = function close() {
+    clearTimeout(this);
+    return this;
+  };
+
+  Timeout.prototype[P.symToPrimitive] = function toPrimitive() {
+    return this._id;
+  };
+
+  if (P.symDispose) {
+    Timeout.prototype[P.symDispose] = function disposeTimeout() {
+      clearTimeout(this);
+    };
+  }
+
+  function setTimeout(callback, delay, ...args) {
+    if (typeof callback !== 'function') {
+      throw invalidArgType('callback', 'function', callback);
+    }
+    return new Timeout(callback, delay, args, false);
+  }
+
+  function setInterval(callback, delay, ...args) {
+    if (typeof callback !== 'function') {
+      throw invalidArgType('callback', 'function', callback);
+    }
+    return new Timeout(callback, delay, args, true);
+  }
+
+  function clearTimeout(timer) {
+    if (timer == null) return;
+    if (timer instanceof Timeout) {
+      timer._destroyed = true;
+      if (timer._repeat !== null) intrinsicClearInterval(timer._id);
+      else intrinsicClearTimeout(timer._id);
+      return;
+    }
+    if (typeof timer === 'object' && typeof timer._id === 'number') {
+      timer._destroyed = true;
+      intrinsicClearTimeout(timer._id);
+      intrinsicClearInterval(timer._id);
+      return;
+    }
+    const id = P.Number(timer);
+    if (P.numberIsFinite(id)) {
+      intrinsicClearTimeout(id);
+      intrinsicClearInterval(id);
+    }
+  }
+
+  function clearInterval(timer) {
+    clearTimeout(timer);
+  }
+
+  function Immediate(callback, args) {
+    this._destroyed = false;
+    this._refed = true;
+    const self = this;
+    this._id = intrinsicSetTimeout(() => {
+      if (self._destroyed) return;
+      self._destroyed = true;
+      reflectApply(callback, self, args);
+    }, 0);
+  }
+
+  Immediate.prototype.hasRef = function hasRef() {
+    return this._refed;
+  };
+
+  Immediate.prototype.ref = function ref() {
+    this._refed = true;
+    return this;
+  };
+
+  Immediate.prototype.unref = function unref() {
+    this._refed = false;
+    return this;
+  };
+
+  if (P.symDispose) {
+    Immediate.prototype[P.symDispose] = function disposeImmediate() {
+      clearImmediate(this);
+    };
+  }
+
   function setImmediate(callback, ...args) {
     if (typeof callback !== 'function') {
-      throw createNodeError(
-        'ERR_INVALID_ARG_TYPE',
-        'The "callback" argument must be of type function.',
-        TypeErrorCtor,
-      );
+      throw invalidArgType('callback', 'function', callback);
     }
-    const id = intrinsicSetTimeout(() => reflectApply(callback, undefined, args), 0);
-    return {
-      _id: id,
-      _destroyed: false,
-      hasRef() {
-        return !this._destroyed;
-      },
-      ref() {
-        return this;
-      },
-      unref() {
-        return this;
-      },
-    };
+    return new Immediate(callback, args);
   }
 
   function clearImmediate(immediate) {
@@ -185,7 +314,7 @@ export function initNodeCompatGlobals(native) {
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
     });
   }
-  objectDefineProperty(intrinsicSetTimeout, P.symPromisifyCustom, {
+  objectDefineProperty(setTimeout, P.symPromisifyCustom, {
     value: promisifiedSetTimeout,
     writable: true,
     enumerable: false,
@@ -264,8 +393,12 @@ export function initNodeCompatGlobals(native) {
       bare === 'assert/strict' ||
       bare === 'events' ||
       bare === 'module' ||
+      bare === 'path' ||
+      bare === 'path/posix' ||
+      bare === 'path/win32' ||
       bare === 'process' ||
-      bare === 'stream'
+      bare === 'stream' ||
+      bare === 'util/types'
     ) {
       return mod.default;
     }
@@ -456,6 +589,10 @@ export function initNodeCompatGlobals(native) {
     enumerable: true,
     configurable: true,
   });
+  objectDefineProperty(globalThis, 'setTimeout', globalDesc(setTimeout));
+  objectDefineProperty(globalThis, 'clearTimeout', globalDesc(clearTimeout));
+  objectDefineProperty(globalThis, 'setInterval', globalDesc(setInterval));
+  objectDefineProperty(globalThis, 'clearInterval', globalDesc(clearInterval));
   objectDefineProperty(globalThis, 'setImmediate', globalDesc(setImmediate));
   objectDefineProperty(globalThis, 'clearImmediate', globalDesc(clearImmediate));
 
@@ -464,6 +601,10 @@ export function initNodeCompatGlobals(native) {
     bufferModule,
     processModule,
     selectPublicBuiltinExport,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
     setImmediate,
     clearImmediate,
   };

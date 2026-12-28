@@ -22,8 +22,70 @@ export function createUrlAndQsModules(P) {
   const intrinsicEncodeURIComponent = P.encodeURIComponent;
   const intrinsicDecodeURIComponent = P.decodeURIComponent;
 
+  const HEX_CHARS = '0123456789ABCDEF';
+  function pctByte(b) {
+    return '%' + HEX_CHARS[(b >> 4) & 0xf] + HEX_CHARS[b & 0xf];
+  }
+  function isQsNoEscape(c) {
+    return (
+      (c >= 0x30 && c <= 0x39) ||
+      (c >= 0x41 && c <= 0x5a) ||
+      (c >= 0x61 && c <= 0x7a) ||
+      c === 0x21 ||
+      (c >= 0x27 && c <= 0x2a) ||
+      c === 0x2d ||
+      c === 0x2e ||
+      c === 0x5f ||
+      c === 0x7e
+    );
+  }
   function qsEscape(str) {
-    return intrinsicEncodeURIComponent(P.String(str));
+    if (typeof str !== 'string') {
+      if (typeof str === 'object') str = P.String(str);
+      else str = `${str}`;
+    }
+    let out = '';
+    let lastPos = 0;
+    const len = str.length;
+    for (let i = 0; i < len; ++i) {
+      let c = P.stringCharCodeAt(str, i);
+      if (c < 0x80) {
+        if (isQsNoEscape(c)) continue;
+        if (lastPos < i) out += stringSlice(str, lastPos, i);
+        lastPos = i + 1;
+        out += pctByte(c);
+        continue;
+      }
+      if (lastPos < i) out += stringSlice(str, lastPos, i);
+      if (c < 0x800) {
+        lastPos = i + 1;
+        out += pctByte(0xc0 | (c >> 6)) + pctByte(0x80 | (c & 0x3f));
+        continue;
+      }
+      if (c < 0xd800 || c >= 0xe000) {
+        lastPos = i + 1;
+        out +=
+          pctByte(0xe0 | (c >> 12)) +
+          pctByte(0x80 | ((c >> 6) & 0x3f)) +
+          pctByte(0x80 | (c & 0x3f));
+        continue;
+      }
+      ++i;
+      if (i >= len) {
+        throw createNodeError('ERR_INVALID_URI', 'URI malformed', P.URIError);
+      }
+      const c2 = P.stringCharCodeAt(str, i) & 0x3ff;
+      lastPos = i + 1;
+      c = 0x10000 + (((c & 0x3ff) << 10) | c2);
+      out +=
+        pctByte(0xf0 | (c >> 18)) +
+        pctByte(0x80 | ((c >> 12) & 0x3f)) +
+        pctByte(0x80 | ((c >> 6) & 0x3f)) +
+        pctByte(0x80 | (c & 0x3f));
+    }
+    if (lastPos === 0) return str;
+    if (lastPos < len) return out + stringSlice(str, lastPos);
+    return out;
   }
 
   function qsUnescape(str) {
@@ -168,6 +230,7 @@ export function createUrlAndQsModules(P) {
     let resolved = stringStartsWith(filepath, '/') ? filepath : `/${filepath}`;
     // Percent-encode special path characters before setting URL.pathname.
     resolved = stringReplace(resolved, /%/g, '%25');
+    resolved = stringReplace(resolved, /\\/g, '%5C');
     resolved = stringReplace(resolved, /\?/g, '%3F');
     resolved = stringReplace(resolved, /#/g, '%23');
     resolved = stringReplace(resolved, /\r/g, '%0D');
@@ -371,24 +434,36 @@ export function createUrlAndQsModules(P) {
   }
 
   function urlResolve(from, to) {
+    if (typeof from !== 'string') throw P.invalidArgType('from', 'string', from);
+    if (typeof to !== 'string') throw P.invalidArgType('to', 'string', to);
     return new URLCtor(to, from).href;
   }
 
   function urlToHttpOptions(u) {
-    return {
+    let hostname = u.hostname;
+    if (
+      typeof hostname === 'string' &&
+      stringStartsWith(hostname, '[') &&
+      P.stringEndsWith(hostname, ']')
+    ) {
+      hostname = stringSlice(hostname, 1, hostname.length - 1);
+    }
+    const options = {
       protocol: u.protocol,
-      hostname: u.hostname,
+      hostname,
       hash: u.hash,
       search: u.search,
       pathname: u.pathname,
       path: `${u.pathname || ''}${u.search || ''}`,
       href: u.href,
-      port: u.port !== '' ? P.Number(u.port) : undefined,
-      auth:
-        u.username || u.password
-          ? `${intrinsicDecodeURIComponent(u.username)}:${intrinsicDecodeURIComponent(u.password)}`
-          : undefined,
     };
+    if (u.port !== '') {
+      options.port = P.Number(u.port);
+    }
+    if (u.username || u.password) {
+      options.auth = `${intrinsicDecodeURIComponent(u.username)}:${intrinsicDecodeURIComponent(u.password)}`;
+    }
+    return options;
   }
 
   const urlModule = {

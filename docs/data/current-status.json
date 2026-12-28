@@ -4,13 +4,69 @@
     "baseCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
     "branch": "main",
     "buildInputChanges": {},
-    "changeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, and deduplicate immutable source handles, Windows argument quoting, local anchored directory reads, and binding initialization/log redaction helpers.",
+    "changeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, and align nodejs_compat built-in modules against upstream nodejs/node v24.14.0 test/parallel.",
     "headerSHA256": "b01cecec8841e1c792af4c9643ee7629276dcd12c9c789fa433f2576d3792171",
     "inputManifest": "docs/data/runtime-source-manifest.json",
     "kind": "runtime-feature-successor",
     "protocolSHA256": "5731283d7c1569d8193199200888ecedc3d10eae5944a2c61620f8070224ae81",
     "releaseQualificationInherited": false,
     "runtimeInputChanges": {
+      "js/node/assert_decoder.js": {
+        "currentGitObject": "f1c72d41867b89d1a382357403c19ed38eb0c24a",
+        "qualifiedGitObject": "4739ec217b1c8d4b87d650ce0a5814f4684f09cc"
+      },
+      "js/node/buffer.js": {
+        "currentGitObject": "b54cd2ef4747958ed107a672fbd264b70fa18417",
+        "qualifiedGitObject": "0d03e2396a5011cc936441da014395f7b9dc4c30"
+      },
+      "js/node/core_modules.js": {
+        "currentGitObject": "250d77322a6edab688516965fcb0212cfdc8dc6f",
+        "qualifiedGitObject": "1d696c6540223e0e7efe5915cd80174ecfec5b5a"
+      },
+      "js/node/crypto.js": {
+        "currentGitObject": "62328c89a831ab5c7f0a22d23fcc8f60e7ffa2b9",
+        "qualifiedGitObject": "92558180a52abd5a10ae7c2e63267229e94a9f87"
+      },
+      "js/node/events.js": {
+        "currentGitObject": "74ac9a4d8fa5e685e5c42cc2beb8ecf5a08474b6",
+        "qualifiedGitObject": "94333f65c33cd304fbf5caa40a0d32cb925fc97f"
+      },
+      "js/node/globals.js": {
+        "currentGitObject": "b7d20e9dff21449e5780dbfeb26d768f05ad47ab",
+        "qualifiedGitObject": "048bb43c5541e5e7aeba693330baa28d34d59748"
+      },
+      "js/node/misc_modules.js": {
+        "currentGitObject": "8ea06877695e7d2917776e0eb1a16a130f89c162",
+        "qualifiedGitObject": "a821f0cd9715cc013f5552745c37b5ea7ca0c50d"
+      },
+      "js/node/observables.js": {
+        "currentGitObject": "8a2f8283b7e20c1667cb70d868de084ee8aa29c2",
+        "qualifiedGitObject": "448b113889548e771518712f0d3c5fafa21a211c"
+      },
+      "js/node/path.js": {
+        "currentGitObject": "e7138c448f5780866715cb04b4cdf6cea90751ec",
+        "qualifiedGitObject": "bbedaa0d523eac41d10df30e1b858a7677e5784f"
+      },
+      "js/node/primordials.js": {
+        "currentGitObject": "f416a203f016ead47ebe976547d0ab24a46763c3",
+        "qualifiedGitObject": "26782361794423255ffd1ae47c83c371ff135dc3"
+      },
+      "js/node/stream.js": {
+        "currentGitObject": "1808bdfbd20806aad91c0d2d27ae34e3c178640e",
+        "qualifiedGitObject": "cece1bf2bf2903ec777742b89fb22d9b5baf7681"
+      },
+      "js/node/url_qs.js": {
+        "currentGitObject": "51c0f38f8c0e8faa055cef58526bf7dca2b5c4d2",
+        "qualifiedGitObject": "8490edbd2bbac7151f1d17a56bbba57eaba92096"
+      },
+      "js/node/util.js": {
+        "currentGitObject": "eb0d691d3f5e366944c6b81006e4d8de766dbbbd",
+        "qualifiedGitObject": "077a20eaf97cbf78ddb92efe365cb4bdbc94053a"
+      },
+      "js/node/zlib.js": {
+        "currentGitObject": "45acce64d35735155142b17cc4ccdfe51c3cfb0e",
+        "qualifiedGitObject": "d5618058ae6abf3ef9ef04661a438d76add0c5f8"
+      },
       "src/common/win32_compat.h": {
         "currentGitObject": "a4443aae86eb3af31ff7f6dd31808334d68a95a1",
         "qualifiedGitObject": "96730e627dd067e9302f3964804f6762a5c2219d"
@@ -491,7 +547,7 @@
     "version": "0.7.2"
   },
   "schema": 1,
-  "sourceChangeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, and deduplicate immutable source handles, Windows argument quoting, local anchored directory reads, and binding initialization/log redaction helpers.",
+  "sourceChangeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, and align nodejs_compat built-in modules against upstream nodejs/node v24.14.0 test/parallel.",
   "stable": {
     "assets": [
       {

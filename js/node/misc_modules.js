@@ -90,9 +90,16 @@ export function createMiscModules(P, native, globalsState) {
   };
 
   // ---- node:net (pure IP validators; sockets fail-closed) ----
+  function coerceIpInput(input) {
+    if (typeof input === 'string') return input;
+    if (input === null || input === undefined) return '';
+    return P.String(input);
+  }
+
   function isIPv4(input) {
-    if (typeof input !== 'string' || input.length < 7 || input.length > 15) return false;
-    const parts = stringSplit(input, '.');
+    const str = coerceIpInput(input);
+    if (str.length < 7 || str.length > 15) return false;
+    const parts = stringSplit(str, '.');
     if (parts.length !== 4) return false;
     for (let i = 0; i < 4; i++) {
       const part = parts[i];
@@ -119,23 +126,46 @@ export function createMiscModules(P, native, globalsState) {
     return true;
   }
 
+  function isValidZoneId(zone) {
+    if (zone.length === 0) return false;
+    for (let i = 0; i < zone.length; i++) {
+      const cc = stringCharCodeAt(zone, i);
+      const ok =
+        (cc >= 48 && cc <= 57) ||
+        (cc >= 65 && cc <= 90) ||
+        (cc >= 97 && cc <= 122) ||
+        cc === 45 ||
+        cc === 46 ||
+        cc === 95;
+      if (!ok) return false;
+    }
+    return true;
+  }
+
   function isIPv6(input) {
-    if (typeof input !== 'string' || input.length < 2) return false;
-    const zoneIdx = stringIndexOf(input, '%');
+    const str = coerceIpInput(input);
+    if (str.length < 2) return false;
+    const zoneIdx = stringIndexOf(str, '%');
     if (zoneIdx >= 0) {
-      if (zoneIdx === input.length - 1 || stringIndexOf(input, '%', zoneIdx + 1) !== -1) {
+      const zone = P.stringSlice(str, zoneIdx + 1);
+      if (!isValidZoneId(zone)) return false;
+    }
+    const addr = zoneIdx >= 0 ? P.stringSlice(str, 0, zoneIdx) : str;
+    if (addr.length < 2) return false;
+    const doubleColon = stringIndexOf(addr, '::');
+    if (doubleColon !== -1) {
+      if (stringIndexOf(addr, '::', doubleColon + 2) !== -1) return false;
+      if (doubleColon > 0 && stringCharCodeAt(addr, doubleColon - 1) === 58) return false;
+      if (doubleColon + 2 < addr.length && stringCharCodeAt(addr, doubleColon + 2) === 58) {
         return false;
       }
     }
-    const addr = zoneIdx >= 0 ? P.stringSlice(input, 0, zoneIdx) : input;
-    const doubleColon = stringIndexOf(addr, '::');
-    if (doubleColon !== -1 && stringIndexOf(addr, '::', doubleColon + 2) !== -1) return false;
     const halves = doubleColon !== -1 ? stringSplit(addr, '::') : [addr];
     const left = halves[0].length > 0 ? stringSplit(halves[0], ':') : [];
     const right = halves.length === 2 && halves[1].length > 0 ? stringSplit(halves[1], ':') : [];
     let groups = 0;
     for (let i = 0; i < left.length; i++) {
-      if (i === left.length - 1 && right.length === 0 && stringIndexOf(left[i], '.') !== -1) {
+      if (doubleColon === -1 && i === left.length - 1 && stringIndexOf(left[i], '.') !== -1) {
         if (!isIPv4(left[i])) return false;
         groups += 2;
       } else {

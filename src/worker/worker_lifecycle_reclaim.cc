@@ -45,6 +45,7 @@ int WorkerRuntime::interrupt_handler(JSContext*, void* opaque) {
     if (self->interrupted_request_id_ != 0) {
         if (self->current_token_ &&
             self->interrupted_request_id_ == self->current_token_->request_id &&
+            !self->current_token_->http_failed_hard && self->current_token_->deadline_ns != 0 &&
             self->ctx_ != nullptr && !JS_IsHardUnwindActive(JS_GetRuntime(self->ctx_))) {
             return 1;
         }

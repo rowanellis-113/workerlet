@@ -1191,10 +1191,16 @@ JSValue WorkerRuntime::js_in_top_level_eval(JSContext* ctx, JSValueConst, int, J
 JSValue WorkerRuntime::js_suppress_promise_hooks(JSContext* ctx, JSValueConst, int argc,
                                                  JSValueConst* argv) {
     WorkerRuntime* self = g_worker;
-    if (self != NULL && ctx == self->ctx_ && self->node_compat_) {
-        self->node_compat_->set_suppress_promise_hooks(argc > 0 && JS_ToBool(ctx, argv[0]) > 0);
+    if (self == NULL || ctx != self->ctx_ || !self->node_compat_ ||
+        !self->node_compat_->has_active_promise_hooks()) {
+        return JS_FALSE;
     }
-    return JS_UNDEFINED;
+    const bool enable = argc > 0 && JS_ToBool(ctx, argv[0]) > 0;
+    if (enable && argc >= 2 && !self->has_default_promise_species(ctx, argv[1])) {
+        return JS_FALSE;
+    }
+    self->node_compat_->set_suppress_promise_hooks(enable);
+    return JS_TRUE;
 }
 
 JSValue WorkerRuntime::js_register_binding_init_stats(JSContext* ctx, JSValueConst, int argc,

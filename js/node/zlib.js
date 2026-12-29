@@ -332,6 +332,18 @@ export function initNodeZlibModule(P, native, globalsState) {
     if (chunkSizeOpt !== undefined) {
       chunkSize = checkFiniteRange(chunkSizeOpt, 'options.chunkSize', 64, undefined);
     }
+    for (const hwmKey of ['highWaterMark', 'readableHighWaterMark', 'writableHighWaterMark']) {
+      const hwm = own(hwmKey);
+      if (hwm !== undefined && hwm !== null) {
+        if (!numberIsInteger(hwm) || hwm < 0) {
+          throw createNodeError(
+            'ERR_INVALID_ARG_VALUE',
+            `The argument 'options.${hwmKey}' is invalid. Received ${hwm}`,
+            TypeErrorCtor,
+          );
+        }
+      }
+    }
     const flushOpt = own('flush');
     if (flushOpt !== undefined) {
       flush = validateFlushArg(flushOpt, 'options.flush', mode);

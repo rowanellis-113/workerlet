@@ -89,7 +89,14 @@ export function initNodeObservablesModules(P, native, globalTimers) {
 
   function currentExecutionAsyncResource() {
     const st = getHookState(false);
-    if (!st || st.resourceStack.length === 0) return {};
+    if (!st || st.resourceStack.length <= 1) {
+      const activeTimer =
+        typeof globalTimers.getCurrentTimerResource === 'function'
+          ? globalTimers.getCurrentTimerResource()
+          : null;
+      if (activeTimer !== null) return activeTimer;
+      if (!st || st.resourceStack.length === 0) return {};
+    }
     return st.resourceStack[st.resourceStack.length - 1];
   }
 

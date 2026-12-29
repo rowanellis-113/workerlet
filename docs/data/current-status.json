@@ -61,11 +61,11 @@
         "qualifiedGitObject": "92558180a52abd5a10ae7c2e63267229e94a9f87"
       },
       "js/node/events.js": {
-        "currentGitObject": "7f6570d7e70d2d73c0cc7d5f01de9b791a6d9c3d",
+        "currentGitObject": "e1f76fa97a8bec420292c7d2ef3883dc720eedd9",
         "qualifiedGitObject": "94333f65c33cd304fbf5caa40a0d32cb925fc97f"
       },
       "js/node/globals.js": {
-        "currentGitObject": "fc1bc7329cbccb0955ef7f1f948fbdd8265824e5",
+        "currentGitObject": "648e612c6acfd8c9ae031cc371de8aad9069e645",
         "qualifiedGitObject": "048bb43c5541e5e7aeba693330baa28d34d59748"
       },
       "js/node/misc_modules.js": {
@@ -73,7 +73,7 @@
         "qualifiedGitObject": "a821f0cd9715cc013f5552745c37b5ea7ca0c50d"
       },
       "js/node/observables.js": {
-        "currentGitObject": "e9e5e9942352fcd7c44f97a6f37dc7fe10759d44",
+        "currentGitObject": "a1aab27bac906478b5deaa1df63360867c30002e",
         "qualifiedGitObject": "448b113889548e771518712f0d3c5fafa21a211c"
       },
       "js/node/path.js": {
@@ -81,7 +81,7 @@
         "qualifiedGitObject": "bbedaa0d523eac41d10df30e1b858a7677e5784f"
       },
       "js/node/perf_hooks.js": {
-        "currentGitObject": "a0b01f6bb0b697a4ef1e257bb4a0374c97881997",
+        "currentGitObject": "490ba40adf330af754cc764e93378a161574e23e",
         "qualifiedGitObject": null
       },
       "js/node/primordials.js": {
@@ -121,7 +121,7 @@
         "qualifiedGitObject": "077a20eaf97cbf78ddb92efe365cb4bdbc94053a"
       },
       "js/node/zlib.js": {
-        "currentGitObject": "ca5c0464ec684d9ed4ccaa13f147658374c08896",
+        "currentGitObject": "c4a950d8779c2872df8d3d4c1c0c787822393155",
         "qualifiedGitObject": "d5618058ae6abf3ef9ef04661a438d76add0c5f8"
       },
       "src/common/win32_compat.h": {
@@ -157,11 +157,11 @@
         "qualifiedGitObject": "4cbb14bd9c5dd17ce19a88be53a2a249767d311c"
       },
       "src/worker/node_compat.cc": {
-        "currentGitObject": "a10b224370b9413a7d6fa5833e58b45ae01b1612",
+        "currentGitObject": "930b25ba87ce98da2bff6c4eee74b83ffef6a9e2",
         "qualifiedGitObject": "a6dfaada7839e45e053cee02c1d7e81a4c2a8aa0"
       },
       "src/worker/node_compat.h": {
-        "currentGitObject": "8c0488e337f491e4173b63bfaf2877656c460f49",
+        "currentGitObject": "fd21207d37e8660d6a2d6e73eb37b1c7e0631682",
         "qualifiedGitObject": "c7e9722e3feb54024152242861339546a9dcf3b5"
       },
       "src/worker/node_crypto.cc": {

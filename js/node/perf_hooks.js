@@ -1266,8 +1266,5 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
     constants,
   };
   perfHooksModule.default = perfHooksModule;
-  return {
-    __proto__: null,
-    'node:perf_hooks': perfHooksModule,
-  };
+  return perfHooksModule;
 }

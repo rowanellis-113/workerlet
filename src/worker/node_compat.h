@@ -143,6 +143,7 @@ class WorkerNodeCompatState {
         kSliceCount,
     };
     bool slice_loaded_[kSliceCount] = {};
+    bool slice_loading_[kSliceCount] = {};
 
     // Canonical "node:<name>" -> module exports JSValue (owned).
     std::unordered_map<std::string, JSValue> module_cache_;

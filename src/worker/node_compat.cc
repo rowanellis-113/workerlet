@@ -1272,6 +1272,18 @@ JSValue WorkerNodeCompatState::eval_bytecode_slice_export(JSContext* ctx, const 
     if (JS_IsException(eval_res)) {
         return JS_EXCEPTION;
     }
+    // PR33-P0-1: QuickJS js_evaluate_module() catches synchronous module
+    // evaluation errors (including js_heap_limit OOM) into a rejected Promise
+    // rather than returning JS_EXCEPTION. Propagate that rejection so callers
+    // never swallow OOM or poison the lazy slice cache.
+    if (JS_IsObject(eval_res) && JS_PromiseState(ctx, eval_res) == JS_PROMISE_REJECTED) {
+        JSValue reason = JS_PromiseResult(ctx, eval_res);
+        JS_FreeValue(ctx, eval_res);
+        if (JS_IsNull(reason)) {
+            return JS_ThrowOutOfMemory(ctx);
+        }
+        return JS_Throw(ctx, reason);
+    }
     JS_FreeValue(ctx, eval_res);
     JSValue ns = JS_GetModuleNamespace(ctx, def);
     if (JS_IsException(ns))
@@ -1451,7 +1463,7 @@ bool WorkerNodeCompatState::ensure_slice_loaded(JSContext* ctx, const std::strin
         &workerlet__node_compat_observables_size, "initNodeObservablesModules", nullptr};
     static const SliceDescriptor kEventsSlice{kSliceEvents, workerlet__node_compat_events,
                                               &workerlet__node_compat_events_size,
-                                              "initNodeEventsModule", nullptr};
+                                              "initNodeEventsModule", "node:events"};
     static const SliceDescriptor kUrlSlice{kSliceUrl, workerlet__node_compat_url,
                                            &workerlet__node_compat_url_size, "initNodeUrlModules",
                                            nullptr};
@@ -1460,7 +1472,7 @@ bool WorkerNodeCompatState::ensure_slice_loaded(JSContext* ctx, const std::strin
         &workerlet__node_compat_assert_decoder_size, "initNodeAssertDecoderModules", nullptr};
     static const SliceDescriptor kPerfHooksSlice{kSlicePerfHooks, workerlet__node_compat_perf_hooks,
                                                  &workerlet__node_compat_perf_hooks_size,
-                                                 "initNodePerfHooksModule", nullptr};
+                                                 "initNodePerfHooksModule", "node:perf_hooks"};
     static const SliceDescriptor kMiscSlice{kSliceMisc, workerlet__node_compat_misc,
                                             &workerlet__node_compat_misc_size,
                                             "initNodeMiscModules", nullptr};
@@ -1511,10 +1523,30 @@ bool WorkerNodeCompatState::ensure_slice_loaded(JSContext* ctx, const std::strin
     if (slice_loaded_[desc->id]) {
         return module_cache_.find(canonical_name) != module_cache_.end();
     }
+    if (slice_loading_[desc->id]) {
+        return false;
+    }
     if (desc->id == kSliceStream && !ensure_slice_loaded(ctx, "node:events")) {
         return false;
     }
-    slice_loaded_[desc->id] = true;
+
+    // PR33-P0-1 / PR33-P1-1: Guard against re-entrant slice loading and
+    // suppress user async_hooks promise callbacks while evaluating internal
+    // ESM bytecode slices (js_evaluate_module allocates internal Promises).
+    struct SliceLoadScope {
+        bool& loading_flag;
+        bool& suppress_hooks;
+        bool prev_suppress;
+        SliceLoadScope(bool& loading, bool& suppress)
+            : loading_flag(loading), suppress_hooks(suppress), prev_suppress(suppress) {
+            loading_flag = true;
+            suppress_hooks = true;
+        }
+        ~SliceLoadScope() {
+            loading_flag = false;
+            suppress_hooks = prev_suppress;
+        }
+    } load_scope(slice_loading_[desc->id], suppress_promise_hooks_);
 
     JSValue init_fn = eval_bytecode_slice_export(ctx, desc->bytes, *desc->size, desc->export_name);
     if (JS_IsException(init_fn) || !JS_IsFunction(ctx, init_fn)) {
@@ -1531,26 +1563,55 @@ bool WorkerNodeCompatState::ensure_slice_loaded(JSContext* ctx, const std::strin
 
     if (desc->single_module_name != nullptr) {
         module_cache_[desc->single_module_name] = result;
+        slice_loaded_[desc->id] = true;
         return module_cache_.find(canonical_name) != module_cache_.end();
     }
 
     JSPropertyEnum* props = nullptr;
     uint32_t count = 0;
-    if (JS_GetOwnPropertyNames(ctx, &props, &count, result,
-                               JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
-        for (uint32_t i = 0; i < count; ++i) {
-            const char* key = JS_AtomToCString(ctx, props[i].atom);
-            if (key) {
-                JSValue val = JS_GetProperty(ctx, result, props[i].atom);
-                if (!JS_IsException(val)) {
-                    module_cache_[key] = val;
-                }
-                JS_FreeCString(ctx, key);
-            }
-        }
-        JS_FreePropertyEnum(ctx, props, count);
+    if (JS_GetOwnPropertyNames(ctx, &props, &count, result, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) <
+        0) {
+        JS_FreeValue(ctx, result);
+        return false;
     }
+
+    std::vector<std::pair<std::string, JSValue>> staged;
+    staged.reserve(count);
+    bool ok = true;
+    for (uint32_t i = 0; i < count; ++i) {
+        const char* key = JS_AtomToCString(ctx, props[i].atom);
+        if (!key) {
+            ok = false;
+            break;
+        }
+        JSValue val = JS_GetProperty(ctx, result, props[i].atom);
+        if (JS_IsException(val)) {
+            JS_FreeCString(ctx, key);
+            ok = false;
+            break;
+        }
+        staged.emplace_back(key, val);
+        JS_FreeCString(ctx, key);
+    }
+    JS_FreePropertyEnum(ctx, props, count);
     JS_FreeValue(ctx, result);
+
+    if (!ok || staged.empty()) {
+        for (auto& kv : staged) {
+            JS_FreeValue(ctx, kv.second);
+        }
+        return false;
+    }
+    for (auto& kv : staged) {
+        auto prev = module_cache_.find(kv.first);
+        if (prev != module_cache_.end()) {
+            JS_FreeValue(ctx, prev->second);
+            prev->second = kv.second;
+        } else {
+            module_cache_.emplace(std::move(kv.first), kv.second);
+        }
+    }
+    slice_loaded_[desc->id] = true;
     return module_cache_.find(canonical_name) != module_cache_.end();
 }
 
@@ -1563,7 +1624,7 @@ JSValue WorkerNodeCompatState::get_builtin_module_object(JSContext* ctx, const c
         return JS_UNDEFINED;
     }
     if (!ensure_slice_loaded(ctx, canonical)) {
-        return JS_UNDEFINED;
+        return JS_HasException(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
     }
     auto it = module_cache_.find(canonical);
     if (it == module_cache_.end())

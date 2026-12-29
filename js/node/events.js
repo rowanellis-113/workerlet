@@ -706,25 +706,22 @@ export function initNodeEventsModule(P, native, globalsState) {
   }
 
   return {
-    __proto__: null,
-    'node:events': {
-      default: EventEmitter,
-      EventEmitter,
-      EventEmitterAsyncResource,
-      once: EventEmitter.once,
-      on: EventEmitter.on,
-      errorMonitor,
-      captureRejectionSymbol,
-      listenerCount: EventEmitter.listenerCount,
-      getEventListeners: EventEmitter.getEventListeners,
-      getMaxListeners: EventEmitter.getMaxListeners,
-      setMaxListeners: EventEmitter.setMaxListeners,
-      get defaultMaxListeners() {
-        return EventEmitter.defaultMaxListeners;
-      },
-      set defaultMaxListeners(v) {
-        EventEmitter.defaultMaxListeners = v;
-      },
+    default: EventEmitter,
+    EventEmitter,
+    EventEmitterAsyncResource,
+    once: EventEmitter.once,
+    on: EventEmitter.on,
+    errorMonitor,
+    captureRejectionSymbol,
+    listenerCount: EventEmitter.listenerCount,
+    getEventListeners: EventEmitter.getEventListeners,
+    getMaxListeners: EventEmitter.getMaxListeners,
+    setMaxListeners: EventEmitter.setMaxListeners,
+    get defaultMaxListeners() {
+      return EventEmitter.defaultMaxListeners;
+    },
+    set defaultMaxListeners(v) {
+      EventEmitter.defaultMaxListeners = v;
     },
   };
 }

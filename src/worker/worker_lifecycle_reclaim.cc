@@ -43,6 +43,12 @@ int WorkerRuntime::interrupt_handler(JSContext*, void* opaque) {
         return 0;
     }
     if (self->interrupted_request_id_ != 0) {
+        if (self->current_token_ &&
+            self->interrupted_request_id_ == self->current_token_->request_id &&
+            !self->current_token_->http_failed_hard && self->current_token_->deadline_ns != 0 &&
+            self->ctx_ != nullptr && !JS_IsHardUnwindActive(JS_GetRuntime(self->ctx_))) {
+            return 1;
+        }
         return 0;
     }
     RequestToken* token = self->current_token_;
@@ -193,6 +199,39 @@ int WorkerRuntime::job_capture_hook(JSContext*, void* opaque, void** out_job_con
     return 0;
 }
 
+namespace {
+inline bool is_tagged_job_envelope(void* p) {
+    return (reinterpret_cast<uintptr_t>(p) & static_cast<uintptr_t>(1)) != 0;
+}
+inline WorkerNodeCompatState::PromiseJobEnvelope* untag_job_envelope(void* p) {
+    return reinterpret_cast<WorkerNodeCompatState::PromiseJobEnvelope*>(
+        reinterpret_cast<uintptr_t>(p) & ~static_cast<uintptr_t>(1));
+}
+inline void* tag_job_envelope(WorkerNodeCompatState::PromiseJobEnvelope* env) {
+    return reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(env) | static_cast<uintptr_t>(1));
+}
+inline RequestToken* unwrap_job_token(void* job_context) {
+    if (!job_context)
+        return nullptr;
+    if (is_tagged_job_envelope(job_context))
+        return untag_job_envelope(job_context)->token;
+    return static_cast<RequestToken*>(job_context);
+}
+} // namespace
+
+int WorkerRuntime::promise_job_capture_hook(JSContext* ctx, void* opaque, void** out_job_context) {
+    const int rc = job_capture_hook(ctx, opaque, out_job_context);
+    WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
+    if (rc == 0 && self && self->node_compat_ && self->node_compat_->has_active_promise_hooks()) {
+        RequestToken* tok = static_cast<RequestToken*>(*out_job_context);
+        auto* env = self->node_compat_->capture_promise_job_envelope(ctx, tok);
+        if (env) {
+            *out_job_context = tag_job_envelope(env);
+        }
+    }
+    return rc;
+}
+
 int WorkerRuntime::async_job_capture_hook(JSContext*, void* opaque, void** out_job_context) {
     WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
     *out_job_context = NULL;
@@ -217,6 +256,17 @@ void* WorkerRuntime::job_enter_hook(JSContext*, void* job_context, void* opaque)
     return previous;
 }
 
+void* WorkerRuntime::promise_job_enter_hook(JSContext* ctx, void* job_context, void* opaque) {
+    WorkerNodeCompatState::PromiseJobEnvelope* env =
+        is_tagged_job_envelope(job_context) ? untag_job_envelope(job_context) : nullptr;
+    void* previous = job_enter_hook(ctx, env ? env->token : job_context, opaque);
+    WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
+    if (self && self->node_compat_) {
+        self->node_compat_->on_job_enter(ctx, env);
+    }
+    return previous;
+}
+
 void WorkerRuntime::job_leave_hook(JSContext*, void* previous_context, void* opaque) {
     WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
     if (self) {
@@ -224,9 +274,28 @@ void WorkerRuntime::job_leave_hook(JSContext*, void* previous_context, void* opa
     }
 }
 
+void WorkerRuntime::promise_job_leave_hook(JSContext* ctx, void* previous_context, void* opaque) {
+    WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
+    if (self && self->node_compat_) {
+        self->node_compat_->on_job_leave(ctx);
+    }
+    job_leave_hook(ctx, previous_context, opaque);
+}
+
 void WorkerRuntime::job_release_hook(void* job_context, void* opaque) {
     WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
-    RequestToken* token = static_cast<RequestToken*>(job_context);
+    RequestToken* token = nullptr;
+    if (is_tagged_job_envelope(job_context)) {
+        auto* env = untag_job_envelope(job_context);
+        token = env->token;
+        if (self && self->node_compat_) {
+            self->node_compat_->release_promise_job_envelope(env);
+        } else {
+            delete env;
+        }
+    } else {
+        token = static_cast<RequestToken*>(job_context);
+    }
     if (self && token != NULL) {
         token->job_refs -= 1;
         self->release_token(token);
@@ -291,7 +360,7 @@ bool WorkerRuntime::promise_scope_matches(JSContext*, void* context, void* job_c
                                           void* opaque) {
     const PromiseCreationScope* scope = static_cast<PromiseCreationScope*>(context);
     const WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
-    const RequestToken* other = job_context ? static_cast<RequestToken*>(job_context)
+    const RequestToken* other = job_context ? unwrap_job_token(job_context)
                                 : self      ? self->current_token_
                                             : nullptr;
     return scope && scope->token && other &&
@@ -340,7 +409,7 @@ uint64_t WorkerRuntime::connection_execution_deadline() const {
 }
 
 bool WorkerRuntime::connection_job_can_run(JSContext*, void* context, void* opaque) {
-    const RequestToken* token = static_cast<RequestToken*>(context);
+    const RequestToken* token = unwrap_job_token(context);
     if (!token)
         return true;
     if (token->hard_terminated || token->connection_jobs_revoked)
@@ -805,7 +874,7 @@ bool WorkerRuntime::match_request_token_context(void* ctx_data, void* predicate_
     if (!ctx_data || !target) {
         return false;
     }
-    return ctx_data == target;
+    return unwrap_job_token(ctx_data) == target;
 }
 
 bool WorkerRuntime::match_request_token_subscriber(void* sub_origin, void* predicate_opaque) {
@@ -846,7 +915,7 @@ int WorkerRuntime::user_job_hard_unwind_hook(JSContext* ctx, void* job_ctx,
         }
         return JS_JOB_UNWIND_STOP;
     }
-    RequestToken* token = job_ctx ? static_cast<RequestToken*>(job_ctx) : self->current_token_;
+    RequestToken* token = job_ctx ? unwrap_job_token(job_ctx) : self->current_token_;
     if (token) {
         const uint64_t req_id = token->request_id;
         const bool is_deadline_interrupt = self->interrupted_request_id_ == req_id;
@@ -1436,8 +1505,7 @@ void WorkerRuntime::reclaim_settled_tokens() {
                     (defer_reclaim_while_live(token) || token->refs < prev_reclaim_refs ||
                      token->reclaim_grace)) ||
                    (token->terminal && reclaim_settle_window_open(token) &&
-                    (token->reclaim_grace ||
-                     JS_IsJobPendingWithContext(JS_GetRuntime(ctx_), token) ||
+                    (token->reclaim_grace || is_job_pending_for_token(token) ||
                      token->refs < prev_reclaim_refs))) {
             if (token->reclaim_grace) {
                 // §7.4: the first reclaim after a settle or cancel
@@ -1479,8 +1547,7 @@ void WorkerRuntime::reclaim_settled_tokens() {
                              static_cast<unsigned long long>(token->request_id),
                              static_cast<unsigned long long>(token->refs), token->terminal ? 1 : 0,
                              token->job_refs, token->async_refs,
-                             JS_IsJobPendingWithContext(JS_GetRuntime(ctx_), token) ? 1 : 0,
-                             static_cast<void*>(token));
+                             is_job_pending_for_token(token) ? 1 : 0, static_cast<void*>(token));
             }
             enter_poison(token->terminal ? "terminal continuation leak"
                                          : "detached resource after response end");
@@ -1531,6 +1598,19 @@ bool WorkerRuntime::reclaim_settle_window_open(const RequestToken* token) const 
 // for both hard and soft reclaims; the poison then lands before the
 // timer fires and the terminalized token makes the continuation's
 // capability call throw (require_active_request).
+bool WorkerRuntime::is_job_pending_for_token(const RequestToken* token) const {
+    if (!token || !ctx_)
+        return false;
+    JSRuntime* rt = JS_GetRuntime(ctx_);
+    if (JS_IsJobPendingWithContext(rt, const_cast<RequestToken*>(token)) != 0) {
+        return true;
+    }
+    if (node_compat_) {
+        return node_compat_->has_pending_tagged_job(rt, token);
+    }
+    return false;
+}
+
 bool WorkerRuntime::defer_reclaim_while_live(RequestToken* token) {
     if (!reclaim_settle_window_open(token)) {
         return false;
@@ -1538,7 +1618,7 @@ bool WorkerRuntime::defer_reclaim_while_live(RequestToken* token) {
     // Per-request, not runtime-global: unrelated requests' pending jobs
     // must not keep deferring this token's poison decision (an 80ms
     // detached timer otherwise rides on other traffic's job queue).
-    return token != NULL && JS_IsJobPendingWithContext(JS_GetRuntime(ctx_), token) != 0;
+    return token != NULL && is_job_pending_for_token(token);
 }
 
 void WorkerRuntime::erase_response(ResponseMap::iterator it) {

@@ -465,6 +465,7 @@ assert.deepEqual(
   [
     'detect_leaks=1:abort_on_error=1:strict_string_checks=1',
     'detect_leaks=1:abort_on_error=1:strict_string_checks=1',
+    'detect_leaks=1:abort_on_error=1:strict_string_checks=1',
   ],
   'sanitizer qualification keeps leak scanning enabled',
 );

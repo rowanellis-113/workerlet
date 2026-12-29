@@ -12,6 +12,16 @@ or [build the tag](../guides/build-from-source.md).
 | [Current configuration](host-configuration.md) | v0.7.2 | Local and managed operation on Linux, macOS and Windows |
 | [Linux benchmarks](benchmarks.md) | v0.7.0 candidate · `2a1a5f8f` | Startup, density, throughput and stability on the measured build |
 
+## Source builds after v0.7.2
+
+The [Node.js compatibility update](../guides/use-nodejs-compat.md#what-changes-in-a-source-build)
+adds timer handles, request-scoped hooks, stream adapters, compression
+formats and key generation. The [qualification table](web-conformance.md#nodejs-test-coverage)
+compares the published SDK with this checkout. The source build still
+reports `0.7.2`. Check `commit` in `share/workerlet/build-info.txt` when
+identifying an SDK. The [Linux performance data](benchmarks.md) predates
+these changes and uses the Web profile.
+
 ## What changed in 0.7.2
 
 - [Deploy, roll back and recover an app](../guides/deploy-managed.md) with a
@@ -34,8 +44,9 @@ SHA-256 digest. Keep the Host, worker and compiler from the same build.
 
 ## Known issue
 
-On Linux and Windows x86_64, registering an immediately resolved promise
-with `ctx.waitUntil()` during a WebSocket upgrade can interrupt the connection.
+In the published Linux and Windows x86_64 packages, registering an
+immediately resolved promise with `ctx.waitUntil()` during a WebSocket
+upgrade can interrupt the connection.
 Use the [inbound echo example](../guides/use-websockets.md#important-inbound-behaviors)
 without a background task. This case has not been checked on macOS.
 

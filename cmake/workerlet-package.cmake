@@ -75,6 +75,14 @@ install(FILES LICENSE DESTINATION share/licenses/workerlet)
 if(TARGET workerlet-core)
     install(FILES vendor/sqlite-vec/LICENSE-MIT vendor/sqlite-vec/VENDOR.txt
         DESTINATION share/licenses/workerlet/sqlite-vec)
+    install(FILES vendor/zlib/LICENSE vendor/zlib/VENDOR.txt
+        DESTINATION share/licenses/workerlet/zlib)
+    install(FILES vendor/brotli/LICENSE vendor/brotli/VENDOR.txt
+        DESTINATION share/licenses/workerlet/brotli)
+    install(FILES vendor/zstd/LICENSE vendor/zstd/VENDOR.txt
+        DESTINATION share/licenses/workerlet/zstd)
+    install(FILES licenses/nodejs/LICENSE
+        DESTINATION share/licenses/workerlet/nodejs)
     install(FILES licenses/web-streams-polyfill/LICENSE
         DESTINATION share/licenses/workerlet/web-streams-polyfill)
 endif()

@@ -218,6 +218,31 @@ if(EXISTS "${vec_vendor}")
         "\"relationshipType\":\"DEPENDS_ON\"}")
 endif()
 
+foreach(_comp_entry IN ITEMS
+        "zlib|SPDXRef-Package-Zlib|Zlib"
+        "brotli|SPDXRef-Package-Brotli|MIT"
+        "zstd|SPDXRef-Package-Zstd|BSD-3-Clause")
+    string(REPLACE "|" ";" _comp_parts "${_comp_entry}")
+    list(GET _comp_parts 0 _comp_name)
+    list(GET _comp_parts 1 _comp_spdx)
+    list(GET _comp_parts 2 _comp_lic)
+    set(_comp_vendor "${WORKERLET_SBOM_PREFIX}/share/licenses/workerlet/${_comp_name}/VENDOR.txt")
+    if(EXISTS "${_comp_vendor}")
+        file(READ "${_comp_vendor}" _comp_text)
+        if(NOT _comp_text MATCHES "Version:[ \t]*([0-9]+[.][0-9]+[.][0-9]+)")
+            message(FATAL_ERROR "Invalid ${_comp_name} version in ${_comp_vendor}")
+        endif()
+        string(APPEND WORKERLET_GPA_PACKAGES
+            ",{\"SPDXID\":\"${_comp_spdx}\",\"name\":\"${_comp_name}\","
+            "\"versionInfo\":\"${CMAKE_MATCH_1}\",\"licenseConcluded\":\"${_comp_lic}\","
+            "\"downloadLocation\":\"NOASSERTION\",\"copyrightText\":\"NOASSERTION\"}")
+        string(APPEND WORKERLET_GPA_EXTRA_RELS
+            ",{\"spdxElementId\":\"SPDXRef-Package-workerlet\","
+            "\"relatedSpdxElement\":\"${_comp_spdx}\","
+            "\"relationshipType\":\"DEPENDS_ON\"}")
+    endif()
+endforeach()
+
 include("${CMAKE_CURRENT_LIST_DIR}/ReadPackageNativeProviders.cmake")
 workerlet_read_package_native_providers("${WORKERLET_SBOM_PREFIX}" "")
 if(WORKERLET_PACKAGE_HAS_OPENSSL)

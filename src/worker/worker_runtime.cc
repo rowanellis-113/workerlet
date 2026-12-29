@@ -660,9 +660,9 @@ int WorkerRuntime::run() {
     }
     JS_SetInterruptHandler(JS_GetRuntime(ctx_), interrupt_handler, this);
     JSJobContextHooks job_hooks;
-    job_hooks.capture = job_capture_hook;
-    job_hooks.enter = job_enter_hook;
-    job_hooks.leave = job_leave_hook;
+    job_hooks.capture = promise_job_capture_hook;
+    job_hooks.enter = promise_job_enter_hook;
+    job_hooks.leave = promise_job_leave_hook;
     job_hooks.release = job_release_hook;
     JS_SetJobContextHooks(JS_GetRuntime(ctx_), &job_hooks, this);
     JS_SetJobContextCanRunHook(JS_GetRuntime(ctx_), connection_job_can_run, this);
@@ -1003,6 +1003,8 @@ int WorkerRuntime::bootstrap(TJSRuntime* runtime, JSContext* ctx, void* opaque) 
             !self->define_native(ctx, core, "workerletWasmDynamicCompileAllowed",
                                  js_wasm_dynamic_compile_allowed, 0) ||
             !self->define_native(ctx, core, "workerletInTopLevelEval", js_in_top_level_eval, 0) ||
+            !self->define_native(ctx, core, "workerletSuppressPromiseHooks",
+                                 js_suppress_promise_hooks, 1) ||
             !workerlet::install_encoding_tables(ctx, core) ||
             !workerlet::install_fetch_helpers(ctx, core) ||
             !self->define_native(ctx, core, "workerletInstallBridge", js_install_bridge, 9) ||
@@ -1088,6 +1090,8 @@ int WorkerRuntime::bootstrap(TJSRuntime* runtime, JSContext* ctx, void* opaque) 
         !self->define_native(ctx, core, "workerletWasmDynamicCompileAllowed",
                              js_wasm_dynamic_compile_allowed, 0) ||
         !self->define_native(ctx, core, "workerletInTopLevelEval", js_in_top_level_eval, 0) ||
+        !self->define_native(ctx, core, "workerletSuppressPromiseHooks", js_suppress_promise_hooks,
+                             1) ||
         !workerlet::install_encoding_tables(ctx, core) ||
         !workerlet::install_fetch_helpers(ctx, core) ||
         !self->define_native(ctx, core, "workerletInstallBridge", js_install_bridge, 9) ||
@@ -1182,6 +1186,21 @@ JSValue WorkerRuntime::js_wasm_dynamic_compile_allowed(JSContext* ctx, JSValueCo
 JSValue WorkerRuntime::js_in_top_level_eval(JSContext* ctx, JSValueConst, int, JSValueConst*) {
     const WorkerRuntime* self = g_worker;
     return JS_NewBool(ctx, self != NULL && ctx == self->ctx_ && self->in_user_top_level_eval_);
+}
+
+JSValue WorkerRuntime::js_suppress_promise_hooks(JSContext* ctx, JSValueConst, int argc,
+                                                 JSValueConst* argv) {
+    WorkerRuntime* self = g_worker;
+    if (self == NULL || ctx != self->ctx_ || !self->node_compat_ ||
+        !self->node_compat_->has_active_promise_hooks()) {
+        return JS_FALSE;
+    }
+    const bool enable = argc > 0 && JS_ToBool(ctx, argv[0]) > 0;
+    if (enable && argc >= 2 && !self->has_default_promise_species(ctx, argv[1])) {
+        return JS_FALSE;
+    }
+    self->node_compat_->set_suppress_promise_hooks(enable);
+    return JS_TRUE;
 }
 
 JSValue WorkerRuntime::js_register_binding_init_stats(JSContext* ctx, JSValueConst, int argc,
@@ -3214,7 +3233,7 @@ JSModuleDef* WorkerRuntime::module_load(JSContext* ctx, const char* name, void*,
     if (g_worker && g_worker->config_.nodejs_compat_enabled && g_worker->node_compat_ && name &&
         std::strncmp(name, "node:", 5) == 0) {
         JSModuleDef* mod = g_worker->node_compat_->load_esm_module(ctx, name);
-        if (!mod) {
+        if (!mod && !JS_HasException(ctx)) {
             JS_ThrowReferenceError(ctx, "ERR_UNSUPPORTED_NODE_MODULE: %s", name);
         }
         return mod;

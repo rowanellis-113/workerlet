@@ -172,12 +172,16 @@ struct WorkerSession {
 
 void spawn_worker(const char* worker_path, const std::string& bundle, uint32_t compat_caps,
                   bool strict_sandbox, const std::vector<std::pair<std::string, std::string>>& env,
-                  WorkerSession* out) {
+                  WorkerSession* out, uint32_t request_timeout_ms = 10000,
+                  size_t js_heap_limit = 0) {
     workerlet_worker_config cfg{};
     workerlet_worker_config_init(&cfg);
     cfg.worker_path = worker_path;
     cfg.strict_sandbox = strict_sandbox ? 1 : 0;
-    cfg.request_timeout_ms = 10000;
+    cfg.request_timeout_ms = request_timeout_ms;
+    if (js_heap_limit > 0) {
+        cfg.js_heap_limit = js_heap_limit;
+    }
 
     workerlet_capability_policy cap{};
     workerlet_capability_policy_init(&cap);
@@ -371,7 +375,7 @@ void test_default_pure_web_purity(const char* worker_path) {
 }
 
 void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
-    const std::string bundle = R"JS(
+    const std::string bundle = std::string(R"JS(
         import cryptoA, { createHash, createHmac, randomBytes, randomInt, timingSafeEqual,
                           pbkdf2Sync, scryptSync, hkdfSync, createCipheriv, createDecipheriv,
                           createSecretKey, hash as oneShotHash, generateKeyPairSync } from 'node:crypto';
@@ -497,6 +501,7 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
                 }
 
                 if (u.pathname === '/suite') {
+)JS") + std::string(R"JS(
                     // 1. Singleton identity, F6 getBuiltinModule export shapes & fail-closed probes
                     assert.equal(cryptoA.createHash, cryptoBare.createHash);
                     assert.equal(process.getBuiltinModule('crypto').createHash, createHash);
@@ -632,13 +637,17 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
                     decipher.setAuthTag(tag);
                     const pt = Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
                     assert.equal(pt, 'secret message');
-                    assert.throws(() => generateKeyPairSync('rsa'), { code: 'ERR_UNSUPPORTED_OPERATION' });
+                    const rsaPair = generateKeyPairSync('rsa', { modulusLength: 512 });
+                    assert.equal(rsaPair.publicKey.asymmetricKeyType, 'rsa');
+                    assert.equal(rsaPair.privateKey.asymmetricKeyType, 'rsa');
+                    assert.equal(rsaPair.publicKey.asymmetricKeyDetails.modulusLength, 512);
                     assert.equal(typeof cryptoA.X509Certificate, 'function');
                     assert.throws(() => new cryptoA.X509Certificate(Buffer.alloc(1)), {
                         code: 'ERR_UNSUPPORTED_OPERATION',
                     });
 
-                    // 6. Hardened miniz node:zlib + multi-member gzip (F3) + zip bomb cutoff (ZLIB-QUOTA-01)
+                    // 6. Vendored zlib/brotli/zstd node:zlib + multi-member gzip (F3) + zip bomb cutoff (ZLIB-QUOTA-01)
+)JS") + std::string(R"JS(
                     const gz = zlib.gzipSync('workerlet-zlib-roundtrip');
                     assert.equal(zlib.gunzipSync(gz).toString('utf8'), 'workerlet-zlib-roundtrip');
                     assert.equal(zlib.unzipSync(gz).toString('utf8'), 'workerlet-zlib-roundtrip');
@@ -655,7 +664,7 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
                         zlib.gzipSync(Buffer.alloc(3000, 0x42)),
                     ]);
                     assert.throws(() => zlib.gunzipSync(gzMultiBomb, { maxOutputLength: 4096 }), {
-                        code: 'ERR_BUFFER_OUT_OF_BOUNDS',
+                        code: 'ERR_BUFFER_TOO_LARGE',
                     });
                     const gzBadTail = Buffer.from(gzAB);
                     gzBadTail[gzBadTail.length - 1] ^= 0xff;
@@ -666,9 +675,12 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
                     // Zip bomb: 1 MiB of zeros compresses to ~1 KiB; maxOutputLength 4096 must reject in C loop.
                     const bomb = zlib.gzipSync(Buffer.alloc(1024 * 1024));
                     assert.throws(() => zlib.gunzipSync(bomb, { maxOutputLength: 4096 }), {
-                        code: 'ERR_BUFFER_OUT_OF_BOUNDS',
+                        code: 'ERR_BUFFER_TOO_LARGE',
                     });
-                    assert.throws(() => zlib.brotliCompressSync('x'), { code: 'ERR_ZLIB_UNSUPPORTED' });
+                    const br = zlib.brotliCompressSync('workerlet-brotli');
+                    assert.equal(zlib.brotliDecompressSync(br).toString('utf8'), 'workerlet-brotli');
+                    const zs = zlib.zstdCompressSync('workerlet-zstd');
+                    assert.equal(zlib.zstdDecompressSync(zs).toString('utf8'), 'workerlet-zstd');
 
                     // 7. Lazy node:stream + F2 async Writable ordering/backpressure + crypto lazy stream
                     const src = Readable.from(['hello ', 'stream!'], { objectMode: false });
@@ -778,6 +790,7 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
                     failSink.end((err) => failLog.push('end:' + !!err));
                     assert.equal(typeof triggerFail, 'function');
                     triggerFail();
+                    await new Promise((r) => process.nextTick(r));
                     assert.deepEqual(failLog, ['a:true', 'b:true', 'end:true', 'error', 'close']);
                     assert.equal(failSink.destroyed, true);
                     assert.equal(failSink.writableLength, 0);
@@ -925,7 +938,7 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
                 return new Response('not found', { status: 404 });
             }
         };
-    )JS";
+    )JS");
 
     WorkerSession sess;
     // Exercise under strict Linux sandbox (Landlock + seccomp) when on Linux!
@@ -1248,7 +1261,7 @@ void test_async_kdf_teardown_safety(const char* worker_path) {
 }
 
 void test_audit_security_and_conformance_contracts(const char* worker_path) {
-    const std::string bundle = R"JS(
+    const std::string bundle = std::string(R"JS(
         import assert from 'node:assert/strict';
         import { AsyncLocalStorage } from 'node:async_hooks';
         import { Buffer } from 'node:buffer';
@@ -1391,6 +1404,7 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                 }
 
                 if (p === '/proto') {
+)JS") + std::string(R"JS(
                     // NC-P1-3: PROTO-ISO-01 hardening
                     const savedU8 = globalThis.Uint8Array;
                     const savedArrIter = Array.prototype[Symbol.iterator];
@@ -1450,7 +1464,11 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                     assert.ok(abortCode.length > 0);
 
                     // NC-P1-5.2: Transform backpressure
-                    const tx = new Transform({ readableHighWaterMark: 8, writableHighWaterMark: 8 });
+                    const tx = new Transform({
+                        readableHighWaterMark: 8,
+                        writableHighWaterMark: 8,
+                        transform(c, _e, cb) { cb(null, c); },
+                    });
                     tx.write(Buffer.alloc(16, 65));
                     const secondRet = tx.write(Buffer.alloc(16, 66));
                     assert.strictEqual(secondRet, false);
@@ -1502,15 +1520,20 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                 }
 
                 if (p === '/conformance') {
-                    // NC-P1-6.1: Buffer
-                    assert.strictEqual(Buffer.from('secret').equals(new DataView(new ArrayBuffer(0))), false);
-                    assert.strictEqual(Buffer.concat([new DataView(Uint8Array.from([65, 66]).buffer)]).toString(), 'AB');
+                    // NC-P1-6.1: Buffer (Node.js v24 strict Uint8Array/Buffer validation)
+                    assert.throws(() => Buffer.from('secret').equals(new DataView(new ArrayBuffer(0))), {
+                        code: 'ERR_INVALID_ARG_TYPE',
+                    });
+                    assert.throws(() => Buffer.concat([new DataView(Uint8Array.from([65, 66]).buffer)]), {
+                        code: 'ERR_INVALID_ARG_TYPE',
+                    });
+                    assert.strictEqual(Buffer.concat([Uint8Array.from([65, 66])]).toString(), 'AB');
                     assert.strictEqual(Buffer.from(new Uint16Array([1, 258])).toString('hex'), '0102');
                     const small = Buffer.alloc(2);
                     assert.strictEqual(small.write('€', 'utf8'), 0);
                     assert.throws(() => small.writeUInt8(256, 0));
                     assert.throws(() => small.readUIntBE(0, -2));
-                    assert.throws(() => Buffer.from(new ArrayBuffer(4), 0, NaN));
+                    assert.strictEqual(Buffer.from(new ArrayBuffer(4), 0, NaN).length, 0);
                     assert.strictEqual(Buffer.from('hello').toString('utf8', 0, Infinity), 'hello');
 
                     // NC-P1-6.2: util
@@ -1548,10 +1571,15 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                     assert.strictEqual(process.listenerCount('auditEv'), 0);
 
                     // NC-P2-4: zlib
+)JS") + std::string(R"JS(
                     assert.strictEqual(zlib.createGzip() instanceof zlib.Gzip, true);
                     assert.strictEqual(zlib.inflateSync(Buffer.alloc(0)).length, 0);
                     assert.throws(() => zlib.gunzipSync(zlib.gzipSync('hello'), { maxOutputLength: 0 }));
-                    assert.throws(() => zlib.deflateSync('hi', { dictionary: Buffer.from('d') }), { code: 'ERR_ZLIB_UNSUPPORTED' });
+                    const dict = Buffer.from('workerlet-preset-dict');
+                    assert.strictEqual(
+                        zlib.inflateSync(zlib.deflateSync('workerlet-preset-dict-hi', { dictionary: dict }), { dictionary: dict }).toString('utf8'),
+                        'workerlet-preset-dict-hi'
+                    );
 
                     // NC-P2-5 & NC-P3-3: path.win32 UNC, assert.throws ES6 class, StringDecoder utf16le, net, console, createRequire, scheduler
                     assert.strictEqual(path.win32.dirname('\\\\server\\share\\file.txt'), '\\\\server\\share\\');
@@ -1681,12 +1709,15 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                     assert.throws(() => crypto.createHash('sha256').update(detachedBuf), TypeError);
                     assert.throws(() => zlib.gzipSync(detachedBuf), TypeError);
 
-                    // RA-P2-3: Zlib per-mode windowBits
-                    const rawDef = zlib.deflateRawSync('hello-wb', { windowBits: -15 });
-                    assert.strictEqual(zlib.inflateRawSync(rawDef, { windowBits: -15 }).toString(), 'hello-wb');
-                    const gz31 = zlib.gzipSync('hello-wb', { windowBits: 31 });
-                    assert.strictEqual(zlib.unzipSync(gz31, { windowBits: 47 }).toString(), 'hello-wb');
-                    assert.throws(() => zlib.deflateSync('hi', { windowBits: 10 }), { code: 'ERR_ZLIB_UNSUPPORTED' });
+                    // RA-P2-3: Zlib per-mode windowBits (Node.js v24: 8..15, 9..15 for gzip)
+                    const rawDef = zlib.deflateRawSync('hello-wb', { windowBits: 15 });
+                    assert.strictEqual(zlib.inflateRawSync(rawDef, { windowBits: 15 }).toString(), 'hello-wb');
+                    const gz15 = zlib.gzipSync('hello-wb', { windowBits: 15 });
+                    assert.strictEqual(zlib.unzipSync(gz15, { windowBits: 15 }).toString(), 'hello-wb');
+                    const wb10 = zlib.deflateSync('hello-wb10', { windowBits: 10 });
+                    assert.strictEqual(zlib.inflateSync(wb10, { windowBits: 10 }).toString(), 'hello-wb10');
+                    assert.throws(() => zlib.deflateRawSync('hi', { windowBits: -15 }), { code: 'ERR_OUT_OF_RANGE' });
+                    assert.throws(() => zlib.gzipSync('hi', { windowBits: 31 }), { code: 'ERR_OUT_OF_RANGE' });
                     assert.throws(() => zlib.deflateSync('hi', { windowBits: 99 }), { code: 'ERR_OUT_OF_RANGE' });
 
                     // RA-P1-6 & RA-P2-4: Buffer subarray ToIntegerOrInfinity, fill/copy Infinity & DataView
@@ -1729,7 +1760,10 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                     assert.strictEqual(mixedW.writableNeedDrain, false);
 
                     // RA-P1-4: Transform highWaterMark: 0 + push-and-cb backpressure
-                    const pt0 = new Transform({ highWaterMark: 0 });
+                    const pt0 = new Transform({
+                        highWaterMark: 0,
+                        transform(c, _e, cb) { cb(null, c); },
+                    });
                     const pt0Chunks = [];
                     const pt0End = new Promise((r) => pt0.once('end', r));
                     pt0.on('data', (c) => pt0Chunks.push(c.toString()));
@@ -1769,6 +1803,7 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                     assert.deepStrictEqual(seenQueued, ['mA:reqA', 'mB:reqB', 'mC:reqC']);
 
                     // RA-P2-4: stream.finished on lazy crypto handle + H1 flowing non-retention + prototype pollution guards
+)JS") + std::string(R"JS(
                     const hashStream = crypto.createHash('sha256');
                     const hashFin = streamPromises.finished(hashStream);
                     let hashEmitted = 0;
@@ -1836,7 +1871,7 @@ void test_audit_security_and_conformance_contracts(const char* worker_path) {
                 return new Response('not-found', { status: 404 });
             }
         };
-    )JS";
+    )JS");
 
     WorkerSession sess;
     spawn_worker(worker_path, bundle,
@@ -2115,6 +2150,7 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
     // util.inspect(Buffer) circular/large-buffer safety, and per-request default isolation.
     const std::string src = R"JS(
         import assert from 'node:assert';
+        import async_hooks from 'node:async_hooks';
         import bufferMod, { Buffer } from 'node:buffer';
         import dc from 'node:diagnostics_channel';
         import eventsMod from 'node:events';
@@ -2122,13 +2158,30 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
         import util from 'node:util';
         import zlib from 'node:zlib';
 
+        // HOOK-ISO-01: top-level createHook().enable() must fail closed.
+        let topLevelHookBlocked = false;
+        try {
+            async_hooks.createHook({ init() {} }).enable();
+        } catch (err) {
+            topLevelHookBlocked = err instanceof TypeError;
+        }
+
         let sharedTimer = null;
         let sharedTimerHits = 0;
+        let req1HookInitCount = 0;
 
         export default {
             async fetch(request) {
                 const url = new URL(request.url);
                 if (url.pathname === '/req1') {
+                    assert.strictEqual(topLevelHookBlocked, true);
+                    // HOOK-ISO-01: enable a hook in /req1 without disabling it;
+                    // clear_request_env must auto-unload it before /req2 runs.
+                    async_hooks.createHook({
+                        init() { req1HookInitCount++; },
+                    }).enable();
+                    await Promise.resolve(1);
+                    assert.ok(req1HookInitCount > 0);
                     // 1. ZLIB-STREAM-01: incremental flush, reset, close, subclassing, Z_BLOCK fail-closed
                     class SubGzip extends zlib.Gzip {}
                     const gz = new SubGzip();
@@ -2143,7 +2196,10 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
                     gz.end('world');
                     await ended;
                     assert.strictEqual(zlib.gunzipSync(Buffer.concat(chunks)).toString('utf8'), 'hello world');
-                    assert.throws(() => zlib.createGzip().flush(zlib.constants.Z_BLOCK), { code: 'ERR_ZLIB_UNSUPPORTED' });
+                    const zBlock = zlib.createGzip();
+                    zBlock.write('block-flush');
+                    await new Promise((r) => zBlock.flush(zlib.constants.Z_BLOCK, r));
+                    zBlock.end();
                     // One-shot finishFlush Z_SYNC_FLUSH on truncated payload
                     const full = zlib.deflateSync('truncated-prefix-test');
                     const partial = zlib.inflateSync(full.subarray(0, full.length - 4), {
@@ -2166,7 +2222,7 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
                         uz.write(Buffer.from([0x1f]));
                         uz.end();
                     });
-                    assert.ok(uzErr && uzErr.code === 'Z_DATA_ERROR', '1-byte Unzip EOF must emit Z_DATA_ERROR');
+                    assert.ok(uzErr && uzErr.code === 'Z_BUF_ERROR', '1-byte Unzip EOF must emit Z_BUF_ERROR');
 
                     // 2. Readable.push() inside _read() must not spin infinitely
                     let produced = 0;
@@ -2196,7 +2252,7 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
                     // 4. util.inspect(Buffer) circular + large buffer + revoked Proxy safety
                     const cb = Buffer.from('ab');
                     cb.self = cb;
-                    assert.ok(util.inspect(cb).includes('[Circular]'));
+                    assert.ok(util.inspect(cb).includes('[Circular'));
                     const big = Buffer.alloc(1024 * 1024);
                     big.extraTag = 'kept';
                     const bigStr = util.inspect(big);
@@ -2250,7 +2306,7 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
                 if (url.pathname === '/req2') {
                     // Per-request overrides and process listeners from /req1 must NOT leak into /req2
                     assert.strictEqual(bufferMod.INSPECT_MAX_BYTES, 50);
-                    assert.strictEqual(stream.getDefaultHighWaterMark(false), 16384);
+                    assert.strictEqual(stream.getDefaultHighWaterMark(false), 65536);
                     assert.strictEqual(eventsMod.EventEmitter.defaultMaxListeners, 10);
                     assert.strictEqual(eventsMod.EventEmitter.captureRejections, false);
                     assert.strictEqual(process.listenerCount('uncaughtException'), 0);
@@ -2258,6 +2314,11 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
                     if (sharedTimer) sharedTimer.refresh();
                     await new Promise((r2) => setTimeout(r2, 30));
                     assert.strictEqual(sharedTimerHits, 0);
+                    // HOOK-ISO-01: /req1's un-disabled async_hook must NOT fire in /req2.
+                    const beforeHookCount = req1HookInitCount;
+                    await Promise.resolve(2);
+                    await new Promise((r2) => setTimeout(r2, 1));
+                    assert.strictEqual(req1HookInitCount, beforeHookCount);
                     return new Response('ok2');
                 }
                 return new Response('not-found', { status: 404 });
@@ -2304,6 +2365,460 @@ void test_pr31_zlib_stream_timers_and_isolation_contracts(const char* worker_pat
             "PR31 non-module worker poisoned after unref(): " + cbody2);
 }
 
+void test_pr32_adversarial_security_and_parity_contracts(const char* worker_path) {
+    // 1. PR32-P0-2/4/5/7/8/10 + P1-1/2/3/6/8/9/12 regression suite
+    const std::string src = std::string(R"JS(
+        import assert from 'node:assert/strict';
+        import async_hooks, { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
+        import crypto from 'node:crypto';
+        import dc from 'node:diagnostics_channel';
+        import path from 'node:path';
+        import stream, { Readable } from 'node:stream';
+        import 'node:url';
+        import util from 'node:util';
+        import zlib from 'node:zlib';
+
+        let sharedRes = null;
+        let sharedHook = null;
+        const als = new AsyncLocalStorage();
+
+        export default {
+            async fetch(request) {
+                const url = new URL(request.url);
+                if (url.pathname === '/req1') {
+                    // PR32-P0-2: globalThis.URLPattern must perform real matching even after console.log & node:url
+                    console.log('trigger-node-util');
+                    const pat = new URLPattern({ pathname: '/public/*' });
+                    assert.strictEqual(pat.test('https://app.internal/admin/delete-all'), false);
+                    assert.strictEqual(pat.test('https://app.internal/public/ok'), true);
+                    const matched = pat.exec('https://app.internal/public/hello');
+                    assert.strictEqual(matched.pathname.groups[0], 'hello');
+
+                    // PR32-P0-7 & P1-1: structuredClone Symbol.for backdoor removed & stream transfer hardened
+                    const sym = Symbol.for('workerlet.internal.structuredClone');
+                    const cloned = structuredClone({ a: 1, [sym]() { return { hijacked: true }; } });
+                    assert.strictEqual(cloned.a, 1);
+                    assert.strictEqual(cloned.hijacked, undefined);
+                    let fakeErr = null;
+                    try {
+                        const fakeRs = Object.create(ReadableStream.prototype);
+                        structuredClone(fakeRs, { transfer: [fakeRs] });
+                    } catch (e) { fakeErr = e; }
+                    assert.ok(fakeErr instanceof DOMException && fakeErr.name === 'DataCloneError');
+                    const tsDup = new TransformStream();
+                    let dupErr = null;
+                    try {
+                        structuredClone([tsDup, tsDup.readable], { transfer: [tsDup, tsDup.readable] });
+                    } catch (e) { dupErr = e; }
+                    assert.ok(dupErr instanceof DOMException && dupErr.name === 'DataCloneError');
+                    assert.strictEqual(tsDup.readable.locked, false);
+                    const tsOk = new TransformStream();
+                    const tsXfer = structuredClone(tsOk, { transfer: [tsOk] });
+                    const getter = Object.getOwnPropertyDescriptor(TransformStream.prototype, 'readable').get;
+                    assert.ok(getter.call(tsXfer) instanceof ReadableStream);
+
+                    // PR32-P0-4: pending thenable throw preserved across async_hooks after()
+                    const errHook = async_hooks.createHook({
+                        after() { try { throw new Error('inner'); } catch {} },
+                    }).enable();
+                    let caught = null;
+                    try {
+                        await Promise.resolve({ then() { throw new Error('boom-thenable'); } });
+                    } catch (e) { caught = e; }
+                    errHook.disable();
+                    assert.ok(caught instanceof Error && caught.message === 'boom-thenable');
+
+                    // PR32-P0-5: origin-bound AsyncResource & hook.disable() isolation setup
+                    als.run('secret-req1', () => {
+                        sharedRes = new AsyncResource('CrossReqTest');
+                    });
+                    sharedHook = async_hooks.createHook({ init() {} }).enable();
+
+                    // PR32-P0-8 & P1-6: DH Infinity rejected, aes256 alias, AES-KW, DH/OKP export/import
+                    assert.throws(() => crypto.createDiffieHellman(512, Infinity), { code: 'ERR_OUT_OF_RANGE' });
+                    assert.ok(crypto.getCiphers().includes('aes256'));
+                    const kwKey = Buffer.alloc(16, 0x11);
+                    const kwPlain = Buffer.alloc(24, 0x22);
+                    const kwC = crypto.createCipheriv('id-aes128-wrap', kwKey, Buffer.alloc(8, 0xa6));
+                    const kwCt = Buffer.concat([kwC.update(kwPlain), kwC.final()]);
+                    const kwD = crypto.createDecipheriv('id-aes128-wrap', kwKey, Buffer.alloc(8, 0xa6));
+                    const kwPt = Buffer.concat([kwD.update(kwCt), kwD.final()]);
+                    assert.deepStrictEqual(kwPt, kwPlain);
+                    const dhPair = crypto.generateKeyPairSync('dh', { group: 'modp14' });
+                    assert.ok(dhPair.publicKey.export({ format: 'pem', type: 'spki' }).includes('BEGIN PUBLIC KEY'));
+                    const xPair = crypto.generateKeyPairSync('x25519');
+                    const xPubPem = xPair.publicKey.export({ format: 'pem', type: 'spki' });
+                    assert.strictEqual(crypto.createPublicKey(xPubPem).asymmetricKeyType, 'x25519');
+)JS") + std::string(R"JS(
+                    // PR32-P0-10 & P1-12: CVE-2025-27210 win32 device names & matchesGlob braces
+                    assert.strictEqual(path.win32.normalize('CON:..\\..\\windows\\system32'), '.\\CON:..\\..\\windows\\system32');
+                    assert.strictEqual(path.win32.normalize('COM\u00b9:.\\..\\..\\foo'), '.\\COM\u00b9:..\\..\\foo');
+                    assert.strictEqual(path.win32.normalize('LPT\u00b3:'), '.\\LPT\u00b3:.');
+                    assert.strictEqual(path.matchesGlob('a.js', '{*.js,*.ts}'), true);
+                    assert.strictEqual(path.matchesGlob('axtxt', '{a.txt,c}'), false);
+
+                    // PR32-P1-2 & P1-3: Zstd truncated stream fails + windowLogMax / LARGE_WINDOW rejected
+                    const zFull = zlib.zstdCompressSync('hello zstd truncation check');
+                    const zDec = zlib.createZstdDecompress();
+                    const zErr = await new Promise((resolve) => {
+                        zDec.once('error', resolve);
+                        zDec.once('end', () => resolve(null));
+                        zDec.write(zFull.subarray(0, 6));
+                        zDec.end();
+                    });
+                    assert.ok(zErr !== null, 'truncated Zstd stream must emit error on end()');
+                    assert.throws(
+                        () => zlib.createZstdDecompress({ params: { [zlib.constants.ZSTD_d_windowLogMax]: 30 } }),
+                        { code: 'ERR_ZLIB_INITIALIZATION_FAILED' },
+                    );
+                    assert.throws(
+                        () => zlib.createBrotliDecompress({ params: { [zlib.constants.BROTLI_DECODER_PARAM_LARGE_WINDOW]: 1 } }),
+                        { code: 'ERR_ZLIB_INITIALIZATION_FAILED' },
+                    );
+
+                    // PR32-P1-8: Per-request isolation mutations in /req1
+                    assert.throws(() => { process.env = {}; }, TypeError);
+                    process.prependListener('customEvt', () => {});
+                    dc.channel('req1-ch').subscribe(() => {});
+                    util.inspect.defaultOptions.depth = 9;
+                    console.group('indent-req1');
+
+                    // PR32-P1-9: Readable.toWeb(..., { type: 'bytes' }) autoDestroy:false BYOB no double-close
+                    const rBytes = new Readable({
+                        autoDestroy: false,
+                        read() { this.push(Buffer.from('abcd')); this.push(null); },
+                    });
+                    const webBytes = Readable.toWeb(rBytes, { type: 'bytes' });
+                    const byobReader = webBytes.getReader({ mode: 'byob' });
+                    const r1 = await byobReader.read(new Uint8Array(4));
+                    assert.strictEqual(r1.done, false);
+                    assert.strictEqual(Buffer.from(r1.value).toString(), 'abcd');
+                    const r2 = await byobReader.read(new Uint8Array(4));
+                    assert.strictEqual(r2.done, true);
+
+                    return new Response('pr32-req1-ok');
+                }
+                if (url.pathname === '/req2') {
+                    // PR32-P0-5 & P1-8: Verify zero cross-request leakage into /req2
+                    let leakedStore = 'unset';
+                    sharedRes.runInAsyncScope(() => { leakedStore = als.getStore(); });
+                    assert.strictEqual(leakedStore, undefined);
+                    sharedHook.disable();
+                    assert.strictEqual(process.listenerCount('customEvt'), 0);
+                    assert.strictEqual(dc.hasSubscribers('req1-ch'), false);
+                    assert.strictEqual(util.inspect.defaultOptions.depth, 2);
+                    return new Response('pr32-req2-ok');
+                }
+                return new Response('not-found', { status: 404 });
+            },
+        };
+    )JS");
+
+    WorkerSession sess;
+    spawn_worker(worker_path, src,
+                 WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT, false,
+                 {}, &sess);
+    require(sess.ready, "PR32 worker failed READY: " + sess.error);
+    auto [st1, body1] = sess.send_request(1, "GET", "http://local/req1");
+    require(st1 == 200 && body1 == "pr32-req1-ok", "PR32 /req1 failed: " + body1);
+    auto [st2, body2] = sess.send_request(2, "GET", "http://local/req2");
+    require(st2 == 200 && body2 == "pr32-req2-ok", "PR32 /req2 failed: " + body2);
+
+    // 2. PR32-P0-3: CPU-timeout hard unwind MUST NOT be escapable via async_hooks or ALS.run!
+    const char* cpu_escape_src = R"JS(
+        import async_hooks, { AsyncLocalStorage } from 'node:async_hooks';
+        const als = new AsyncLocalStorage();
+        export default {
+            fetch(request) {
+                const u = new URL(request.url);
+                if (u.pathname === '/hook-spin') {
+                    async_hooks.createHook({
+                        init() { while (true) {} },
+                    }).enable();
+                    while (true) { new Promise(() => {}); }
+                }
+                if (u.pathname === '/als-spin') {
+                    als.run('x', () => { while (true) {} });
+                }
+                return new Response('never');
+            },
+        };
+    )JS";
+    for (const char* spin_path : {"/hook-spin", "/als-spin"}) {
+        WorkerSession spin_sess;
+        spawn_worker(worker_path, cpu_escape_src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     false, {}, &spin_sess, 80);
+        require(spin_sess.ready, "PR32 CPU escape worker failed READY: " + spin_sess.error);
+        const std::string target = std::string("http://local") + spin_path;
+        require(workerlet_worker_begin_bodyless_request(spin_sess.worker, 1, "GET", target.c_str(),
+                                                        nullptr, 0) == WORKERLET_OK,
+                "begin_bodyless_request failed");
+        bool timed_out = false;
+        const auto t0 = std::chrono::steady_clock::now();
+        while (!timed_out && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(4)) {
+            workerlet_result f = workerlet_worker_flush(spin_sess.worker);
+            if (f != WORKERLET_OK && f != WORKERLET_WOULD_BLOCK) {
+                timed_out = true;
+                break;
+            }
+            workerlet_event ev{};
+            ev.struct_size = sizeof(ev);
+            const workerlet_result r = workerlet_worker_next_event(spin_sess.worker, &ev);
+            if (r == WORKERLET_OK) {
+                if (ev.type == WORKERLET_EVENT_REQUEST_TIMEOUT ||
+                    ev.type == WORKERLET_EVENT_ERROR || ev.type == WORKERLET_EVENT_EXIT) {
+                    timed_out = true;
+                }
+            } else if (r == WORKERLET_WOULD_BLOCK) {
+                workerlet_pollfd pfd{};
+                pfd.fd = workerlet_worker_fd(spin_sess.worker);
+                pfd.events = POLLIN;
+                workerlet::win32::workerlet_poll(&pfd, 1, 20);
+            } else {
+                break;
+            }
+        }
+        require(timed_out, std::string("PR32-P0-3 CPU timeout escaped on ") + spin_path);
+    }
+
+    // 3. PR32-P0-6: Tight js_heap_limit OOM in Brotli/Zstd must NOT exit(1) or SIGSEGV!
+    const char* oom_src = R"JS(
+        import zlib from 'node:zlib';
+        export default {
+            fetch() {
+                const payload = Buffer.alloc(256 * 1024, 0x41);
+                let brCaught = false;
+                try {
+                    zlib.brotliCompressSync(payload, {
+                        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 },
+                    });
+                } catch { brCaught = true; }
+                let zstdCaught = false;
+                try {
+                    zlib.zstdCompressSync(payload, {
+                        params: { [zlib.constants.ZSTD_c_compressionLevel]: 19 },
+                    });
+                } catch { zstdCaught = true; }
+                return new Response(JSON.stringify({ alive: true, brCaught, zstdCaught }));
+            },
+        };
+    )JS";
+    WorkerSession oom_sess;
+    spawn_worker(worker_path, oom_src,
+                 WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT, false,
+                 {}, &oom_sess, 10000, 8u * 1024u * 1024u);
+    require(oom_sess.ready, "PR32 OOM worker failed READY: " + oom_sess.error);
+    auto [ost, obody] = oom_sess.send_request(1, "GET", "http://local/oom");
+    require(ost == 200 && obody.find("\"alive\":true") != std::string::npos,
+            "PR32-P0-6 worker crashed/exited on Brotli/Zstd OOM: " + obody);
+}
+
+void test_pr32_r2_adversarial_regressions(const char* worker_path) {
+    // Covers PR32-R2-P0-2..P0-4, P1-1..P1-7, P2-1..P2-4.
+    const char* src = R"JS(
+        import async_hooks from 'node:async_hooks';
+        import crypto from 'node:crypto';
+        import dc from 'node:diagnostics_channel';
+        import { EventEmitter } from 'node:events';
+        import os from 'node:os';
+        import path from 'node:path';
+        import perfHooks from 'node:perf_hooks';
+        import url from 'node:url';
+        import zlib from 'node:zlib';
+
+        // PR32-R2-P1-3: top-level subscription & cached top-level Channel handle.
+        let topDcHits = 0;
+        dc.subscribe('r2-top', () => { topDcHits++; });
+        const cachedCh = dc.channel('r2-cached');
+
+        export default {
+            async fetch(request) {
+                const u = new URL(request.url);
+                const out = {};
+
+                if (u.pathname === '/reqA') {
+                    // PR32-R2-P0-2 & P0-3: Cyclic unsettled Promise while async_hooks is enabled
+                    // must NOT poison the Worker or SIGABRT on JS_FreeRuntime teardown.
+                    const h = async_hooks.createHook({ init() {}, before() {}, after() {} });
+                    h.enable();
+                    let cyc;
+                    cyc = new Promise(() => {});
+                    cyc.then(() => cyc);
+                    // Also settle an intra-request Promise to exercise promise_scope_matches.
+                    const resolved = await new Promise((r) => setTimeout(() => r(42), 5));
+                    out.hookPromiseResolved = resolved === 42;
+                    h.disable();
+
+                    // PR32-R2-P0-4: deflateParams after write must NOT write to dangling stack pointer.
+                    out.deflateParams = await new Promise((resolve, reject) => {
+                        const d = zlib.createDeflate({ level: 6 });
+                        const chunks = [];
+                        d.on('data', (c) => chunks.push(c));
+                        d.on('error', reject);
+                        d.on('end', () => {
+                            const inflated = zlib.inflateSync(Buffer.concat(chunks)).toString('utf8');
+                            resolve(inflated === 'hello world more data');
+                        });
+                        d.write(Buffer.from('hello world'));
+                        d.params(1, zlib.constants.Z_DEFAULT_STRATEGY, () => {
+                            d.write(Buffer.from(' more data'));
+                            d.end();
+                        });
+                    });
+
+                    // PR32-R2-P1-1: Zstd level 20 self-round-trip within heap quota.
+                    const z20 = zlib.zstdCompressSync(Buffer.from('hello zstd level 20'), {
+                        params: { [zlib.constants.ZSTD_c_compressionLevel]: 20 },
+                    });
+                    out.zstdL20 = zlib.zstdDecompressSync(z20).toString('utf8') === 'hello zstd level 20';
+
+                    // PR32-R2-P1-3: Top-level dc.subscribe works; cached Channel in-request sub stays isolated.
+                    dc.channel('r2-top').publish({ from: 'A' });
+                    out.topDcHitsA = topDcHits;
+                    let reqAHits = 0;
+                    cachedCh.subscribe(() => { reqAHits++; });
+                    cachedCh.publish({ from: 'A' });
+                    out.cachedHitsA = reqAHits;
+
+                    // PR32-R2-P1-5: Unclamped RFC 7748 X25519 PKCS#8 import + KeyObject clone + RSA-PSS/DH round-trip.
+                    // Unclamped 32-byte scalar (0xff...ff has low/high bits unclamped).
+                    const x25519Pkcs8 = Buffer.concat([
+                        Buffer.from('302e020100300506032b656e04220420', 'hex'),
+                        Buffer.alloc(32, 0xff),
+                    ]);
+                    const xPriv = crypto.createPrivateKey({ key: x25519Pkcs8, format: 'der', type: 'pkcs8' });
+                    const xPub = crypto.createPublicKey(xPriv);
+                    const xPriv2 = crypto.createPrivateKey(xPriv);
+                    out.x25519Unclamped =
+                        xPriv.asymmetricKeyType === 'x25519' &&
+                        xPub.asymmetricKeyType === 'x25519' &&
+                        xPriv2.asymmetricKeyType === 'x25519';
+
+                    const pssPair = crypto.generateKeyPairSync('rsa-pss', {
+                        modulusLength: 1024,
+                        hashAlgorithm: 'sha256',
+                        mgf1HashAlgorithm: 'sha256',
+                        saltLength: 32,
+                    });
+                    const pssPubRe = crypto.createPublicKey(
+                        pssPair.publicKey.export({ type: 'spki', format: 'pem' }),
+                    );
+                    const pssPrivRe = crypto.createPrivateKey(
+                        pssPair.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+                    );
+                    out.rsaPssRoundTrip =
+                        pssPubRe.asymmetricKeyType === 'rsa-pss' &&
+                        pssPrivRe.asymmetricKeyType === 'rsa-pss' &&
+                        pssPubRe.asymmetricKeyDetails.hashAlgorithm === 'sha256';
+
+                    const dhPair = crypto.generateKeyPairSync('dh', { group: 'modp1' });
+                    const dhPubRe = crypto.createPublicKey(
+                        dhPair.publicKey.export({ type: 'spki', format: 'pem' }),
+                    );
+                    const dhPrivRe = crypto.createPrivateKey(
+                        dhPair.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+                    );
+                    const dhPubFromPriv = crypto.createPublicKey(dhPrivRe);
+                    out.dhRoundTrip =
+                        dhPubRe.asymmetricKeyType === 'dh' &&
+                        dhPrivRe.asymmetricKeyType === 'dh' &&
+                        dhPubFromPriv.asymmetricKeyType === 'dh';
+
+                    // PR32-R2-P1-6: CVE-2025-27210 vector #71 (\\?\COM1:) + CON.: + UNC + NTFS ADS.
+                    out.pathWin32Vec71 =
+                        path.win32.normalize('\\\\?\\COM1:.\\..\\..\\foo2.js') === '\\\\?\\COM1:\\foo2.js' &&
+                        path.win32.normalize('CON.:..\\bar') === '.\\CON.:..\\bar' &&
+                        path.win32.normalize('COM\u00b9:.\\..\\..\\foo') === '.\\COM\u00b9:..\\..\\foo' &&
+                        path.win32.normalize('file:stream') === 'file:stream';
+
+                    // PR32-R2-P1-7: os + url.parse + captureCallback + hookless executionAsyncResource.
+                    out.osOk =
+                        typeof os.machine() === 'string' &&
+                        os.version() === 'workerlet' &&
+                        os.release() === '0.0.0' &&
+                        os.availableParallelism() === 1 &&
+                        os.tmpdir() === '/tmp' &&
+                        os.endianness() === 'LE' &&
+                        os.EOL === '\n';
+
+                    let urlTypeErr = false;
+                    try { url.parse(123); } catch (e) { urlTypeErr = e.code === 'ERR_INVALID_ARG_TYPE'; }
+                    let urlUriErr = false;
+                    try { url.parse('http://%E0%A4%A@fail'); } catch (e) {
+                        urlUriErr = e instanceof URIError && e.code === undefined;
+                    }
+                    let urlNulErr = false;
+                    try { url.parse('http://[127.0.0.1\x00c8763]:8000/'); } catch (e) {
+                        urlNulErr = e.code === 'ERR_INVALID_URL';
+                    }
+                    out.urlParseOk = urlTypeErr && urlUriErr && urlNulErr;
+
+                    const captured = [];
+                    process.setUncaughtExceptionCaptureCallback((e) => captured.push(e.message));
+                    const errCh = dc.channel('r2-err');
+                    errCh.subscribe(() => { throw new Error('dc-boom'); });
+                    errCh.publish({});
+                    const ee = new EventEmitter({ captureRejections: true });
+                    ee.on('go', async () => { throw new Error('ee-boom'); });
+                    ee[Symbol.for('nodejs.rejection')] = () => { throw new Error('ee-cap-boom'); };
+                    ee.emit('go');
+                    await new Promise((r) => setTimeout(r, 10));
+                    process.setUncaughtExceptionCaptureCallback(null);
+                    out.captureCbOk =
+                        captured.includes('dc-boom') && captured.includes('ee-cap-boom');
+
+                    out.hooklessRes = await new Promise((resolve) => {
+                        let t;
+                        t = setTimeout(() => {
+                            resolve(async_hooks.executionAsyncResource() === t);
+                        }, 1);
+                    });
+
+                    // PR32-R2-P2-2 & P2-3: setMaxListeners validation + PerformanceMark detail clone & global sync.
+                    let maxLRangeErr = false;
+                    try { process.setMaxListeners(-1); } catch (e) { maxLRangeErr = e.code === 'ERR_OUT_OF_RANGE'; }
+                    const det = { nested: 1 };
+                    const pm = new perfHooks.PerformanceMark('m1', { detail: det });
+                    det.nested = 2;
+                    out.p2Ok =
+                        maxLRangeErr &&
+                        globalThis.PerformanceMark === perfHooks.PerformanceMark &&
+                        pm.detail.nested === 1;
+
+                    return new Response(JSON.stringify(out));
+                }
+
+                // Request B: verify top-level dc subscriber still fires AND Request A cachedCh subscriber did NOT leak!
+                dc.channel('r2-top').publish({ from: 'B' });
+                out.topDcHitsB = topDcHits;
+                out.cachedHasSubsB = cachedCh.hasSubscribers;
+                return new Response(JSON.stringify(out));
+            },
+        };
+    )JS";
+    WorkerSession sess;
+    spawn_worker(worker_path, src,
+                 WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT, false,
+                 {}, &sess);
+    require(sess.ready, "PR32 R2 worker failed READY: " + sess.error);
+    auto [stA, bodyA] = sess.send_request(1, "GET", "http://local/reqA");
+    require(stA == 200, "PR32 R2 reqA failed: " + bodyA);
+    for (const char* key :
+         {"\"hookPromiseResolved\":true", "\"deflateParams\":true", "\"zstdL20\":true",
+          "\"topDcHitsA\":1", "\"cachedHitsA\":1", "\"x25519Unclamped\":true",
+          "\"rsaPssRoundTrip\":true", "\"dhRoundTrip\":true", "\"pathWin32Vec71\":true",
+          "\"osOk\":true", "\"urlParseOk\":true", "\"captureCbOk\":true", "\"hooklessRes\":true",
+          "\"p2Ok\":true"}) {
+        require(bodyA.find(key) != std::string::npos,
+                std::string("PR32 R2 reqA missing ") + key + " in " + bodyA);
+    }
+    auto [stB, bodyB] = sess.send_request(2, "GET", "http://local/reqB");
+    require(stB == 200 && bodyB.find("\"topDcHitsB\":2") != std::string::npos &&
+                bodyB.find("\"cachedHasSubsB\":false") != std::string::npos,
+            "PR32 R2 reqB diagnostics_channel isolation failed: " + bodyB);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2325,6 +2840,8 @@ int main(int argc, char** argv) {
     test_binding_runtime_nodejs_compat_isolation(worker_path);
     test_bytecode_bare_and_node_prefix_singleton(worker_path);
     test_pr31_zlib_stream_timers_and_isolation_contracts(worker_path);
+    test_pr32_adversarial_security_and_parity_contracts(worker_path);
+    test_pr32_r2_adversarial_regressions(worker_path);
     std::cout << "PASS" << std::endl;
     return 0;
 }

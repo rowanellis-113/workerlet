@@ -1,0 +1,14 @@
+Upstream: zlib
+Version: 1.3.1
+License: Zlib (see LICENSE)
+Homepage: https://zlib.net/
+Source: https://github.com/madler/zlib/releases/tag/v1.3.1
+
+Vendored subset:
+- Core pure-C deflate/inflate/crc32/adler32 sources only (zero gz* file I/O,
+  compiled with -DZ_PREFIX=1 -DZ_SOLO=1 so zero unprefixed symbols or system
+  malloc/free helpers are exported).
+
+Local modifications:
+1. zconf.h: added `#define z_errmsg z_z_errmsg` under `#ifdef Z_PREFIX` so
+   zutil.c exports no unprefixed global symbol colliding with host/system zlib.

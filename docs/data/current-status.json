@@ -4,72 +4,124 @@
     "baseCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
     "branch": "main",
     "buildInputChanges": {
+      "cmake/GeneratePackageArtifacts.cmake": {
+        "currentGitObject": "83dfbed6cdcb192afc1625ba14e4236e985ae89b",
+        "qualifiedGitObject": "67b50d44af602567ed8b158827af7ec34150a0e8"
+      },
+      "cmake/ValidatePackageMetadata.cmake": {
+        "currentGitObject": "9dcb025f6e424c78ddcb3b8458639fcd9214a27e",
+        "qualifiedGitObject": "611ac4b846988fa157ccbb36e01948b8000549eb"
+      },
       "cmake/build_tests.cmake": {
         "currentGitObject": "d0fd9eef5a07c0d4cfbc0f27fdaa56adf1eea0f4",
         "qualifiedGitObject": "b72729f4ebaa4d686c1f11370f086edf034fa2e0"
+      },
+      "cmake/build_worker.cmake": {
+        "currentGitObject": "08783927a7e0cfa0eaaaba0e0210ece9bd60bda7",
+        "qualifiedGitObject": "0789813ac66f4fb6adf8aca334f94bd7da2abe65"
+      },
+      "cmake/workerlet-package.cmake": {
+        "currentGitObject": "3ff58a8557b025e67bebca024319f7abef050fea",
+        "qualifiedGitObject": "8c0789cd43124906538cb48c3f25b05afa9610f7"
       }
     },
-    "changeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, implement stateful miniz ZLIB-STREAM-01 streaming, and harden nodejs_compat built-in modules with a verified upstream nodejs/node v24.14.0 test/parallel compatibility gate.",
+    "changeScope": "Source builds after v0.7.2 add Node.js stream adapters, request-scoped async hooks, timer handles, key generation, Brotli and Zstandard. The Node.js v24.14.0 check covers selected test/parallel files. This checkout also includes the WebSocket upgrade and request cleanup fixes.",
     "headerSHA256": "b01cecec8841e1c792af4c9643ee7629276dcd12c9c789fa433f2576d3792171",
     "inputManifest": "docs/data/runtime-source-manifest.json",
     "kind": "runtime-feature-successor",
     "protocolSHA256": "5731283d7c1569d8193199200888ecedc3d10eae5944a2c61620f8070224ae81",
     "releaseQualificationInherited": false,
     "runtimeInputChanges": {
+      "js/bootstrap.js": {
+        "currentGitObject": "a8e1b81d9facb7730eea699342eb5cd5c2727d30",
+        "qualifiedGitObject": "88136b5628a9b454200193506cc2c688a15f50ae"
+      },
+      "js/dom-exception.js": {
+        "currentGitObject": "1b222fdec81850d249346b1e122c2cc80e73f54b",
+        "qualifiedGitObject": "ccf0d8886ac04dab1b799c7ba8f45a40cee58cd0"
+      },
       "js/node/assert_decoder.js": {
-        "currentGitObject": "ee80070a8ba4b06e24eea9e752125e8b9de98af5",
+        "currentGitObject": "bea285fe87d81cb28fb01e6ab901c2d40a862ae9",
         "qualifiedGitObject": "4739ec217b1c8d4b87d650ce0a5814f4684f09cc"
       },
       "js/node/buffer.js": {
-        "currentGitObject": "981f9163ffd47dbe232ce4acd52ad41042b9e35c",
+        "currentGitObject": "cbfdcfbb4cb54429819332a8398688465b406380",
         "qualifiedGitObject": "0d03e2396a5011cc936441da014395f7b9dc4c30"
       },
+      "js/node/console.js": {
+        "currentGitObject": "c3c8d68552a28d047ea0fb6add8f86745b718abe",
+        "qualifiedGitObject": null
+      },
       "js/node/core_modules.js": {
-        "currentGitObject": "9650e9b8187ac25a5e9a076a88d24aaafcc2a139",
+        "currentGitObject": "2fb8ce34b8611f6bb398247dcbc39e440928ee32",
         "qualifiedGitObject": "1d696c6540223e0e7efe5915cd80174ecfec5b5a"
       },
       "js/node/crypto.js": {
-        "currentGitObject": "32a232b126e6173e99c3d62d5e16eab2de67bdb0",
+        "currentGitObject": "d82d7b77573905283e0bae6e6fa33d02ef9effa4",
         "qualifiedGitObject": "92558180a52abd5a10ae7c2e63267229e94a9f87"
       },
       "js/node/events.js": {
-        "currentGitObject": "01b9970a7c1fef45a5384959121ccc3d11ab0e23",
+        "currentGitObject": "70a8495e68ad5f573368aeb97335b429b673ea04",
         "qualifiedGitObject": "94333f65c33cd304fbf5caa40a0d32cb925fc97f"
       },
       "js/node/globals.js": {
-        "currentGitObject": "9ad4887ee960a0c595d7204dc0df0ed15f2e8dbd",
+        "currentGitObject": "28c25cff90d3433a45e1da499b8cc6f49cce16aa",
         "qualifiedGitObject": "048bb43c5541e5e7aeba693330baa28d34d59748"
       },
       "js/node/misc_modules.js": {
-        "currentGitObject": "2d2e0a7a978f4c3771623a770c0d9bcd9a282c6a",
+        "currentGitObject": "84c7a0b7d8d6cc2690436292a504feaa773c286d",
         "qualifiedGitObject": "a821f0cd9715cc013f5552745c37b5ea7ca0c50d"
       },
       "js/node/observables.js": {
-        "currentGitObject": "2a7ab35dd63b9c4e32df48c1435ecacb62775385",
+        "currentGitObject": "ce42eb2272ae03486c059008595df3e34f810026",
         "qualifiedGitObject": "448b113889548e771518712f0d3c5fafa21a211c"
       },
       "js/node/path.js": {
-        "currentGitObject": "49bd90d03c86fd0551188859fdc1ef1b59fd25ad",
+        "currentGitObject": "b30bdd02c320c6dcdf16375fe8f845ad77f35c7b",
         "qualifiedGitObject": "bbedaa0d523eac41d10df30e1b858a7677e5784f"
       },
+      "js/node/perf_hooks.js": {
+        "currentGitObject": "87c0f4e65d5692d67d516c89d94e5f1d29e60834",
+        "qualifiedGitObject": null
+      },
       "js/node/primordials.js": {
-        "currentGitObject": "d0325dbaa17d738d7e38ca1afdd4582cf9208631",
+        "currentGitObject": "5c93fc18a092026dc8c893e99f0ba365c85151db",
         "qualifiedGitObject": "26782361794423255ffd1ae47c83c371ff135dc3"
       },
       "js/node/stream.js": {
-        "currentGitObject": "df48e67524e1c68edb4a1b2ec4184ea7cfd247bd",
+        "currentGitObject": "2718611c82f7b9289ece94ef6131b85aec5eeaa3",
         "qualifiedGitObject": "cece1bf2bf2903ec777742b89fb22d9b5baf7681"
       },
+      "js/node/streams/internal_shim.js": {
+        "currentGitObject": "8f620cfbbd087f0165dbaf4ffc6b11760e9fb2a4",
+        "qualifiedGitObject": null
+      },
+      "js/node/streams/node_core.js": {
+        "currentGitObject": "db3f4220bea549edba16c9a6e009865ac7405acf",
+        "qualifiedGitObject": null
+      },
+      "js/node/streams/primordials_adapter.js": {
+        "currentGitObject": "eb2774ed90f77295bedf84afbdad56db2b474b54",
+        "qualifiedGitObject": null
+      },
+      "js/node/url_legacy.js": {
+        "currentGitObject": "ef02a1abf10ad0b876160893be647379f5161f89",
+        "qualifiedGitObject": null
+      },
       "js/node/url_qs.js": {
-        "currentGitObject": "7917735ed8fa3eacfc5613df094002d84ca8c78d",
+        "currentGitObject": "dd7e6555db5a18b7373ef3a9a126bb15e52d086c",
         "qualifiedGitObject": "8490edbd2bbac7151f1d17a56bbba57eaba92096"
       },
+      "js/node/url_whatwg_node.js": {
+        "currentGitObject": "fd9208cb7f2ba43712bfc325a99b3995162968a1",
+        "qualifiedGitObject": null
+      },
       "js/node/util.js": {
-        "currentGitObject": "db79a5394df227719721881250e262f014f16575",
+        "currentGitObject": "bf043c214e8bb50cb22e1d03eb644b94903fbfe4",
         "qualifiedGitObject": "077a20eaf97cbf78ddb92efe365cb4bdbc94053a"
       },
       "js/node/zlib.js": {
-        "currentGitObject": "8a0349e2598511991ce6db772807bc267f4b9d23",
+        "currentGitObject": "7a675afbd29e72a61660a65d278f94209275a06e",
         "qualifiedGitObject": "d5618058ae6abf3ef9ef04661a438d76add0c5f8"
       },
       "src/common/win32_compat.h": {
@@ -105,15 +157,31 @@
         "qualifiedGitObject": "4cbb14bd9c5dd17ce19a88be53a2a249767d311c"
       },
       "src/worker/node_compat.cc": {
-        "currentGitObject": "afd93b196eb911de7ee88c5e72c8aa7641a65357",
+        "currentGitObject": "c5f381560de11f5171ce4b0a93f656c46bdad2e9",
         "qualifiedGitObject": "a6dfaada7839e45e053cee02c1d7e81a4c2a8aa0"
       },
       "src/worker/node_compat.h": {
-        "currentGitObject": "9cec87a05b9ffa735b1ca8b20816d3c310e967cc",
+        "currentGitObject": "e2aa96741c2b6c155da60dec1f829407ef10ce1c",
         "qualifiedGitObject": "c7e9722e3feb54024152242861339546a9dcf3b5"
       },
+      "src/worker/node_crypto.cc": {
+        "currentGitObject": "7aeb7c855961e368265aa0d9fe5217acb9107f8a",
+        "qualifiedGitObject": "91e47aab642aba5f8e32174c18d9b50e0713ace8"
+      },
+      "src/worker/node_crypto.h": {
+        "currentGitObject": "eb065f4d9661e0adbc1214a5fecbf62fa916523f",
+        "qualifiedGitObject": "64f51e95c937f99354f4a5a17f0090450b9f3f04"
+      },
+      "src/worker/node_crypto_internal.h": {
+        "currentGitObject": "ade7ef1ec2219ba63f5e0ae24a8de85b23c588c2",
+        "qualifiedGitObject": null
+      },
+      "src/worker/node_crypto_keygen.cc": {
+        "currentGitObject": "7ca0460b831591f0c33dddca523272a38802122a",
+        "qualifiedGitObject": null
+      },
       "src/worker/node_zlib.cc": {
-        "currentGitObject": "5e9cdae54544e276fbd148f6e4c47320f849c90d",
+        "currentGitObject": "db2b7deb4d5439d6ce187e6f356d6e5eede24d5d",
         "qualifiedGitObject": "062d94919b68c693b0856a0af9acdbe1250b4e01"
       },
       "src/worker/worker_binding_rpc.cc": {
@@ -121,19 +189,756 @@
         "qualifiedGitObject": "f81cbd7ffe79722e1bcb4e5d7d25ac6bf16a5c9c"
       },
       "src/worker/worker_lifecycle_reclaim.cc": {
-        "currentGitObject": "cdf380685d4f1216f29237b77acdce160bb5f4d9",
+        "currentGitObject": "de52b47e83f25865daa296a9da4279bc92882808",
         "qualifiedGitObject": "e1d344e589d28903eb81db75b961881cf5214be1"
       },
       "src/worker/worker_main.cc": {
         "currentGitObject": "15392a4f12eb081717d753edbf8875c42e9688a1",
         "qualifiedGitObject": "f1c4a7277da5f6012dc8b45fd0650628e64eacc4"
       },
+      "src/worker/worker_runtime.cc": {
+        "currentGitObject": "6b9a10fb4606e92eb26d7139293e6ccd2ce7d540",
+        "qualifiedGitObject": "a11c1452527f4501566991d4e68dcc2fb47632b0"
+      },
       "src/worker/worker_runtime_internal.h": {
-        "currentGitObject": "651462d23cac58d5dba9d66e9099cc39c91a0c86",
+        "currentGitObject": "b76e1af7bbd8df6537f1115656d0b43cee55bd79",
         "qualifiedGitObject": "e7336a0377804789c2933fa54a8e36f940bb0e67"
+      },
+      "src/worker/worker_stream_pump.cc": {
+        "currentGitObject": "920ac7332e14c222e22d8e698ee305e59b3aaf4b",
+        "qualifiedGitObject": "7931141df3b9e814e2a5b81e3592b2021b3ae977"
       }
     },
-    "vendorPatchChanges": {}
+    "vendorPatchChanges": {
+      "vendor/brotli/LICENSE": {
+        "currentGitObject": "33b7cdd2dbaeddce1e35aa1a13f63d71154dc42f",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/VENDOR.txt": {
+        "currentGitObject": "47c0ad0d4b4887649b9d6d79ffbc98845e14a3e7",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/common/constants.c": {
+        "currentGitObject": "89866b150503c6a97bcb064c1839c4a38f505c48",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/common/constants.h": {
+        "currentGitObject": "31e5bd376e90fc3c56d0a8c61176d83d88e5c6cd",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/common/context.c": {
+        "currentGitObject": "7f9c95869917b3c00ad222b7cb19eee135d0f3fb",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/common/context.h": {
+        "currentGitObject": "685a279dc06993aade6fedec6a6fd7105fd29724",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/common/dictionary.c": {
+        "currentGitObject": "7c015ab0ba73b3b19196c2dc52fb322b0589af08",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/common/dictionary.h": {
+        "currentGitObject": "b1c6f7f580e9c507262dea33536ca44cf2174140",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/common/platform.c": {
+        "currentGitObject": "25d84a946721557b8e5ec696e3ccd20c6315f2bc",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/common/platform.h": {
+        "currentGitObject": "7406f3fe6968e0883ec830ff11eeb49b920fd914",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/common/shared_dictionary.c": {
+        "currentGitObject": "49f1c9b075fd6ecd7c314e81fdca8e9f9a031229",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/common/shared_dictionary_internal.h": {
+        "currentGitObject": "963762e43250d8e07effe4101123b585ee873854",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/common/transform.c": {
+        "currentGitObject": "49455fc496f022f26b101fc2865dcea691fb7f9e",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/common/transform.h": {
+        "currentGitObject": "b6f86cc7d5ad24605546a6527d1f205835df0124",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/common/version.h": {
+        "currentGitObject": "8098040f646bc5ca13a28888d71e064435f42f5b",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/dec/bit_reader.c": {
+        "currentGitObject": "35101ddc1a3428f7514ed31f08c02605d495f140",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/dec/bit_reader.h": {
+        "currentGitObject": "930dc60f1d6dac58067e4f1a9ef63a998bbcc5fa",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/dec/decode.c": {
+        "currentGitObject": "220c7e85c6331bff7a0a44c55f951823b143fd56",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/dec/huffman.c": {
+        "currentGitObject": "38064548640472e26263e7bb4813195d0f756ab0",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/dec/huffman.h": {
+        "currentGitObject": "50360962c734730c779de8b3fbe3f366ee2e9fab",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/dec/prefix.h": {
+        "currentGitObject": "e8acf0774006eee5545211d08e412df303af742b",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/dec/state.c": {
+        "currentGitObject": "be6a26680bb04cab652901fab987685eaa909f49",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/dec/state.h": {
+        "currentGitObject": "fd250b6842a4608b88495deb54631b9203e65353",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/backward_references.c": {
+        "currentGitObject": "f600e6452ff17d59725c398f088cdf078df38342",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/backward_references.h": {
+        "currentGitObject": "20fb98a4d88eb8ec04bd3c1a51e65ac128cff2f3",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/backward_references_hq.c": {
+        "currentGitObject": "6325032e1cd66f28d962a34146d453c7d358db14",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/backward_references_hq.h": {
+        "currentGitObject": "8acf975ab98fe2482c2367fd7afbeca08b2a67aa",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/backward_references_inc.h": {
+        "currentGitObject": "752c12e9fd2ff96021eca217fd67a3bf8b89011b",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/bit_cost.c": {
+        "currentGitObject": "6b7c904cede9e2b0415ae139714f3728634d6117",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/bit_cost.h": {
+        "currentGitObject": "f6f2773994a4546902971fea24cf0efbb430af08",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/bit_cost_inc.h": {
+        "currentGitObject": "453c22604209327a8691e995a12b74a81d603754",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/block_encoder_inc.h": {
+        "currentGitObject": "8cbd5eac67b2a23579358464b74dab9c6e7e5363",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/block_splitter.c": {
+        "currentGitObject": "eba1b691e51006d8a28bd0359f900468240cdac2",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/block_splitter.h": {
+        "currentGitObject": "6046b90a5deb7befa671b0be8b5788bced51ffc5",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/block_splitter_inc.h": {
+        "currentGitObject": "aa40bfd329d54065114055f7d261601a11ae52ee",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/brotli_bit_stream.c": {
+        "currentGitObject": "5fa0c69aa843dc07526897ea0d655460529cf5f9",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/brotli_bit_stream.h": {
+        "currentGitObject": "a289509af35a85a144f1331c8baf7e4ea8c6c028",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/cluster.c": {
+        "currentGitObject": "b0faf8114c52f97027fe2ed97319e4eb1b16473a",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/cluster.h": {
+        "currentGitObject": "013629c6d95ed2ae4acbbd6676dd3f8dcdd28cb6",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/cluster_inc.h": {
+        "currentGitObject": "d6215ef06e936a4e18075fae5d7a0525579d1c2d",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/command.c": {
+        "currentGitObject": "bf80561bcab8098d1cb94ce3ab23d281f75bd1fb",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/command.h": {
+        "currentGitObject": "ba4de7eab3bab4daf2d71bb6476b46ee73e68486",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/compound_dictionary.c": {
+        "currentGitObject": "a3b5e6933dd1c7ee8f651b1f8d667207aa71a084",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/compound_dictionary.h": {
+        "currentGitObject": "9c531d5b194b960445e0f1addc97b5834935767d",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/compress_fragment.c": {
+        "currentGitObject": "13890eabf629221af54ae17db14ba2f27ae61e02",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/compress_fragment.h": {
+        "currentGitObject": "9c0780f8c99f73b4a29de998477242a9ff9fc54c",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/compress_fragment_two_pass.c": {
+        "currentGitObject": "a762679c1f8b874199079ae86413b7cbb6160840",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/compress_fragment_two_pass.h": {
+        "currentGitObject": "6d28d9bb78e4582fe8d75bbb8c6272caa6e2224a",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/dictionary_hash.c": {
+        "currentGitObject": "1a60eb3cdaa95c290243a80136e3c3454a4fe3d2",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/dictionary_hash.h": {
+        "currentGitObject": "e553ea5d4efb20f5a4bf3ac9fc679e2c3096e682",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/encode.c": {
+        "currentGitObject": "95ff2eaf500bc93b831bb03f9c3fce50549e90a5",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/encoder_dict.c": {
+        "currentGitObject": "6602c55a24e4534c20374b28990fe11bcc5ce906",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/encoder_dict.h": {
+        "currentGitObject": "27dcbcd2f33360dd2997210c212461e68dc59432",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/entropy_encode.c": {
+        "currentGitObject": "9aed43b6eb31f4a5edce6b42e5a7107784b5f7da",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/entropy_encode.h": {
+        "currentGitObject": "e1c779cc6f4dc88c470f9e45fa1aa9ae207f6f20",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/entropy_encode_static.h": {
+        "currentGitObject": "ecff1fe9eeba187459e5ac3b83187b012ef58e42",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/fast_log.c": {
+        "currentGitObject": "2fa0efcf862ae8c1088e2d5d7f31f45491fc5265",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/fast_log.h": {
+        "currentGitObject": "f82f4cffc840f9785a7389ca60bb23114a57d8f4",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/find_match_length.h": {
+        "currentGitObject": "f3de0bdb6b068c90555eaef92e868fc125ef5233",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/hash.h": {
+        "currentGitObject": "5677d82920b0a641112f32229d95c58158639a93",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/hash_composite_inc.h": {
+        "currentGitObject": "3923bc72c82ab60d78af8b3c4b14bbdf4686d6e7",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/hash_forgetful_chain_inc.h": {
+        "currentGitObject": "48e1cdcdf2eb4829e92e1f4a5ff13897a5485f52",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/hash_longest_match64_inc.h": {
+        "currentGitObject": "e48fc615544236ffaeb47ec323a4277af0aa86aa",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/hash_longest_match_inc.h": {
+        "currentGitObject": "788e9ef993756f6e149b6204d90ee173827b5c5c",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/hash_longest_match_quickly_inc.h": {
+        "currentGitObject": "54397ef89170741885f486253fea2ae4e74e1cda",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/hash_rolling_inc.h": {
+        "currentGitObject": "4c7a6b199adbbb9cfb24ba50fbdac262f4bead4f",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/hash_to_binary_tree_inc.h": {
+        "currentGitObject": "a639d2d4b0d3eec80615da986a166decde5f4a5f",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/histogram.c": {
+        "currentGitObject": "4dbb87f9070ecfaca9718ec4fd7ccf13ae488762",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/histogram.h": {
+        "currentGitObject": "d1abd973c18e46096ab467b9c6c8ea2f59a62e5d",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/histogram_inc.h": {
+        "currentGitObject": "50eaf7468dab47f264eee6ccd5016066c14bb84b",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/literal_cost.c": {
+        "currentGitObject": "2ac847f3c98f6c483d057ac81f3caec16756c58d",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/literal_cost.h": {
+        "currentGitObject": "284a8e5af73155038debaa5b7cdd730a06f98097",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/memory.c": {
+        "currentGitObject": "bb5e364198e3fce94317b7e6aa58d270ebf61108",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/memory.h": {
+        "currentGitObject": "a4417df4cb2c07db599ae5252e7d06d6a3bf69e7",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/metablock.c": {
+        "currentGitObject": "0c5c078d05ea0450bad062df1c27504e983a85d5",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/metablock.h": {
+        "currentGitObject": "db38f8fd217a909bd55b9abff4326c7d82e10129",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/metablock_inc.h": {
+        "currentGitObject": "f9393869ab1a66f85335cdc5138388b5eea7d1b3",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/params.h": {
+        "currentGitObject": "78b2ab60828efdf53f09418ffeb38c05fb998154",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/prefix.h": {
+        "currentGitObject": "0f006f1614f7e51d81ad988fda78c336b7e1eba0",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/quality.h": {
+        "currentGitObject": "ffdfd72fb4a170d24801baf8ec410ae4d8db386f",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/ringbuffer.h": {
+        "currentGitObject": "27245b7f3906e4dbef24ecd884b77dc8b4583d68",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/state.h": {
+        "currentGitObject": "cb82987701ffbef710a904207cd62f73690efeb5",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/static_dict.c": {
+        "currentGitObject": "291d28335469213ac373db2c2977985b60f66bde",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/static_dict.h": {
+        "currentGitObject": "ab832207d108dfdf4c924e6003fa534a294aeb6c",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/static_dict_lut.h": {
+        "currentGitObject": "a465ffde7431ad81489217044d054403f8db57ad",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/utf8_util.c": {
+        "currentGitObject": "65ec3f5c8d5b0a9b5a1dd65c3fc3f6476d1a75b9",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/utf8_util.h": {
+        "currentGitObject": "a38a95383ccd53d43dac14ed6c203d3b24db71fe",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/enc/write_bits.h": {
+        "currentGitObject": "242754b0ee506b9f24022ccf02c6f02238b79c6b",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/include/brotli/decode.h": {
+        "currentGitObject": "af1aa23f60d7cfdd1c4e9cd9a8284c88414d2167",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/include/brotli/encode.h": {
+        "currentGitObject": "dea9931ebb39f0ff4cb247901397bca1d41b6bae",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/include/brotli/port.h": {
+        "currentGitObject": "0d50019042d1f47ee13c90921506d668e8b89588",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/include/brotli/shared_dictionary.h": {
+        "currentGitObject": "2970c2dcc9b5029903b9cdd3a4e26f4fc1dd70b2",
+        "qualifiedGitObject": null
+      },
+      "vendor/brotli/c/include/brotli/types.h": {
+        "currentGitObject": "eff1a3cd07aefe5020035ef491dd42b75de48a2e",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/LICENSE": {
+        "currentGitObject": "ab8ee6f71428c3e4646b12b64ad387cde33462e5",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/VENDOR.txt": {
+        "currentGitObject": "8ec312406f1b0a1d3eea8beb5cc5705b6da642d4",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/adler32.c": {
+        "currentGitObject": "04b81d29bad1691878648d7ae1680726abd905e4",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/compress.c": {
+        "currentGitObject": "f43bacf7ab97073455a08bfed03408851682bf22",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/crc32.c": {
+        "currentGitObject": "6c38f5c04c6a87e711ecb50b668e17131fa8fae2",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/crc32.h": {
+        "currentGitObject": "137df68d616c5ed38913579ba37b4e4c533fa903",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/deflate.c": {
+        "currentGitObject": "012ea8148e8d21cf515a9ff47d4af719d049b276",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/deflate.h": {
+        "currentGitObject": "300c6ada62b82e4984dd59a931c694db8636bd8f",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/gzguts.h": {
+        "currentGitObject": "eba72085bb756bc4fac374c59e8f5fdd1e660eab",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/infback.c": {
+        "currentGitObject": "e7b25b307a3072e0259b02de2dc5e8ac94a68fac",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/inffast.c": {
+        "currentGitObject": "9354676e786ee7a6a31668adf9d25c712d57e657",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/inffast.h": {
+        "currentGitObject": "49c6d156c5c652dbd9e2e6aff90e20eb279a2b37",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/inffixed.h": {
+        "currentGitObject": "d6283277694802ce7938f537f12990d6eead4924",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/inflate.c": {
+        "currentGitObject": "94ecff015a9be7d28d19ba7b2547e2563a1680c5",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/inflate.h": {
+        "currentGitObject": "f127b6b1fa5f7d0266e3b502701948dfd3c6abc8",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/inftrees.c": {
+        "currentGitObject": "98cfe164458c40c1d6dd3867039fda7105edafed",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/inftrees.h": {
+        "currentGitObject": "396f74b5da798ab1daf8039d748c5334735fed58",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/trees.c": {
+        "currentGitObject": "6a523ef34e3cf29f5dd01b787660ab48bd6f697d",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/trees.h": {
+        "currentGitObject": "d35639d82a27807e49ea35c334f8bbcf64720f82",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/uncompr.c": {
+        "currentGitObject": "5e256663b4511cdbfa52487f8f54e3c8de013119",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/zconf.h": {
+        "currentGitObject": "af741a70d74b27d0258507757f0eed1d1933e47e",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/zlib.h": {
+        "currentGitObject": "8d4b932eaf6a0fbb8133b3ab49ba5ef587059fa0",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/zutil.c": {
+        "currentGitObject": "b1c5d2d3c6daf5a4b7a337dafe3e862ca177b41c",
+        "qualifiedGitObject": null
+      },
+      "vendor/zlib/zutil.h": {
+        "currentGitObject": "48dd7febae65eeeaad7794f0a9317bcd054c107f",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/LICENSE": {
+        "currentGitObject": "75800288cc243f164b9d130f125e2ffae28f8e39",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/VENDOR.txt": {
+        "currentGitObject": "0c3f9f0482a15bb795fa5823087c27aa07ca94fe",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/allocations.h": {
+        "currentGitObject": "0b7576a5da91f6bda60c9708b5aa9301b37e95b7",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/bits.h": {
+        "currentGitObject": "f452f0889142cb0db6c4db8b74dfc34f5343a22e",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/bitstream.h": {
+        "currentGitObject": "3b7ad483d9e978537679e8b00796ba169295dfe7",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/compiler.h": {
+        "currentGitObject": "1f7da50e6da9fb6269cb56550a12271938759dc1",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/cpu.h": {
+        "currentGitObject": "3f15d560f0ccf9b9aa259a4c080bb04e6359d4aa",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/debug.c": {
+        "currentGitObject": "9d0b7d229c14ca63dc365c53b2089570ae958e43",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/debug.h": {
+        "currentGitObject": "4b60ddf7f51e779fb17b843ffeca41579664d4ae",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/entropy_common.c": {
+        "currentGitObject": "e2173afb0a8b0c8c070033ac404f830157c27c6a",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/error_private.c": {
+        "currentGitObject": "7e7f24f6756535cf379251987e49421a2341df5e",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/error_private.h": {
+        "currentGitObject": "9dcc8595123cd70c8e3a7808ab36da8402141d08",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/fse.h": {
+        "currentGitObject": "b6c2a3e9ccc762ebdcb8986ffeb5ce46e77a1c80",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/fse_decompress.c": {
+        "currentGitObject": "c8f1bb0cf23363354af1cf3b33bb46e1993cbe0a",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/huf.h": {
+        "currentGitObject": "4b142c4f996c1f9cc77d38270091f5948d049aa2",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/mem.h": {
+        "currentGitObject": "e66a2eaeb27c7ec80def54bd4dee50c48ecf308d",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/pool.c": {
+        "currentGitObject": "3adcefc9a50aedbbaacef5fa43277ddb6109b435",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/pool.h": {
+        "currentGitObject": "f39b7f1eb99e7f90485746df68275acfb93c959e",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/portability_macros.h": {
+        "currentGitObject": "860734141dfbd934ea104aae98b6e7675e8b8ffb",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/threading.c": {
+        "currentGitObject": "25bb8b981042d8637df0d4eb45100f85487e4aad",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/threading.h": {
+        "currentGitObject": "e123cdf14a3344a3d9e1c14f2cae9063c4b6f96f",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/xxhash.c": {
+        "currentGitObject": "052cd522824b1eb0fa04d5d87e3c27fdc8e069a3",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/xxhash.h": {
+        "currentGitObject": "b6af402fdf4c9a39207974448a0525e20631c115",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/zstd_common.c": {
+        "currentGitObject": "3f04c22abf6cc331c63e7ea926a456b74b205e3e",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/zstd_deps.h": {
+        "currentGitObject": "8a9c7cc5313ad8c507f456e43f2b3afaad374673",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/zstd_internal.h": {
+        "currentGitObject": "2789a359122ca704c7c60f826a4147426980bc16",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/common/zstd_trace.h": {
+        "currentGitObject": "d8eec100758fa4ade9e502e77c1e1a8c58026304",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/clevels.h": {
+        "currentGitObject": "c18da465f3211bd915ef791a7ab7c5ec54192928",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/fse_compress.c": {
+        "currentGitObject": "1ce3cf16ac10c09c3e0a1fb09d0c65e290d508a5",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/hist.c": {
+        "currentGitObject": "4ccf9a90a9ead81993135c13ee23a0a2d7cb9bf5",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/hist.h": {
+        "currentGitObject": "bea2a9ebff1325e47e19d5e93f794f6e87715c20",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/huf_compress.c": {
+        "currentGitObject": "ea000723209f97ef87d8e4191bc42ec22dc6ee25",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_compress.c": {
+        "currentGitObject": "d928b1d3ee33a5cb968ffd3a730f5080ea647a8a",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_compress_internal.h": {
+        "currentGitObject": "ca5e2a4c5bf6fef724ee89d01204952ff8c37839",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_compress_literals.c": {
+        "currentGitObject": "06036de5da59a6199cfb396176d5aa0ebb8b3fb1",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_compress_literals.h": {
+        "currentGitObject": "b060c8ad21875a93f4ee996fd9fc9ed39ac341c1",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_compress_sequences.c": {
+        "currentGitObject": "7beb9daa603993aebc4add3dd81a0dcbedab57f1",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_compress_sequences.h": {
+        "currentGitObject": "4be8e91f248451b7b760a3e30fabceaf28c4d52f",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_compress_superblock.c": {
+        "currentGitObject": "6f57345be62c31ccda488ab36ae79d4d1e1cfa30",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_compress_superblock.h": {
+        "currentGitObject": "8e494f0d5e6477007821c6cb5514d2878971cf05",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_cwksp.h": {
+        "currentGitObject": "77518002d006b3d4520fbbbbb6cb016d7e901eca",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_double_fast.c": {
+        "currentGitObject": "1a266e7d955f7533640f738311d1711d996f0b27",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_double_fast.h": {
+        "currentGitObject": "cd562fea8ef6bbbd7b065ec8b1430ec838eb79e0",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_fast.c": {
+        "currentGitObject": "ee25bcbac8d8eb3881ff33b17a30aef85a6b961e",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_fast.h": {
+        "currentGitObject": "216821ac33bf2f662d642d306fbeea9d7de7a0ee",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_lazy.c": {
+        "currentGitObject": "272ebe0ece7d9ceecaaa22a7ce0f067aa483c99b",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_lazy.h": {
+        "currentGitObject": "bd8dc49e64c23a1d3ce0283189fd4836ef77cbcc",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_ldm.c": {
+        "currentGitObject": "070551cad818ddffbf86b165894c82d63d6ba262",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_ldm.h": {
+        "currentGitObject": "42736231aa8d84211d0ee29088b0f319a3b6ad06",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_ldm_geartab.h": {
+        "currentGitObject": "ef34bc5c92314c19d70c7bf38ad843d27fa74b09",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_opt.c": {
+        "currentGitObject": "3d7171b755bde44cf324fb31d4a791e8554f268a",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_opt.h": {
+        "currentGitObject": "756c7b1d0c5d748b0e4f3532f29ad421fe386c41",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_preSplit.c": {
+        "currentGitObject": "d820c20ac24debf5e2877e217e143339862ea74f",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstd_preSplit.h": {
+        "currentGitObject": "b89a200dccd073d203418a6365b4c31800e5fad6",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstdmt_compress.c": {
+        "currentGitObject": "0f1fe6d74697f879c328bd3bb9283e890a4152df",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/compress/zstdmt_compress.h": {
+        "currentGitObject": "91b489b9cb4f12df6a60728d22190a6e10751cc2",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/decompress/huf_decompress.c": {
+        "currentGitObject": "f85dd0beea060e3358099b94e5bd39d480e3a2cd",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/decompress/zstd_ddict.c": {
+        "currentGitObject": "309ec0d03642a1372aa9130eed51bc56d9d67ab5",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/decompress/zstd_ddict.h": {
+        "currentGitObject": "c4ca8877a077c84d97c095481175f12de03860db",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/decompress/zstd_decompress.c": {
+        "currentGitObject": "9eb98327ef3b3d177c2137be5d3d10a372bc10d9",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/decompress/zstd_decompress_block.c": {
+        "currentGitObject": "862785a49c6853024d17df57c658c18566e56029",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/decompress/zstd_decompress_block.h": {
+        "currentGitObject": "ab152404ba057a2e22abd669951a435e6b3fddc9",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/decompress/zstd_decompress_internal.h": {
+        "currentGitObject": "e4bffdbc6cf219c0cf1f205bd80328e8cbc5138c",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/zstd.h": {
+        "currentGitObject": "b8c0644a7ec6533916e06aa8392a2727cbe55573",
+        "qualifiedGitObject": null
+      },
+      "vendor/zstd/lib/zstd_errors.h": {
+        "currentGitObject": "8ebc95cbb2ab882027a3e6cc92cdd5abc1a0dee4",
+        "qualifiedGitObject": null
+      }
+    }
   },
   "conformance": {
     "executedFiles": 175,
@@ -541,7 +1346,7 @@
     "sdkPatchCount": 10,
     "sourceCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
     "sourceManifest": "docs/data/runtime-source-manifest.json",
-    "sourceScope": "qualified stable interface baseline (v0.7.2); current checkout has declared build and runtime changes",
+    "sourceScope": "qualified stable interface baseline (v0.7.2); current checkout has declared engine, build, and runtime changes",
     "sourceTree": "90743b1ac9615054accc74754b776586cf235592",
     "txiki": {
       "commit": "5133e8a48d57d0634705915537247c8abcc4d6de",
@@ -564,7 +1369,7 @@
     "version": "0.7.2"
   },
   "schema": 1,
-  "sourceChangeScope": "Defer published Module Worker tail termination until HTTP settle on 101 WebSocket upgrades, fix cancel/timeout RequestToken release ordering UAF, deduplicate host/worker helpers, implement stateful miniz ZLIB-STREAM-01 streaming, and harden nodejs_compat built-in modules with a verified upstream nodejs/node v24.14.0 test/parallel compatibility gate.",
+  "sourceChangeScope": "Source builds after v0.7.2 add Node.js stream adapters, request-scoped async hooks, timer handles, key generation, Brotli and Zstandard. The Node.js v24.14.0 check covers selected test/parallel files. This checkout also includes the WebSocket upgrade and request cleanup fixes.",
   "stable": {
     "assets": [
       {

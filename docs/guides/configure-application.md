@@ -232,9 +232,14 @@ opt out. The Host checks the requested flags against
 `maximums.compatibility.allowedFlags`. Local development also accepts
 `--compat-flag nodejs_compat`.
 
-The [migration guide](use-nodejs-compat.md) covers both flags, environment
-variables and the optional compatibility date. See the
-[runtime contracts](../design/runtime/nodejs-compat.md) for isolation rules.
+The sample Host policy permits `nodejs_compat`. The app opts in with the
+manifest above. To accept global fetch listeners as well, add
+`service_worker_syntax` to both the Host allowlist and the app flags.
+
+The flag lets an app import `node:buffer` without adding it to
+`permissions.modules`. Files, network access and environment entries
+still need their own grants. See [supported imports](use-nodejs-compat.md#check-your-dependencies)
+and [changes since the published SDK](use-nodejs-compat.md#what-changes-in-a-source-build).
 
 ## Module permissions (`permissions.modules`)
 

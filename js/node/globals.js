@@ -14,6 +14,7 @@
 
 import { captureNodePrimordials } from './primordials.js';
 import { createBufferModule } from './buffer.js';
+import { createConsoleFactory } from './console.js';
 
 export function initNodeCompatGlobals(native) {
   const P = captureNodePrimordials();
@@ -26,6 +27,7 @@ export function initNodeCompatGlobals(native) {
     BigInt: BigIntCtor,
     Error: ErrorCtor,
     TypeError: TypeErrorCtor,
+    RangeError: RangeErrorCtor,
     objectDefineProperty,
     objectFreeze,
     arraySlice,
@@ -49,8 +51,13 @@ export function initNodeCompatGlobals(native) {
       return native.envGet(prop);
     },
     set(_target, prop, value) {
-      if (typeof prop !== 'string') return true;
-      native.envSet(prop, P.String(value));
+      if (typeof prop === 'symbol') {
+        throw new TypeErrorCtor('Cannot convert a Symbol value to a string');
+      }
+      if (typeof value === 'symbol') {
+        throw new TypeErrorCtor('Cannot convert a Symbol value to a string');
+      }
+      native.envSet(P.String(prop), P.String(value));
       return true;
     },
     has(_target, prop) {
@@ -76,14 +83,48 @@ export function initNodeCompatGlobals(native) {
       };
     },
     defineProperty(_target, prop, descriptor) {
-      if (typeof prop !== 'string') return false;
-      if (descriptor && P.objectHasOwn(descriptor, 'value')) {
-        native.envSet(prop, P.String(descriptor.value));
-        return true;
+      if (typeof prop === 'symbol') {
+        throw new TypeErrorCtor('Cannot convert a Symbol value to a string');
       }
-      return false;
+      if (descriptor && ('get' in descriptor || 'set' in descriptor)) {
+        throw createNodeError(
+          'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+          "'process.env' does not accept an accessor(getter/setter) descriptor",
+          TypeErrorCtor,
+        );
+      }
+      if (
+        !descriptor ||
+        !descriptor.configurable ||
+        !descriptor.writable ||
+        !descriptor.enumerable
+      ) {
+        throw createNodeError(
+          'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+          "'process.env' only accepts a configurable, writable, and enumerable data descriptor",
+          TypeErrorCtor,
+        );
+      }
+      if (typeof descriptor.value === 'symbol') {
+        throw new TypeErrorCtor('Cannot convert a Symbol value to a string');
+      }
+      native.envSet(P.String(prop), P.String(descriptor.value));
+      return true;
     },
   });
+
+  let asyncHookNotifier = null;
+
+  function reportUncaughtCompatError(err) {
+    const bag = native.getRequestBag(false);
+    if (bag && typeof bag.uncaughtExceptionCaptureCb === 'function') {
+      bag.uncaughtExceptionCaptureCb(err);
+      return;
+    }
+    if (processObj.emit('uncaughtException', err)) return;
+    if (P.reportError) P.reportError(err);
+    else throw err;
+  }
 
   // ---- NEXTTICK-01: Budgeted process.nextTick via QuickJS JS_EnqueueJob ----
   function nextTick(callback, ...args) {
@@ -94,26 +135,95 @@ export function initNodeCompatGlobals(native) {
         TypeErrorCtor,
       );
     }
-    if (args.length === 0) {
-      native.enqueueNextTick(callback);
-    } else {
-      native.enqueueNextTick(() => reflectApply(callback, undefined, args));
-    }
+    const tickResource = asyncHookNotifier ? { callback, args } : null;
+    const initInfo = asyncHookNotifier ? asyncHookNotifier.init('TickObject', tickResource) : null;
+    const asyncId = initInfo ? initInfo.id : 0;
+    const triggerId = initInfo ? initInfo.triggerId : 0;
+    native.enqueueNextTick(() => {
+      if (asyncHookNotifier) {
+        asyncHookNotifier.before(asyncId, triggerId, tickResource);
+      }
+      try {
+        reflectApply(callback, undefined, args);
+      } catch (err) {
+        reportUncaughtCompatError(err);
+      } finally {
+        if (asyncHookNotifier) {
+          asyncHookNotifier.after(asyncId);
+        }
+      }
+    });
   }
 
   // ---- Node.js Timeout / Immediate wrappers (nodejs_compat mode only) ----
+  function getActiveResourcesBag(create) {
+    const bag = native.getRequestBag(create);
+    if (!bag) return null;
+    if (!bag.activeResources) {
+      if (!create) return null;
+      bag.activeResources = {
+        timeouts: new P.Set(),
+        immediates: new P.Set(),
+      };
+    }
+    return bag.activeResources;
+  }
+
+  function trackTimeoutActive(t, active) {
+    const ar = getActiveResourcesBag(active);
+    if (!ar) return;
+    if (active) P.setAdd(ar.timeouts, t);
+    else P.setDelete(ar.timeouts, t);
+  }
+
+  function trackImmediateActive(imm, active) {
+    const ar = getActiveResourcesBag(active);
+    if (!ar) return;
+    if (active) P.setAdd(ar.immediates, imm);
+    else P.setDelete(ar.immediates, imm);
+  }
+
   function normalizeTimerDelay(delay) {
-    const n = P.Number(delay);
-    if (!P.numberIsFinite(n) || n < 0 || n > 2147483647) return 0;
-    return P.mathTrunc(n);
+    if (delay === undefined) return 1;
+    let after = delay * 1;
+    if (!(after >= 1 && after <= 2147483647)) {
+      if (after > 2147483647) {
+        processObj.emitWarning(
+          `${after} does not fit into a 32-bit signed integer.\nTimeout duration was set to 1.`,
+          'TimeoutOverflowWarning',
+        );
+      } else if (after < 0) {
+        const bag = native.getRequestBag(true);
+        if (!bag || !bag.warnedTimeoutNegative) {
+          if (bag) bag.warnedTimeoutNegative = true;
+          processObj.emitWarning(
+            `${after} is a negative number.\nTimeout duration was set to 1.`,
+            'TimeoutNegativeWarning',
+          );
+        }
+      } else if (P.numberIsNaN(after)) {
+        const bag = native.getRequestBag(true);
+        if (!bag || !bag.warnedTimeoutNaN) {
+          if (bag) bag.warnedTimeoutNaN = true;
+          processObj.emitWarning(
+            `${delay} is not a number.\nTimeout duration was set to 1.`,
+            'TimeoutNaNWarning',
+          );
+        }
+      }
+      after = 1;
+    }
+    return P.mathTrunc(after);
   }
 
   const intrinsicSetTimeoutUnref =
     typeof native.setTimeoutUnref === 'function' ? native.setTimeoutUnref : intrinsicSetTimeout;
 
   function Timeout(callback, delay, args, isRepeat) {
+    this._onTimeout = callback;
     this._callback = callback;
     this._delay = normalizeTimerDelay(delay);
+    this._idleTimeout = this._delay;
     this._args = args;
     this._repeat = isRepeat ? this._delay : null;
     this._destroyed = false;
@@ -122,17 +232,51 @@ export function initNodeCompatGlobals(native) {
     this._deadline = performance.now() + this._delay;
     this._originGen = native.currentRequestGeneration();
     this._als = native.alsGetSnapshot();
+    const initInfo = asyncHookNotifier ? asyncHookNotifier.init('Timeout', this) : null;
+    this._asyncId = initInfo ? initInfo.id : 0;
+    this._triggerAsyncId = initInfo ? initInfo.triggerId : 0;
+    trackTimeoutActive(this, true);
     this._schedule(this._delay);
   }
 
   Timeout.prototype._cancelNative = function _cancelNative() {
     if (this._id > 0) {
-      if (this._repeat !== null && this._refed) {
-        intrinsicClearInterval(this._id);
-      } else {
-        intrinsicClearTimeout(this._id);
-      }
+      intrinsicClearTimeout(this._id);
+      intrinsicClearInterval(this._id);
       this._id = 0;
+    }
+  };
+
+  Timeout.prototype._invoke = function _invoke() {
+    if (this._destroyed || this._idleTimeout === -1 || typeof this._onTimeout !== 'function') {
+      this._destroyed = true;
+      this._cancelNative();
+      trackTimeoutActive(this, false);
+      return;
+    }
+    const aid = this._asyncId;
+    const tid = this._triggerAsyncId;
+    if (asyncHookNotifier) asyncHookNotifier.before(aid, tid, this);
+    try {
+      reflectApply(this._onTimeout, this, this._args);
+    } catch (err) {
+      reportUncaughtCompatError(err);
+    } finally {
+      if (asyncHookNotifier) asyncHookNotifier.after(aid);
+      if (this._destroyed || this._idleTimeout === -1 || typeof this._onTimeout !== 'function') {
+        this._destroyed = true;
+        this._cancelNative();
+        trackTimeoutActive(this, false);
+      } else if (this._repeat) {
+        if (this._id === 0) {
+          const nextDelay =
+            typeof this._repeat === 'number' && this._repeat > 0 ? this._repeat : this._delay;
+          this._schedule(nextDelay);
+        }
+      } else if (this._id === 0) {
+        this._destroyed = true;
+        trackTimeoutActive(this, false);
+      }
     }
   };
 
@@ -140,45 +284,18 @@ export function initNodeCompatGlobals(native) {
     const self = this;
     const d = delayOverride !== undefined ? delayOverride : this._delay;
     this._deadline = performance.now() + d;
-    if (this._repeat !== null) {
-      if (this._refed) {
-        this._id = intrinsicSetInterval(() => {
-          if (self._destroyed) return;
-          self._deadline = performance.now() + self._delay;
-          reflectApply(self._callback, self, self._args);
-        }, d);
-      } else {
-        // Real C-level unreffed repeating timer via setTimeoutUnref chaining so
-        // tjs_cancel_unreffed_context_timers cancels it cleanly on terminal settlement.
-        const step = () => {
-          if (self._destroyed || self._refed) return;
-          self._deadline = performance.now() + self._delay;
-          self._id = intrinsicSetTimeoutUnref(step, self._delay);
-          reflectApply(self._callback, self, self._args);
-        };
-        this._id = intrinsicSetTimeoutUnref(step, d);
-      }
-    } else if (this._refed) {
-      this._id = intrinsicSetTimeout(() => {
-        if (self._destroyed) return;
-        self._destroyed = true;
-        self._id = 0;
-        reflectApply(self._callback, self, self._args);
-      }, d);
-    } else {
-      this._id = intrinsicSetTimeoutUnref(() => {
-        if (self._destroyed) return;
-        self._destroyed = true;
-        self._id = 0;
-        reflectApply(self._callback, self, self._args);
-      }, d);
-    }
+    const sched = this._refed ? intrinsicSetTimeout : intrinsicSetTimeoutUnref;
+    this._id = sched(() => {
+      self._id = 0;
+      self._invoke();
+    }, d);
   };
 
   Timeout.prototype._rescheduleWithRef = function _rescheduleWithRef(nextRefed) {
     if (this._refed === nextRefed) return;
     if (this._destroyed || this._id <= 0) {
       this._refed = nextRefed;
+      trackTimeoutActive(this, false);
       return;
     }
     if (native.currentRequestGeneration() !== this._originGen || !native.isRequestActive()) {
@@ -188,6 +305,7 @@ export function initNodeCompatGlobals(native) {
     const rem = P.mathMax(0, P.mathFloor(this._deadline - performance.now()));
     this._cancelNative();
     this._refed = nextRefed;
+    trackTimeoutActive(this, nextRefed);
     const prevAls = native.alsSwapSnapshot(this._als);
     try {
       this._schedule(rem);
@@ -218,6 +336,7 @@ export function initNodeCompatGlobals(native) {
     }
     this._cancelNative();
     this._destroyed = false;
+    trackTimeoutActive(this, this._refed);
     const prevAls = native.alsSwapSnapshot(this._als);
     try {
       this._schedule(this._delay);
@@ -265,6 +384,10 @@ export function initNodeCompatGlobals(native) {
     if (timer instanceof Timeout) {
       timer._destroyed = true;
       timer._cancelNative();
+      // PR32-R2-P2-2: Only touch activeResources when clearing a timer from the same request.
+      if (timer._originGen === native.currentRequestGeneration()) {
+        trackTimeoutActive(timer, false);
+      }
       return;
     }
     // PR31-P1-5: only accept numeric or string timer IDs (never Symbol/BigInt/plain objects/Immediate).
@@ -281,6 +404,82 @@ export function initNodeCompatGlobals(native) {
     clearTimeout(timer);
   }
 
+  // ---- Dedicated per-turn FIFO Immediate check queue ----
+  function getImmediateState(create) {
+    const bag = native.getRequestBag(create);
+    if (!bag) return null;
+    if (!bag.immState) {
+      if (!create) return null;
+      bag.immState = {
+        queue: [],
+        flushId: 0,
+        flushRefed: false,
+        refedCount: 0,
+        flushing: false,
+      };
+    }
+    return bag.immState;
+  }
+
+  function scheduleImmediateFlush(st, useDelay) {
+    if (st.flushing && useDelay === undefined) return;
+    if (st.queue.length === 0) {
+      if (st.flushId > 0) {
+        intrinsicClearTimeout(st.flushId);
+        st.flushId = 0;
+      }
+      return;
+    }
+    const wantRefed = st.refedCount > 0;
+    if (st.flushId > 0 && st.flushRefed === wantRefed) return;
+    if (st.flushId > 0) {
+      intrinsicClearTimeout(st.flushId);
+      st.flushId = 0;
+    }
+    st.flushRefed = wantRefed;
+    const sched = wantRefed ? intrinsicSetTimeout : intrinsicSetTimeoutUnref;
+    st.flushId = sched(
+      () => {
+        st.flushId = 0;
+        st.flushing = true;
+        const batchStart = performance.now();
+        // Process ONLY immediates queued prior to this turn; newly queued ones wait
+        // for the next event loop turn (after elapsed timers).
+        const batch = st.queue;
+        st.queue = [];
+        try {
+          for (let i = 0; i < batch.length; i++) {
+            const imm = batch[i];
+            if (imm._destroyed) continue;
+            imm._destroyed = true;
+            if (imm._refed) {
+              if (st.refedCount > 0) st.refedCount--;
+              trackImmediateActive(imm, false);
+            }
+            const prevAls = native.alsSwapSnapshot(imm._als);
+            const aid = imm._asyncId;
+            const tid = imm._triggerAsyncId;
+            if (asyncHookNotifier) asyncHookNotifier.before(aid, tid, imm);
+            try {
+              reflectApply(imm._callback, imm, imm._args);
+            } catch (err) {
+              reportUncaughtCompatError(err);
+            } finally {
+              if (asyncHookNotifier) asyncHookNotifier.after(aid);
+              native.alsSwapSnapshot(prevAls);
+            }
+          }
+        } finally {
+          st.flushing = false;
+        }
+        if (st.queue.length > 0) {
+          scheduleImmediateFlush(st, performance.now() - batchStart >= 1 ? 1 : 0);
+        }
+      },
+      useDelay ? 1 : 0,
+    );
+  }
+
   function Immediate(callback, args) {
     this._callback = callback;
     this._args = args;
@@ -288,53 +487,45 @@ export function initNodeCompatGlobals(native) {
     this._refed = true;
     this._originGen = native.currentRequestGeneration();
     this._als = native.alsGetSnapshot();
-    this._id = 0;
-    this._schedule();
+    const initInfo = asyncHookNotifier ? asyncHookNotifier.init('Immediate', this) : null;
+    this._asyncId = initInfo ? initInfo.id : 0;
+    this._triggerAsyncId = initInfo ? initInfo.triggerId : 0;
+    const st = getImmediateState(true);
+    if (st) {
+      P.arrayPush(st.queue, this);
+      st.refedCount++;
+      trackImmediateActive(this, true);
+      scheduleImmediateFlush(st);
+    }
   }
-
-  Immediate.prototype._schedule = function _schedule() {
-    const self = this;
-    const sched = this._refed ? intrinsicSetTimeout : intrinsicSetTimeoutUnref;
-    this._id = sched(() => {
-      if (self._destroyed) return;
-      self._destroyed = true;
-      self._id = 0;
-      reflectApply(self._callback, self, self._args);
-    }, 0);
-  };
 
   Immediate.prototype.hasRef = function hasRef() {
     return this._refed;
   };
 
-  Immediate.prototype._rescheduleWithRef = function _rescheduleWithRef(nextRefed) {
+  Immediate.prototype._setRef = function _setRef(nextRefed) {
     if (this._refed === nextRefed) return;
-    if (this._destroyed || this._id <= 0) {
-      this._refed = nextRefed;
-      return;
-    }
-    if (native.currentRequestGeneration() !== this._originGen || !native.isRequestActive()) {
-      this._refed = nextRefed;
-      return;
-    }
-    intrinsicClearTimeout(this._id);
-    this._id = 0;
     this._refed = nextRefed;
-    const prevAls = native.alsSwapSnapshot(this._als);
-    try {
-      this._schedule();
-    } finally {
-      native.alsSwapSnapshot(prevAls);
+    if (this._destroyed) return;
+    if (native.currentRequestGeneration() !== this._originGen || !native.isRequestActive()) {
+      return;
+    }
+    const st = getImmediateState(false);
+    if (st) {
+      if (nextRefed) st.refedCount++;
+      else if (st.refedCount > 0) st.refedCount--;
+      trackImmediateActive(this, nextRefed);
+      scheduleImmediateFlush(st);
     }
   };
 
   Immediate.prototype.ref = function ref() {
-    this._rescheduleWithRef(true);
+    this._setRef(true);
     return this;
   };
 
   Immediate.prototype.unref = function unref() {
-    this._rescheduleWithRef(false);
+    this._setRef(false);
     return this;
   };
 
@@ -355,8 +546,20 @@ export function initNodeCompatGlobals(native) {
 
   function clearImmediate(immediate) {
     if (!(immediate instanceof Immediate)) return;
+    if (immediate._destroyed) return;
+    // PR32-P1-8: ignore cross-request clearImmediate so Request B's refedCount cannot drift.
+    if (native.currentRequestGeneration() !== immediate._originGen) return;
     immediate._destroyed = true;
-    intrinsicClearTimeout(immediate._id);
+    const st = getImmediateState(false);
+    if (st) {
+      const idx = P.arrayIndexOf(st.queue, immediate);
+      if (idx !== -1) {
+        P.arraySplice(st.queue, idx, 1);
+        if (immediate._refed && st.refedCount > 0) st.refedCount--;
+      }
+      trackImmediateActive(immediate, false);
+      scheduleImmediateFlush(st);
+    }
   }
 
   function validateTimerSignal(signal) {
@@ -471,36 +674,148 @@ export function initNodeCompatGlobals(native) {
   }
   hrtime.bigint = hrtimeBigInt;
 
-  // ---- Minimal stdio stream shims (no ambient OS access) ----
-  const stdoutShim = {
-    isTTY: false,
-    write(chunk) {
-      if (globalConsole && typeof globalConsole.log === 'function') {
-        const text =
-          typeof chunk === 'string'
-            ? chunk
-            : Buffer.isBuffer(chunk)
-              ? chunk.toString('utf8')
-              : P.String(chunk);
-        globalConsole.log(text);
+  // ---- Minimal stdio stream shims (no ambient OS access; request-scoped listeners) ----
+  function makeStdioShim(bagKey, isErr) {
+    function getListeners(create) {
+      const bag = native.getRequestBag(create);
+      if (!bag) return null;
+      if (!bag[bagKey]) {
+        if (!create) return null;
+        bag[bagKey] = { __proto__: null };
       }
-      return true;
+      return bag[bagKey];
+    }
+    const shim = {
+      isTTY: false,
+      writable: true,
+      write(chunk, encoding, cb) {
+        if (typeof encoding === 'function') cb = encoding;
+        const fn = isErr
+          ? globalConsole && globalConsole.error
+          : globalConsole && globalConsole.log;
+        if (typeof fn === 'function') {
+          const text =
+            typeof chunk === 'string'
+              ? chunk
+              : Buffer.isBuffer(chunk)
+                ? chunk.toString('utf8')
+                : P.String(chunk);
+          reflectApply(fn, globalConsole, [text]);
+        }
+        if (typeof cb === 'function') cb();
+        return true;
+      },
+      end(chunk, encoding, cb) {
+        if (typeof chunk === 'function') {
+          cb = chunk;
+          chunk = undefined;
+        } else if (typeof encoding === 'function') {
+          cb = encoding;
+        }
+        if (chunk !== undefined) this.write(chunk);
+        if (typeof cb === 'function') cb();
+        return this;
+      },
+      on(ev, fn) {
+        if (typeof fn !== 'function') return this;
+        const listeners = getListeners(true);
+        if (!listeners) return this;
+        const list = listeners[ev] || (listeners[ev] = []);
+        P.arrayPush(list, fn);
+        return this;
+      },
+      addListener(ev, fn) {
+        return this.on(ev, fn);
+      },
+      once(ev, fn) {
+        if (typeof fn !== 'function') return this;
+        const wrap = (...a) => {
+          this.off(ev, wrap);
+          return reflectApply(fn, this, a);
+        };
+        wrap.listener = fn;
+        return this.on(ev, wrap);
+      },
+      off(ev, fn) {
+        const listeners = getListeners(false);
+        const list = listeners && listeners[ev];
+        if (!list) return this;
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i] === fn || list[i].listener === fn) {
+            P.arraySplice(list, i, 1);
+            if (list.length === 0) delete listeners[ev];
+            break;
+          }
+        }
+        return this;
+      },
+      removeListener(ev, fn) {
+        return this.off(ev, fn);
+      },
+      listenerCount(ev) {
+        const listeners = getListeners(false);
+        return listeners && listeners[ev] ? listeners[ev].length : 0;
+      },
+      emit(ev, ...args) {
+        const listeners = getListeners(false);
+        const list = listeners && listeners[ev];
+        if (!list || list.length === 0) return false;
+        const snap = arraySlice(list);
+        for (let i = 0; i < snap.length; i++) reflectApply(snap[i], this, args);
+        return true;
+      },
+    };
+    return shim;
+  }
+  const stdoutShim = makeStdioShim('stdoutListeners', false);
+  const stderrShim = makeStdioShim('stderrListeners', true);
+  const stdinShim = makeStdioShim('stdinListeners', false);
+  stdinShim.fd = 0;
+  stdinShim.writable = false;
+  stdinShim.readable = true;
+  objectDefineProperty(stdinShim, 'isRaw', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      const bag = native.getRequestBag(false);
+      return bag ? Boolean(bag.stdinIsRaw) : false;
     },
+    set(v) {
+      const bag = native.getRequestBag(true);
+      if (bag) bag.stdinIsRaw = Boolean(v);
+    },
+  });
+  objectDefineProperty(stdinShim, 'destroyed', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      const bag = native.getRequestBag(false);
+      return bag ? Boolean(bag.stdinDestroyed) : false;
+    },
+    set(v) {
+      const bag = native.getRequestBag(true);
+      if (bag) bag.stdinDestroyed = Boolean(v);
+    },
+  });
+  stdinShim.setRawMode = function setRawMode(flag) {
+    this.isRaw = Boolean(flag);
+    return this;
   };
-  const stderrShim = {
-    isTTY: false,
-    write(chunk) {
-      if (globalConsole && typeof globalConsole.error === 'function') {
-        const text =
-          typeof chunk === 'string'
-            ? chunk
-            : Buffer.isBuffer(chunk)
-              ? chunk.toString('utf8')
-              : P.String(chunk);
-        globalConsole.error(text);
-      }
-      return true;
-    },
+  stdinShim.pause = function pause() {
+    return this;
+  };
+  stdinShim.resume = function resume() {
+    return this;
+  };
+  stdinShim.setEncoding = function setEncoding() {
+    return this;
+  };
+  stdinShim.destroy = function destroy() {
+    this.destroyed = true;
+    return this;
+  };
+  stdinShim.end = function end() {
+    return this;
   };
 
   function selectPublicBuiltinExport(id, mod) {
@@ -509,6 +824,7 @@ export function initNodeCompatGlobals(native) {
     if (
       bare === 'assert' ||
       bare === 'assert/strict' ||
+      bare === 'console' ||
       bare === 'events' ||
       bare === 'module' ||
       bare === 'path' ||
@@ -529,6 +845,211 @@ export function initNodeCompatGlobals(native) {
     workerlet: native.workerletVersion || '0.7.2',
   });
 
+  const processFeatures = objectFreeze({
+    inspector: false,
+    debug: false,
+    uv: true,
+    ipv6: true,
+    openssl_is_boringssl: false,
+    tls_alpn: true,
+    tls_sni: true,
+    tls_ocsp: false,
+    tls: true,
+    cached_builtins: true,
+    require_module: true,
+    typescript: false,
+  });
+
+  // Frozen immutable Set-like for process.allowedNodeEnvironmentFlags.
+  const ALLOWED_FLAGS_LIST = [
+    '-r',
+    '-C',
+    '--conditions',
+    '--cpu-prof',
+    '--disable-proto',
+    '--dns-result-order',
+    '--enable-fips',
+    '--enable-source-maps',
+    '--experimental-default-type',
+    '--experimental-import-meta-resolve',
+    '--experimental-loader',
+    '--experimental-network-imports',
+    '--experimental-permission',
+    '--experimental-policy',
+    '--experimental-strip-types',
+    '--experimental-vm-modules',
+    '--force-context-aware',
+    '--force-fips',
+    '--frozen-intrinsics',
+    '--heap-prof',
+    '--icu-data-dir',
+    '--import',
+    '--input-type',
+    '--insecure-http-parser',
+    '--max-http-header-size',
+    '--max-old-space-size',
+    '--no-addons',
+    '--no-deprecation',
+    '--no-experimental-fetch',
+    '--no-warnings',
+    '--openssl-config',
+    '--pending-deprecation',
+    '--perf-basic-prof',
+    '--perf-basic-prof-only-functions',
+    '--preserve-symlinks',
+    '--preserve-symlinks-main',
+    '--redirect-warnings',
+    '--report-compact',
+    '--report-directory',
+    '--report-filename',
+    '--report-on-fatalerror',
+    '--report-on-signal',
+    '--report-signal',
+    '--report-uncaught-exception',
+    '--require',
+    '--stack-trace-limit',
+    '--throw-deprecation',
+    '--title',
+    '--tls-cipher-list',
+    '--tls-max-v1.2',
+    '--tls-max-v1.3',
+    '--tls-min-v1.0',
+    '--tls-min-v1.1',
+    '--tls-min-v1.2',
+    '--tls-min-v1.3',
+    '--trace-deprecation',
+    '--trace-event-categories',
+    '--trace-event-file-pattern',
+    '--trace-sigint',
+    '--trace-sync-io',
+    '--trace-tls',
+    '--trace-uncaught',
+    '--trace-warnings',
+    '--track-heap-objects',
+    '--unhandled-rejections',
+    '--use-bundled-ca',
+    '--use-largepages',
+    '--use-openssl-ca',
+    '--v8-pool-size',
+    '--zero-fill-buffers',
+  ];
+  const allowedFlagsBacking = new P.Set(ALLOWED_FLAGS_LIST);
+  const allowedFlagsNormalized = new P.Set();
+  for (let i = 0; i < ALLOWED_FLAGS_LIST.length; i++) {
+    const f = ALLOWED_FLAGS_LIST[i];
+    P.setAdd(allowedFlagsNormalized, f);
+    if (P.stringStartsWith(f, '--')) {
+      P.setAdd(allowedFlagsNormalized, P.stringSlice(f, 2));
+    } else if (P.stringStartsWith(f, '-') && f.length === 2) {
+      P.setAdd(allowedFlagsNormalized, P.stringSlice(f, 1));
+    }
+  }
+
+  class NodeEnvironmentFlagsSet extends P.Set {
+    constructor() {
+      super();
+    }
+    get size() {
+      return P.setSizeGet(allowedFlagsBacking);
+    }
+    has(value) {
+      if (typeof value !== 'string' || value.length === 0) return false;
+      const eq = P.stringIndexOf(value, '=');
+      let key = eq !== -1 ? P.stringSlice(value, 0, eq) : value;
+      if (P.stringStartsWith(key, '---')) return false;
+      if (P.stringStartsWith(key, '--')) {
+        const body = P.stringSlice(key, 2);
+        if (body.length <= 1) return false;
+        key = `--${P.stringReplace(body, /_/g, '-')}`;
+        return P.setHas(allowedFlagsBacking, key);
+      }
+      if (P.stringStartsWith(key, '-')) {
+        return key.length === 2 && P.setHas(allowedFlagsBacking, key);
+      }
+      const norm = P.stringReplace(key, /_/g, '-');
+      return P.setHas(allowedFlagsNormalized, norm);
+    }
+    add() {
+      return this;
+    }
+    delete() {
+      return false;
+    }
+    clear() {}
+    keys() {
+      return P.setValues(allowedFlagsBacking);
+    }
+    values() {
+      return P.setValues(allowedFlagsBacking);
+    }
+    entries() {
+      const out = [];
+      P.setForEach(allowedFlagsBacking, (v) => P.arrayPush(out, [v, v]));
+      return out[P.symIterator]();
+    }
+    forEach(cb, thisArg) {
+      P.setForEach(allowedFlagsBacking, (v) => {
+        reflectApply(cb, thisArg, [v, v, this]);
+      });
+    }
+    [P.symIterator]() {
+      return P.setValues(allowedFlagsBacking);
+    }
+  }
+  const allowedNodeEnvironmentFlags = objectFreeze(new NodeEnvironmentFlagsSet());
+
+  function validateCpuUsagePrev(prevValue) {
+    if (prevValue === undefined) return null;
+    if (prevValue === null || typeof prevValue !== 'object' || P.arrayIsArray(prevValue)) {
+      throw invalidArgType('prevValue', 'object', prevValue);
+    }
+    const u = prevValue.user;
+    if (typeof u !== 'number') {
+      throw createNodeError(
+        'ERR_INVALID_ARG_TYPE',
+        `The "prevValue.user" property must be of type number.${P.formatReceived(u)}`,
+        TypeErrorCtor,
+      );
+    }
+    if (!P.numberIsFinite(u) || u < 0) {
+      throw createNodeError(
+        'ERR_INVALID_ARG_VALUE',
+        `The property 'prevValue.user' is invalid. Received ${u}`,
+        P.RangeError,
+      );
+    }
+    const s = prevValue.system;
+    if (s !== undefined) {
+      if (typeof s !== 'number') {
+        throw createNodeError(
+          'ERR_INVALID_ARG_TYPE',
+          `The "prevValue.system" property must be of type number.${P.formatReceived(s)}`,
+          TypeErrorCtor,
+        );
+      }
+      if (!P.numberIsFinite(s) || s < 0) {
+        throw createNodeError(
+          'ERR_INVALID_ARG_VALUE',
+          `The property 'prevValue.system' is invalid. Received ${s}`,
+          P.RangeError,
+        );
+      }
+    }
+    return { user: u, system: s === undefined ? 0 : s };
+  }
+
+  function sampleCpuUsage(prevValue) {
+    const prev = validateCpuUsagePrev(prevValue);
+    const nowUs = mathFloor(performance.now() * 1000);
+    const user = nowUs;
+    const system = 0;
+    if (!prev) return { user, system };
+    return {
+      user: P.mathMax(0, user - prev.user),
+      system: P.mathMax(0, system - prev.system),
+    };
+  }
+
   // PR31-RA-P0-2: store all process event listeners inside the C++-owned
   // per-RequestToken bag (native.getRequestBag) so retired request generations
   // are reclaimed O(1) in WorkerNodeCompatState::clear_request_env with zero
@@ -543,8 +1064,9 @@ export function initNodeCompatGlobals(native) {
     return bag.listeners;
   }
 
-  const processObj = {
-    env: processEnv,
+  function process() {}
+  const processObj = P.objectCreate(process.prototype);
+  P.objectAssign(processObj, {
     argv: [],
     argv0: 'workerlet',
     execArgv: [],
@@ -556,8 +1078,10 @@ export function initNodeCompatGlobals(native) {
     arch: native.arch || 'x64',
     version: 'v22.14.0',
     versions,
-    release: objectFreeze({ name: 'node' }),
-    features: objectFreeze({}),
+    release: objectFreeze({ name: 'node', lts: 'Jod' }),
+    features: processFeatures,
+    allowedNodeEnvironmentFlags,
+    stdin: stdinShim,
     stdout: stdoutShim,
     stderr: stderrShim,
     nextTick,
@@ -587,18 +1111,90 @@ export function initNodeCompatGlobals(native) {
     uptime() {
       return performance.now() / 1000;
     },
-    emitWarning(warning, type, code) {
-      const msg =
-        warning instanceof ErrorCtor
-          ? warning.message
-          : typeof warning === 'string'
-            ? warning
-            : P.String(warning);
-      const label = typeof type === 'string' ? type : 'Warning';
-      const prefix = typeof code === 'string' ? `[${code}] ` : '';
-      if (globalConsole && typeof globalConsole.warn === 'function') {
-        globalConsole.warn(`${prefix}${label}: ${msg}`);
+    memoryUsage() {
+      return {
+        rss: 0,
+        heapTotal: 0,
+        heapUsed: 0,
+        external: 0,
+        arrayBuffers: 0,
+      };
+    },
+    availableMemory() {
+      return typeof native.jsHeapLimit === 'number' ? native.jsHeapLimit : 67108864;
+    },
+    constrainedMemory() {
+      return typeof native.jsHeapLimit === 'number' ? native.jsHeapLimit : 67108864;
+    },
+    cpuUsage(prevValue) {
+      return sampleCpuUsage(prevValue);
+    },
+    threadCpuUsage(prevValue) {
+      return sampleCpuUsage(prevValue);
+    },
+    setSourceMapsEnabled(val) {
+      if (typeof val !== 'boolean') {
+        throw invalidArgType('val', 'boolean', val);
       }
+      const bag = native.getRequestBag(true);
+      if (bag) bag.sourceMapsEnabled = val;
+    },
+    setUncaughtExceptionCaptureCallback(fn) {
+      if (fn !== null && typeof fn !== 'function') {
+        throw createNodeError(
+          'ERR_INVALID_ARG_TYPE',
+          `The "fn" argument must be of type function or null.${P.formatReceived(fn)}`,
+          TypeErrorCtor,
+        );
+      }
+      const bag = native.getRequestBag(true);
+      if (fn !== null && bag && bag.uncaughtExceptionCaptureCb != null) {
+        throw createNodeError(
+          'ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET',
+          '`process.setupUncaughtExceptionCapture()` was called while a capture callback was already active',
+          ErrorCtor,
+        );
+      }
+      if (bag) bag.uncaughtExceptionCaptureCb = fn;
+    },
+    hasUncaughtExceptionCaptureCallback() {
+      const bag = native.getRequestBag(false);
+      return Boolean(bag && bag.uncaughtExceptionCaptureCb != null);
+    },
+    getActiveResourcesInfo() {
+      const ar = getActiveResourcesBag(false);
+      const out = [];
+      if (!ar) return out;
+      const tCount = P.setSizeGet(ar.timeouts);
+      for (let i = 0; i < tCount; i++) P.arrayPush(out, 'Timeout');
+      const iCount = P.setSizeGet(ar.immediates);
+      for (let i = 0; i < iCount; i++) P.arrayPush(out, 'Immediate');
+      return out;
+    },
+    emitWarning(warning, type, code) {
+      let warnObj;
+      if (warning instanceof ErrorCtor) {
+        warnObj = warning;
+      } else {
+        let name = 'Warning';
+        let warnCode = code;
+        if (type && typeof type === 'object') {
+          if (typeof type.type === 'string') name = type.type;
+          if (typeof type.code === 'string') warnCode = type.code;
+        } else if (typeof type === 'string') {
+          name = type;
+        }
+        warnObj = new ErrorCtor(typeof warning === 'string' ? warning : P.String(warning));
+        warnObj.name = name;
+        if (warnCode !== undefined) warnObj.code = warnCode;
+      }
+      native.enqueueNextTick(() => {
+        if (processObj.emit('warning', warnObj)) return;
+        const prefix = warnObj.code ? `[${warnObj.code}] ` : '';
+        if (globalConsole && typeof globalConsole.warn === 'function') {
+          globalConsole.warn(`${prefix}${warnObj.name}: ${warnObj.message}`);
+        }
+      });
     },
     // Node 22.3+ contract: MUST return undefined (NEVER throw) for unsupported
     // or unknown built-in names so third-party feature detection stays clean.
@@ -616,6 +1212,48 @@ export function initNodeCompatGlobals(native) {
     },
     addListener(event, fn) {
       return this.on(event, fn);
+    },
+    prependListener(event, fn) {
+      if (typeof fn !== 'function') return this;
+      const map = getProcessListenersMap(true);
+      const list = map[event] || (map[event] = []);
+      P.arrayUnshift(list, fn);
+      return this;
+    },
+    prependOnceListener(event, fn) {
+      if (typeof fn !== 'function') return this;
+      const wrapped = (...args) => {
+        this.off(event, wrapped);
+        return reflectApply(fn, this, args);
+      };
+      wrapped.listener = fn;
+      return this.prependListener(event, wrapped);
+    },
+    rawListeners(event) {
+      const map = getProcessListenersMap(false);
+      if (!map) return [];
+      const list = map[event];
+      return list ? arraySlice(list) : [];
+    },
+    eventNames() {
+      const map = getProcessListenersMap(false);
+      return map ? P.objectKeys(map) : [];
+    },
+    setMaxListeners(n) {
+      if (typeof n !== 'number' || n < 0 || P.numberIsNaN(n)) {
+        throw createNodeError(
+          'ERR_OUT_OF_RANGE',
+          `The value of "n" is out of range. It must be a non-negative number. Received ${n}`,
+          RangeErrorCtor,
+        );
+      }
+      const bag = native.getRequestBag(true);
+      if (bag) bag.processMaxListeners = n;
+      return this;
+    },
+    getMaxListeners() {
+      const bag = native.getRequestBag(false);
+      return bag && bag.processMaxListeners !== undefined ? bag.processMaxListeners : 10;
     },
     once(event, fn) {
       if (typeof fn !== 'function') return this;
@@ -675,12 +1313,26 @@ export function initNodeCompatGlobals(native) {
       const list = map[event];
       if (!list || list.length === 0) return false;
       const snap = arraySlice(list);
-      for (let i = 0; i < snap.length; i++) {
-        reflectApply(snap[i], this, args);
+      const bag = event === 'exit' ? native.getRequestBag(true) : null;
+      const prevExit = bag ? bag.inProcessExit : false;
+      if (bag) bag.inProcessExit = true;
+      try {
+        for (let i = 0; i < snap.length; i++) {
+          reflectApply(snap[i], this, args);
+        }
+      } finally {
+        if (bag) bag.inProcessExit = prevExit;
       }
       return true;
     },
-  };
+  });
+  // PR32-P1-8: Keep process.env non-writable so Request A cannot clobber ENV-ISO-01 globally.
+  objectDefineProperty(processObj, 'env', {
+    value: processEnv,
+    writable: false,
+    enumerable: true,
+    configurable: false,
+  });
 
   const processModule = {
     default: processObj,
@@ -698,6 +1350,8 @@ export function initNodeCompatGlobals(native) {
     versions: processObj.versions,
     release: processObj.release,
     features: processObj.features,
+    allowedNodeEnvironmentFlags: processObj.allowedNodeEnvironmentFlags,
+    stdin: processObj.stdin,
     stdout: processObj.stdout,
     stderr: processObj.stderr,
     nextTick,
@@ -707,16 +1361,31 @@ export function initNodeCompatGlobals(native) {
     exit: processObj.exit,
     abort: processObj.abort,
     uptime: processObj.uptime,
+    memoryUsage: processObj.memoryUsage,
+    availableMemory: processObj.availableMemory,
+    constrainedMemory: processObj.constrainedMemory,
+    cpuUsage: processObj.cpuUsage,
+    threadCpuUsage: processObj.threadCpuUsage,
+    setSourceMapsEnabled: processObj.setSourceMapsEnabled,
+    setUncaughtExceptionCaptureCallback: processObj.setUncaughtExceptionCaptureCallback,
+    hasUncaughtExceptionCaptureCallback: processObj.hasUncaughtExceptionCaptureCallback,
+    getActiveResourcesInfo: processObj.getActiveResourcesInfo,
     emitWarning: processObj.emitWarning,
     getBuiltinModule: processObj.getBuiltinModule,
     on: processObj.on.bind(processObj),
     addListener: processObj.addListener.bind(processObj),
+    prependListener: processObj.prependListener.bind(processObj),
+    prependOnceListener: processObj.prependOnceListener.bind(processObj),
     once: processObj.once.bind(processObj),
     off: processObj.off.bind(processObj),
     removeListener: processObj.removeListener.bind(processObj),
     removeAllListeners: processObj.removeAllListeners.bind(processObj),
     listeners: processObj.listeners.bind(processObj),
+    rawListeners: processObj.rawListeners.bind(processObj),
     listenerCount: processObj.listenerCount.bind(processObj),
+    eventNames: processObj.eventNames.bind(processObj),
+    setMaxListeners: processObj.setMaxListeners.bind(processObj),
+    getMaxListeners: processObj.getMaxListeners.bind(processObj),
     emit: processObj.emit.bind(processObj),
   };
 
@@ -741,17 +1410,102 @@ export function initNodeCompatGlobals(native) {
   objectDefineProperty(globalThis, 'clearInterval', globalDesc(clearInterval));
   objectDefineProperty(globalThis, 'setImmediate', globalDesc(setImmediate));
   objectDefineProperty(globalThis, 'clearImmediate', globalDesc(clearImmediate));
+  if (typeof P.queueMicrotask === 'function' && typeof native.withNonPromiseJob === 'function') {
+    const wrappedQueueMicrotask = function queueMicrotask(cb) {
+      return native.withNonPromiseJob(P.queueMicrotask, cb);
+    };
+    objectDefineProperty(globalThis, 'queueMicrotask', globalDesc(wrappedQueueMicrotask));
+  }
+
+  // Install Event phase constants on global Event (WHATWG DOM / Node Event).
+  if (P.Event) {
+    const phases = [
+      ['NONE', 0],
+      ['CAPTURING_PHASE', 1],
+      ['AT_TARGET', 2],
+      ['BUBBLING_PHASE', 3],
+    ];
+    for (let i = 0; i < phases.length; i++) {
+      const [k, v] = phases[i];
+      if (!P.objectHasOwn(P.Event, k)) {
+        objectDefineProperty(P.Event, k, {
+          value: v,
+          writable: false,
+          enumerable: true,
+          configurable: false,
+        });
+      }
+    }
+  }
+
+  // Align WebCrypto AES-GCM short-ciphertext OperationError message with Node.js.
+  if (P.crypto && P.crypto.subtle && typeof P.crypto.subtle.decrypt === 'function') {
+    const subtleProto = P.objectGetPrototypeOf(P.crypto.subtle);
+    const origDecrypt = subtleProto && subtleProto.decrypt;
+    if (typeof origDecrypt === 'function') {
+      subtleProto.decrypt = function decrypt(algorithm, key, data) {
+        const res = reflectApply(origDecrypt, this, [algorithm, key, data]);
+        const algoName =
+          typeof algorithm === 'string'
+            ? algorithm
+            : algorithm && typeof algorithm === 'object'
+              ? algorithm.name
+              : undefined;
+        if (typeof algoName === 'string' && P.stringToUpperCase(algoName) === 'AES-GCM') {
+          const tagBits =
+            algorithm && typeof algorithm === 'object' && algorithm.tagLength !== undefined
+              ? algorithm.tagLength
+              : 128;
+          const dataLen = data && typeof data.byteLength === 'number' ? data.byteLength : -1;
+          if (dataLen >= 0 && dataLen < tagBits / 8) {
+            return P.promiseThen(res, undefined, (err) => {
+              if (err && err.name === 'OperationError') {
+                throw new globalThis.DOMException(
+                  'The provided data is too small.',
+                  'OperationError',
+                );
+              }
+              throw err;
+            });
+          }
+        }
+        return res;
+      };
+    }
+  }
+
+  // Install Node Console instance on globalThis.console so globalThis.console === require('console')
+  // and globalThis.console instanceof Console.
+  const { Console: NodeConsole, globalConsoleInst } = createConsoleFactory(
+    P,
+    native,
+    processObj,
+    globalConsole,
+  );
+  objectDefineProperty(globalThis, 'console', globalDesc(globalConsoleInst));
 
   return {
     primordials: P,
     bufferModule,
     processModule,
+    ProcessCtor: process,
+    NodeConsole,
+    consoleInstance: globalConsoleInst,
     selectPublicBuiltinExport,
+    normalizeTimerDelay,
     setTimeout,
     clearTimeout,
     setInterval,
     clearInterval,
     setImmediate,
     clearImmediate,
+    reportUncaughtCompatError,
+    isInProcessExit() {
+      const bag = native.getRequestBag(false);
+      return Boolean(bag && bag.inProcessExit);
+    },
+    setAsyncHookNotifier(notifier) {
+      asyncHookNotifier = notifier;
+    },
   };
 }

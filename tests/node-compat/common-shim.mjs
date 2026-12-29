@@ -68,11 +68,23 @@ export function createCommonShim(requireFn, hooks = {}) {
       name: fn.name || '<anonymous>',
     };
     mustCallChecks.push(context);
-    const wrapped = function (...args) {
-      context.actual++;
-      onActivity();
-      return fn.apply(this, args);
-    };
+    const isZeroArg =
+      fn.length === 0 && !/\.\.\.|arguments/.test(Function.prototype.toString.call(fn));
+    const wrapped = isZeroArg
+      ? function () {
+          context.actual++;
+          if (context.actual <= context.exact) {
+            onActivity();
+          }
+          return fn.call(this);
+        }
+      : function (...args) {
+          context.actual++;
+          if (context.actual <= context.exact) {
+            onActivity();
+          }
+          return fn.apply(this, args);
+        };
     Object.defineProperty(wrapped, 'name', {
       value: fn.name || 'mustCall',
       configurable: true,
@@ -82,7 +94,7 @@ export function createCommonShim(requireFn, hooks = {}) {
 
   function mustNotCall(msg) {
     const callSite = getCallSite(mustNotCall);
-    return function mustNotCallWrapper(...args) {
+    return function mustNotCall(...args) {
       const detail =
         (msg ? `${msg}: ` : 'function should not have been called') +
         ` at ${callSite}` +
@@ -112,7 +124,9 @@ export function createCommonShim(requireFn, hooks = {}) {
   }
 
   function printSkipMessage(msg) {
-    throw new NodeTestSkip(msg || 'skipped');
+    if (typeof console !== 'undefined' && typeof console.log === 'function') {
+      console.log(`1..0 # Skipped: ${msg || ''}`);
+    }
   }
 
   function platformTimeout(ms) {
@@ -182,10 +196,41 @@ export function createCommonShim(requireFn, hooks = {}) {
     return obj;
   }
 
-  function expectWarning() {
-    // PR31-P0-1: workerlet does not emit Node process warnings; skip rather than
-    // silently turning warning-only tests into vacuous passes.
-    skip('process warnings are not emitted in workerlet');
+  function expectWarning(nameOrMap, expected, code) {
+    if (typeof nameOrMap === 'string') {
+      if (!Array.isArray(expected)) {
+        expected = [[expected, code]];
+      }
+      nameOrMap = { [nameOrMap]: expected };
+    }
+    const entries = [];
+    for (const [name, list] of Object.entries(nameOrMap)) {
+      for (const item of list) {
+        if (typeof item === 'string' || item instanceof RegExp) {
+          entries.push({ name, message: item, code: undefined });
+        } else if (Array.isArray(item)) {
+          entries.push({ name, message: item[0], code: item[1] });
+        }
+      }
+    }
+    if (entries.length === 0) return;
+    processObj.on(
+      'warning',
+      mustCall((warning) => {
+        const idx = entries.findIndex((e) => {
+          if (warning.name !== e.name) return false;
+          if (e.code !== undefined && warning.code !== e.code) return false;
+          if (e.message instanceof RegExp) return e.message.test(warning.message);
+          return warning.message === e.message;
+        });
+        if (idx === -1) {
+          assert.fail(
+            `Unexpected warning: ${warning.name} (${warning.code || 'no-code'}): ${warning.message}`,
+          );
+        }
+        entries.splice(idx, 1);
+      }, entries.length),
+    );
   }
 
   function allowGlobals() {}
@@ -239,6 +284,9 @@ export function createCommonShim(requireFn, hooks = {}) {
     invalidArgTypeHelper,
     getArrayBufferViews,
     getBufferSources,
+    getTTYfd() {
+      return -1;
+    },
     allowGlobals,
     skipIf32Bits() {},
     skipIfInspectorDisabled() {
@@ -271,7 +319,10 @@ export function createCommonShim(requireFn, hooks = {}) {
     hasQuic: false,
     hasSQLite: false,
     hasInspector: false,
-    enoughTestMem: true,
+    // Upstream Node.js sets enoughTestMem = os.totalmem() > 1 GiB (0x40000000);
+    // Workerlet enforces a 64 MiB per-Worker js_heap_limit so >512 MiB allocations
+    // legitimately take the upstream enoughTestMem=false guard.
+    enoughTestMem: false,
     enoughTestCpu: true,
     localhostIPv4: '127.0.0.1',
     localhostIPv6: '::1',

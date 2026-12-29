@@ -1,8 +1,8 @@
 # Node.js compatibility and fetch listeners
 
-[Enable the flags](../../guides/use-nodejs-compat.md) for a working app.
-This page explains what the Host negotiates, how the worker isolates
-requests and which APIs need porting.
+The [application guide](../../guides/use-nodejs-compat.md) shows how to run
+a bundle. This reference describes the source build. For the published
+v0.7.2 SDK, see the [behavior comparison](../../reference/web-conformance.md#nodejs-test-coverage).
 
 ## How the Host enables compatibility <a id="zero-overhead-opt-in"></a>
 
@@ -11,7 +11,7 @@ Protocol descriptor v2 or later carries the capability bits.
 
 | Flag | Capability | Effect in the User Runtime |
 | --- | --- | --- |
-| `nodejs_compat` | `WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT` (bit 11) | Enables built-in imports and the globals `Buffer`, `process`, `global`, `setImmediate`, `clearImmediate`, and Node-compatible `Timeout`-returning `setTimeout`/`setInterval` (with `Symbol.toPrimitive` numeric coercion and real C-level `.unref()`). |
+| `nodejs_compat` | `WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT` (bit 11) | Adds built-ins, `Buffer`, `process`, `global`, immediate timers and Node timer handles. |
 | `service_worker_syntax` | `WORKERLET_PROTOCOL_CAP_SERVICE_WORKER` (bit 12) | Enables `FetchEvent` and global fetch listeners. Requires `WORKERLET_PROTOCOL_CAP_MODULE_WORKER` for tail tasks. |
 
 The flags are independent. Omit `compatibility.flags` to inherit Host
@@ -26,9 +26,9 @@ bytecode. With Node support enabled, the runtime loads built-ins from
 read-only bytecode as needed. Imports and `process.getBuiltinModule()`
 share module instances.
 
-The Worker uses the existing mbedcrypto and Ed25519 implementations, C
-implementations of scrypt and BLAKE2, and the operating system random
-number generator. It has no OpenSSL dependency.
+The worker uses the OS random number generator, mbedcrypto and vendored
+implementations of the additional algorithms. The Host uses OpenSSL for its
+own networking. Enabling `nodejs_compat` does not start a Node.js process.
 
 ## Request isolation
 
@@ -56,32 +56,64 @@ after building the test target.
 - **Built-ins (`PROTO-ISO-01`).** Modules capture Web Streams, URI encoding,
   map iteration and typed-array operations at startup. They check options with
   `Object.hasOwn` and pass raw `ArrayBuffer` values through native bridges.
-- **Timers (`TIMER-ISO-01`).** With `nodejs_compat` enabled, `globalThis.setTimeout`
-  and `globalThis.setInterval` return Node `Timeout` objects (`ref`, `unref`,
-  `hasRef`, `refresh`, `close`, `Symbol.toPrimitive`, `Symbol.dispose`) so
-  Node npm packages work without porting; pure-Web mode (`nodejs_compat` off)
-  retains WHATWG numeric timer IDs. `.unref()` routes to txiki's C-level
-  unreffed timer handle (`setTimeoutUnref`) so settled requests and `101`
-  WebSocket upgrades cancel unreffed handles without poisoning the Worker.
-  `.refresh()` is pinned to the timer's originating `RequestToken` generation
-  and creation-time `AsyncLocalStorage` snapshot. Unlike `workerd`, which keeps
-  numeric `globalThis.setTimeout` IDs even under `nodejs_compat`, workerlet
-  returns `Timeout` objects with numeric `Symbol.toPrimitive` coercion so both
-  Node `.unref()`/`.refresh()` callers and `clearTimeout(+id)` callers succeed.
-- **Streaming compression (`ZLIB-STREAM-01`).** `node:zlib` streams (`Gzip`,
-  `Gunzip`, `Deflate`, `Inflate`, `DeflateRaw`, `InflateRaw`, `Unzip`) hold a
-  stateful miniz `mz_stream` handle billed to QuickJS `js_heap_limit`. They
-  support incremental `Z_NO_FLUSH` through `Z_FINISH` flushes, cumulative
-  `maxOutputLength` enforcement, allocation-free `.reset()`, and idempotent
-  `.close()` cleanup before GC. `Z_BLOCK`, Brotli, Zstd, and preset
-  dictionaries fail closed with `ERR_ZLIB_UNSUPPORTED`.
-- **Per-request mutable defaults.** `buffer.INSPECT_MAX_BYTES` and
-  `stream.setDefaultHighWaterMark()` write into a per-`RequestToken` override
-  table cleared when the request ends, preventing cross-request leakage.
-  `process.on('uncaughtException' | 'unhandledRejection')` listeners are tagged
-  by `RequestToken` generation and never fire across concurrent requests.
+
+### Timers and async hooks
+
+With `nodejs_compat`, the global `setTimeout()` and `setInterval()`
+return `Timeout` handles. They support `ref()`, `unref()`, `hasRef()`,
+`refresh()`, `close()`, `Symbol.dispose` and numeric conversion. A timer
+that calls `unref()` cannot keep a finished request alive. The worker
+cancels it at response completion or WebSocket upgrade. Refreshing a timer
+uses its original request and async context (`TIMER-ISO-01`).
+
+Enable `async_hooks.createHook()` during a request. Top-level `enable()`
+throws. QuickJS-Turbo's `JS_SetPromiseHook` and the job queue route callbacks
+to that request. Hook delivery preserves pending exceptions and cannot
+extend a CPU deadline. The worker removes hooks when the request ends.
+`AsyncResource` keeps its originating request generation (`HOOK-ISO-01`).
+
+### State shared across requests
+
+The worker can serve overlapping requests. Keep user data out of module
+globals. The runtime isolates the following state for you.
+
+| State | Lifetime |
+| --- | --- |
+| `process` and standard-stream listeners, exception capture callbacks | Changes inside a request expire with that request. |
+| `buffer.INSPECT_MAX_BYTES`, stream high-water marks, `EventEmitter` defaults and `util.inspect.defaultOptions` | A handler can change its own defaults without changing a concurrent handler's view. |
+| Console counters, groups and timers | Names belong to the current request. |
+| `diagnostics_channel` | Top-level subscribers and stores remain available to later requests. Subscriptions made in a handler stay local, even on a cached channel. |
+
+### Streams and compression
+
+The worker uses the [Node.js v24.14.0 stream implementation](../../../js/node/streams/node_core.js)
+and adapters. Use `Readable.fromWeb()` for a Fetch request body and
+`Readable.toWeb()` for a Fetch response. The default high-water mark for
+byte streams is 64 KiB. It controls when a writer should pause. It does
+not cap total memory or output size.
+
+`node:zlib` supports gzip, zlib-wrapped and raw deflate, automatic unzip,
+Brotli and Zstandard. The worker links zlib 1.3.1, Brotli 1.1.0 and
+single-threaded Zstandard 1.5.7. See the [Brotli example](../../guides/use-nodejs-compat.md#stream-a-brotli-response).
+
+| Resource | Enforcement |
+| --- | --- |
+| Stream output (`ZLIB-STREAM-01`) | Each step produces at most `chunkSize` bytes. A full readable queue pauses production. The zlib streams support preset dictionaries and incremental flushes, including `Z_BLOCK`. |
+| Output length (`ZLIB-QUOTA-01`) | `maxOutputLength` counts output across chunks. The default is the smaller of 32 MiB and `buffer.kMaxLength`. Exceeding it raises `ERR_BUFFER_TOO_LARGE`. |
+| Codec memory | Native allocations count against the worker JS heap. The Zstandard decoder accepts `windowLogMax` up to 27 (128 MiB). Brotli decoding rejects large-window mode. A smaller heap can run out first. |
+
+`reset()` starts a new compression state. Calling `close()` repeatedly
+is safe. The Web `CompressionStream` formats remain separate from `node:zlib`.
 
 ### Cryptographic operations (`CRYPTO-SEC-01`)
+
+| Operation | Supported APIs and limits |
+| --- | --- |
+| Hashes and key derivation | Hash and HMAC, SHAKE128/256, BLAKE2, PBKDF2, scrypt and HKDF |
+| Symmetric operations | AES CBC, CTR, ECB and GCM, AES key wrap with and without padding (RFC 3394 and RFC 5649), and ChaCha20-Poly1305 |
+| Keys | `KeyObject` import and export in PEM, DER and JWK formats where applicable. `generateKeyPair()` and `generateKeyPairSync()` support RSA, RSA-PSS, EC, Ed25519, Ed448, X25519, X448 and DH. |
+| Key agreement | `DiffieHellman` and `ECDH`. The DH modulus limit is 4096 bits. |
+| Unavailable operations | `Certificate`, `X509Certificate`, the RSA encrypt/decrypt helpers and `setFips()` throw `ERR_UNSUPPORTED_OPERATION`. |
 
 AES-GCM accepts tags of 4, 8, 12, 13, 14, 15 or 16 bytes. The default is
 16 bytes. Tags must match the configured `authTagLength`. ChaCha20-Poly1305
@@ -115,14 +147,20 @@ returns `undefined`.
 
 ## Porting from workerd
 
+The [Linux reference build](../../../tests/fixtures/workerd-ws/reference-lock.json)
+uses workerd `v1.20261010.1` with compatibility date `2026-08-20`.
+It returns `Timeout` objects for `setTimeout()` and `setInterval()` even
+with an empty flag list. In workerlet, the date alone never enables Node APIs.
+
 | Feature | What changes when porting |
 | --- | --- |
 | Compatibility dates | Use `nodejs_compat` across all accepted dates. workerlet has no separate `nodejs_compat_v2` switch. |
 | `node:net` | Keep IP validation. Replace socket use with an authorized transport such as Fetch for HTTP. |
-| `node:crypto` | Load existing keys for signing and verification. Check each operation. Key-pair generation, DH/ECDH and `X509Certificate` are unavailable. |
+| `node:crypto` | Check [operations and limits](#cryptographic-operations-crypto-sec-01) before selecting a library. An exported function can still throw `ERR_UNSUPPORTED_OPERATION`. |
 | `FetchEvent.passThroughOnException()` | Return an explicit response on failure. workerlet has no implicit upstream origin. |
 | `process.env` and `AsyncLocalStorage` | Move writes and `enterWith()` into request scope. Top-level environment reads are allowed. |
-| Global timers (`setTimeout` / `setInterval`) | Under `nodejs_compat`, `globalThis.setTimeout` and `setInterval` return Node `Timeout` handles with `.unref()`, `.ref()`, `.refresh()`, and numeric `[Symbol.toPrimitive]` coercion (while pure-Web workers retain numeric WHATWG IDs). Unrefed timers do not hold a request open past response completion. |
+| Global timers | Enable `nodejs_compat` in the source build before calling `.unref()` or `.refresh()`. The Web profile and published v0.7.2 SDK return numeric IDs. |
+| Windows paths | `path.win32.normalize()` and `join()` handle reserved Windows device names on every OS. Path operations grant no filesystem access. |
 | `Buffer.allocUnsafe()` | The buffer is zero-filled and has independent backing storage. |
 
 [Supported modules](../../guides/use-nodejs-compat.md#check-your-dependencies) ·

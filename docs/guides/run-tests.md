@@ -8,6 +8,7 @@ Choose the checks that exercise the change. Keep the source revision, build, tes
 | --- | --- | --- |
 | Documentation | Documentation/link/archive audit; execute changed examples where possible | Runtime or release qualification |
 | Runtime or Host behavior | Relevant CTests, causal regression and adjacent lifetime/policy tests | Unselected configurations or platforms |
+| Node.js compatibility | [Worker contracts, npm bundles and upstream cases](#nodejs-compatibility) | Support for every Node.js API or npm package |
 | Standards/framework behavior | Pinned references, actual runtime cases and negative controls | Full browser or ECMA-429 conformance |
 | Sanitizer changes | Dedicated instrumented build with matching provider coverage | Production RSS or throughput |
 | Release | Full required CI, actual platform packages, source-bound review and asset verification | Closure of every historical issue |
@@ -39,6 +40,64 @@ The three release archives cover throughput, startup and copies of one
 app. For the [independent app chart](../../bench/app-density.md#run-and-replay),
 run `python3 bench/app-density.py --verify DIR` against its own run directory.
 The offline `benchmark_app_density` test checks the runner with fixtures.
+
+## Node.js compatibility
+
+Use the [source build](build-from-source.md) with tests enabled. The
+commands below assume `build-release` and the repository's locked npm
+dependencies. Use Node.js 24.14.0 to match CI.
+
+| Question | Check |
+| --- | --- |
+| Do flags, request isolation and quotas work? | `worker_nodejs_compat_contract` runs the worker directly. |
+| Does a package resolve and run? | [npm package tests](use-nodejs-compat.md#run-the-npm-package-tests) bundle with `workerd,worker` and `worker`. |
+| Which Node.js behaviors match? | The upstream suite runs selected `test/parallel` files from [Node.js v24.14.0](https://github.com/nodejs/node/tree/f657bb8ed86365ff3fdbe32e27563e778b41486a/test/parallel). |
+
+```sh
+ctest --test-dir build-release --no-tests=error --output-on-failure \
+  -R '^worker_nodejs_compat_contract$'
+npm test -- --build-dir build-release
+node --test tests/node-compat/runner-contract.test.mjs
+```
+
+### Run the upstream suite
+
+From the repository root, fetch the pinned tests once. Use a separate
+directory for the Node.js checkout. Run the full check on Linux with the
+strict sandbox enabled.
+
+```sh
+node tools/run-node-parallel-suite.mjs \
+  --mode checkout --node-root build-release/node-test-src
+
+node tools/run-node-parallel-suite.mjs \
+  --mode gate --node-root build-release/node-test-src \
+  --build-dir build-release --strict-sandbox on --concurrency 2 \
+  --output build-release/node-parallel-compat-report.json
+```
+
+The runner verifies file hashes, bundles each selected test with a
+[`test/common` adapter](../../tests/node-compat/common-shim.mjs) and runs it
+inside a worker. Tests that depend on the Node CLI, privileged OS fixtures
+or unsupported modules fall outside the selection. The
+[manifest](../../tests/node-compat/manifest.json) records the expected
+outcome of each selected file.
+
+| Expected outcome | Files | What the runner checks |
+| --- | ---: | --- |
+| `expectedPass` | 555 | The test must pass. |
+| `expectedRuntimeSkip` | 5 | The test must report a skip at runtime. |
+| `expectedSandboxLimitSkip` | 4 | The worker must reject an oversized buffer or deep call stack with a recognized error. A crash fails the check. |
+
+For this revision the summary reads `executed=564 pass=555 runtimeSkip=5 fail=4`.
+The four limit checks appear under `fail`. Check the final exit code and
+the individual outcomes. A new failure cannot replace an expected one.
+The full run rejects new candidates without expectations, missing tests
+and any entries in `expectedFail` or `excludedVacuous`.
+
+To investigate one group, add `--module stream` to the second command.
+Use `--mode survey` for exploration. Run the unfiltered gate before
+reporting [compatibility results](../reference/web-conformance.md#nodejs-test-coverage).
 
 ## Local Development Tests
 

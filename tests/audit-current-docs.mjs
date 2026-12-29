@@ -287,6 +287,38 @@ for (const [name, page] of sandboxPages) {
 }
 const nodeGuide = documents.get('docs/guides/use-nodejs-compat.md');
 const builtins = await readFile(path.join(root, 'src/common/node_builtin_modules.h'), 'utf8');
+const nodeTests = JSON.parse(
+  await readFile(path.join(root, 'tests/node-compat/manifest.json'), 'utf8'),
+);
+const passed = nodeTests.expectedPass.length;
+const skipped = nodeTests.expectedRuntimeSkip.length;
+const limits = Object.keys(nodeTests.expectedSandboxLimitSkip).length;
+const selected = passed + skipped + limits;
+const testGuide = documents.get('docs/guides/run-tests.md');
+const conformance = documents.get('docs/reference/web-conformance.md');
+assert.ok(
+  testGuide.includes(`executed=${selected} pass=${passed} runtimeSkip=${skipped} fail=${limits}`),
+  'Update the Node.js gate summary in run-tests.md',
+);
+for (const [label, count] of [
+  ['Passed', passed],
+  ['Skipped at runtime', skipped],
+  ['Expected limit rejection', limits],
+]) {
+  assert.ok(
+    conformance.includes(`| ${label} | ${count} |`),
+    'Node.js coverage changed for ' + label,
+  );
+}
+const nodeCheck = perfIndex.split('class="node-check">')[1].split('</div>')[0];
+for (const fragment of [
+  `${selected} selected tests`,
+  `${passed} pass`,
+  `${skipped} skip at runtime`,
+  `${limits} verify resource limits`,
+]) {
+  assert.ok(nodeCheck.includes(fragment), 'Update the Node.js compatibility results on the site');
+}
 const supported = builtins.match(/kSupportedNodeBuiltinModules\[\] = \{([^}]+)\}/)[1];
 const moduleRows = nodeGuide
   .split('## Check your dependencies')[1]
@@ -625,11 +657,18 @@ assert.equal(currentStatus.checkout.kind, 'runtime-feature-successor');
 assert.equal(currentStatus.checkout.branch, 'main');
 assert.equal(currentStatus.checkout.baseCommit, currentStatus.stable.sourceCommit);
 assert.deepEqual(Object.keys(currentStatus.checkout.buildInputChanges).sort(), [
+  'cmake/GeneratePackageArtifacts.cmake',
+  'cmake/ValidatePackageMetadata.cmake',
   'cmake/build_tests.cmake',
+  'cmake/build_worker.cmake',
+  'cmake/workerlet-package.cmake',
 ]);
 assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(), [
+  'js/bootstrap.js',
+  'js/dom-exception.js',
   'js/node/assert_decoder.js',
   'js/node/buffer.js',
+  'js/node/console.js',
   'js/node/core_modules.js',
   'js/node/crypto.js',
   'js/node/events.js',
@@ -637,9 +676,15 @@ assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(),
   'js/node/misc_modules.js',
   'js/node/observables.js',
   'js/node/path.js',
+  'js/node/perf_hooks.js',
   'js/node/primordials.js',
   'js/node/stream.js',
+  'js/node/streams/internal_shim.js',
+  'js/node/streams/node_core.js',
+  'js/node/streams/primordials_adapter.js',
+  'js/node/url_legacy.js',
   'js/node/url_qs.js',
+  'js/node/url_whatwg_node.js',
   'js/node/util.js',
   'js/node/zlib.js',
   'src/common/win32_compat.h',
@@ -652,18 +697,29 @@ assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(),
   'src/runtime/sandboxed_compile.h',
   'src/worker/node_compat.cc',
   'src/worker/node_compat.h',
+  'src/worker/node_crypto.cc',
+  'src/worker/node_crypto.h',
+  'src/worker/node_crypto_internal.h',
+  'src/worker/node_crypto_keygen.cc',
   'src/worker/node_zlib.cc',
   'src/worker/worker_binding_rpc.cc',
   'src/worker/worker_lifecycle_reclaim.cc',
   'src/worker/worker_main.cc',
+  'src/worker/worker_runtime.cc',
   'src/worker/worker_runtime_internal.h',
+  'src/worker/worker_stream_pump.cc',
 ]);
-assert.deepEqual(currentStatus.checkout.vendorPatchChanges, {});
+const vendorPatchKeys = Object.keys(currentStatus.checkout.vendorPatchChanges).sort();
+assert.equal(vendorPatchKeys.length, 182);
+assert.ok(
+  vendorPatchKeys.every((key) => /^vendor\/(brotli|zlib|zstd)\//.test(key)),
+  'vendorPatchChanges must be limited to vendored compression libraries (zlib/brotli/zstd)',
+);
 assert.equal(currentStatus.checkout.releaseQualificationInherited, false);
 assert.equal(currentStatus.runtime.version, targetVersion);
 assert.equal(
   currentStatus.runtime.sourceScope,
-  `qualified stable interface baseline (${targetTag}); current checkout has declared build and runtime changes`,
+  `qualified stable interface baseline (${targetTag}); current checkout has declared engine, build, and runtime changes`,
 );
 assert.equal(currentStatus.conformance.referenceProfile, profileV2.id);
 assert.deepEqual(

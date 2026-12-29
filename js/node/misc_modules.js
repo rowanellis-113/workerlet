@@ -241,11 +241,14 @@ export function createMiscModules(P, native, globalsState, utilModule) {
   });
 
   const osModule = {
-    EOL: '\n',
     devNull: '/dev/null',
     platform: () => 'linux',
     type: () => 'Linux',
     arch: () => native.arch || 'x64',
+    machine: () => (native.arch === 'arm64' ? 'aarch64' : 'x86_64'),
+    version: () => 'workerlet',
+    release: () => '0.0.0',
+    availableParallelism: () => 1,
     endianness: () => 'LE',
     tmpdir: () => '/tmp',
     cpus: () => [],
@@ -259,6 +262,12 @@ export function createMiscModules(P, native, globalsState, utilModule) {
     freemem: unsupportedOs('freemem'),
     loadavg: unsupportedOs('loadavg'),
   };
+  P.objectDefineProperty(osModule, 'EOL', {
+    value: '\n',
+    writable: false,
+    enumerable: true,
+    configurable: true,
+  });
   osModule.default = osModule;
 
   // ---- node:tty ----
@@ -279,115 +288,16 @@ export function createMiscModules(P, native, globalsState, utilModule) {
   };
   ttyModule.default = ttyModule;
 
-  // ---- node:console ----
-  function formatConsoleLine(args) {
-    if (utilModule && typeof utilModule.format === 'function') {
-      return `${P.reflectApply(utilModule.format, undefined, args)}\n`;
-    }
-    const parts = [];
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i];
-      P.arrayPush(parts, typeof a === 'string' ? a : P.String(a));
-    }
-    return `${P.arrayJoin(parts, ' ')}\n`;
+  // ---- node:console (unified with globalThis.console instance from globals.js) ----
+  const consoleModule = globalsState.consoleInstance;
+  if (!P.objectHasOwn(consoleModule, 'default')) {
+    P.objectDefineProperty(consoleModule, 'default', {
+      value: consoleModule,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
   }
-
-  function writeConsoleStream(stream, data, ignoreErrors) {
-    if (!ignoreErrors) {
-      stream.write(data);
-      return;
-    }
-    let tempErrListener = null;
-    const hasEmitter = typeof stream.on === 'function' && typeof stream.off === 'function';
-    if (hasEmitter) {
-      tempErrListener = () => {};
-      stream.on('error', tempErrListener);
-    }
-    try {
-      stream.write(data);
-    } catch {
-      // ignoreErrors: true suppresses synchronous write errors per Node Console semantics.
-    } finally {
-      if (tempErrListener) {
-        // Defer removal by one nextTick so asynchronous error emissions queued
-        // synchronously inside Writable._write (e.g. throw null) are also caught.
-        native.enqueueNextTick(() => {
-          try {
-            stream.off('error', tempErrListener);
-          } catch {
-            // ignore cleanup failures
-          }
-        });
-      }
-    }
-  }
-
-  class Console {
-    constructor(stdout, stderr, ignoreErrors = true) {
-      if (
-        stdout &&
-        typeof stdout === 'object' &&
-        typeof stdout.write !== 'function' &&
-        'stdout' in stdout
-      ) {
-        const opts = stdout;
-        stdout = P.getOpt(opts, 'stdout');
-        stderr = P.getOpt(opts, 'stderr');
-        const optIgnore = P.getOpt(opts, 'ignoreErrors');
-        ignoreErrors = optIgnore === undefined ? true : optIgnore;
-      }
-      if (!stdout || typeof stdout.write !== 'function') {
-        throw P.invalidArgType('stdout', 'WritableStream', stdout);
-      }
-      if (stderr !== undefined && (!stderr || typeof stderr.write !== 'function')) {
-        throw P.invalidArgType('stderr', 'WritableStream', stderr);
-      }
-      this._stdout = stdout;
-      this._stderr = stderr || stdout;
-      this._ignoreErrors = Boolean(ignoreErrors);
-    }
-    log(...args) {
-      writeConsoleStream(this._stdout, formatConsoleLine(args), this._ignoreErrors);
-    }
-    info(...args) {
-      writeConsoleStream(this._stdout, formatConsoleLine(args), this._ignoreErrors);
-    }
-    debug(...args) {
-      writeConsoleStream(this._stdout, formatConsoleLine(args), this._ignoreErrors);
-    }
-    warn(...args) {
-      writeConsoleStream(this._stderr, formatConsoleLine(args), this._ignoreErrors);
-    }
-    error(...args) {
-      writeConsoleStream(this._stderr, formatConsoleLine(args), this._ignoreErrors);
-    }
-    trace(...args) {
-      writeConsoleStream(this._stderr, `Trace: ${formatConsoleLine(args)}`, this._ignoreErrors);
-    }
-    assert(cond, ...args) {
-      if (!cond) {
-        writeConsoleStream(
-          this._stderr,
-          `Assertion failed: ${formatConsoleLine(args)}`,
-          this._ignoreErrors,
-        );
-      }
-    }
-  }
-  const consoleModule = {
-    Console,
-    log: (...a) => P.reflectApply(globalConsole.log, globalConsole, a),
-    info: (...a) => P.reflectApply(globalConsole.info, globalConsole, a),
-    warn: (...a) => P.reflectApply(globalConsole.warn, globalConsole, a),
-    error: (...a) => P.reflectApply(globalConsole.error, globalConsole, a),
-    debug: (...a) => P.reflectApply(globalConsole.debug, globalConsole, a),
-    trace: (...a) => P.reflectApply(globalConsole.trace, globalConsole, a),
-    assert: (c, ...a) => P.reflectApply(globalConsole.assert, globalConsole, P.arrayConcat([c], a)),
-    dir: (...a) => P.reflectApply(globalConsole.dir, globalConsole, a),
-    time: (...a) => P.reflectApply(globalConsole.time, globalConsole, a),
-    timeEnd: (...a) => P.reflectApply(globalConsole.timeEnd, globalConsole, a),
-  };
-  consoleModule.default = consoleModule;
 
   // ---- node:constants ----
   const constantsModule = objectFreeze({

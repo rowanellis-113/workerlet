@@ -24,8 +24,9 @@ Deno `2.9.10`. The workerd binary reports `2026-12-17`. Its application
 compatibility date stays at `2026-08-20`.
 
 workerlet runs the Web API handler with `nodejs_compat` off. The Node.js rows
-run separate Node processes. To test Node built-ins inside a workerlet worker,
-use the [compatibility guide](../guides/use-nodejs-compat.md).
+run separate Node.js v26.15.1 processes. The [Node.js v24.14.0 compatibility
+suite](web-conformance.md#nodejs-test-coverage) checks behavior inside a
+worker. These charts cannot estimate the cost of enabling the flag.
 
 ## Latest Accepted Record (`capsid-perf-lane-v4`)
 

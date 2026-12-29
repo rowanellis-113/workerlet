@@ -110,7 +110,7 @@ retains the detailed observations and closure dates.
 | WORKERLET-D004 | HR-Time verification open | A realtime clock jump affected a captured test. | Retain the failing window and test on a stable clock with the original tolerance. |
 | WORKERLET-D005 | Rejection lifecycle coverage open | Worker cases pass. The document-scoped HTML harness remains untested. | Keep the constructor test, 36 worker cases and explicit HTML gap. |
 | WORKERLET-D006 | Legacy encodings closed | Selected streaming, EOF and fatal cases pass for seven multibyte encodings. | Keep the pinned state-machine corpus. |
-| WORKERLET-D007 | Brotli excluded | Use gzip, deflate or deflate-raw with Compression Streams. | Require implementation and pinned tests to add Brotli. |
+| WORKERLET-D007 | Web Compression Streams omit Brotli | Use gzip, deflate or deflate-raw. Source builds also offer [Brotli via `node:zlib`](../guides/use-nodejs-compat.md#stream-a-brotli-response) with `nodejs_compat`. | Require Web API implementation and pinned tests to add Brotli to Compression Streams. |
 | WORKERLET-D008 | Shared Wasm memory excluded | Threaded modules cannot rely on shared memory growth. | `WAMR_BUILD_SHARED_MEMORY=0`. Retain the specific expected failure. |
 | WORKERLET-D009 | Proxy constructor probe provisional | QuickJS can reject a constructible Proxy target. | Retain the alternate IDL probe until the original passes. |
 | WORKERLET-D010 | MessagePort closed | Call `start()` or assign `onmessage` to enable the FIFO task queue. | Keep initial-disabled, transfer and rejection ordering tests. |
@@ -197,18 +197,57 @@ outstanding. These observations do not constitute signed release receipts.
 | Outbound HTTP | Connections can be reused when authority, TLS and egress checks match. |
 | [Module Workers](../design/runtime/module-worker-runtime.md) | All `workerlet/app-v4` handlers receive `request`, frozen `env` and request-local `ctx`. |
 | `ctx.waitUntil()` | Up to 64 registrations per invocation. The post-response deadline is at most 30s. |
-| [Node.js built-ins](../guides/use-nodejs-compat.md) | `workerlet/app-v4` with `nodejs_compat`. Each module exposes a subset of APIs. `globalThis.setTimeout`/`setInterval` return Node `Timeout` objects (with numeric `Symbol.toPrimitive` coercion and C-level `.unref()`); pure-Web mode retains numeric WHATWG IDs. Verified against pinned upstream `nodejs/node v24.14.0` `test/parallel` and `test_nodejs_compat.cc`. |
+| [Node.js built-ins](../guides/use-nodejs-compat.md) | Enable `nodejs_compat` in `workerlet/app-v4`. In the source build, this also switches global timers to Node `Timeout` handles. |
 | Legacy fetch events | `workerlet/app-v4` with `service_worker_syntax`. A successful `respondWith()` stops later listeners. |
 | `navigator.userAgent` | `workerlet-runtime` |
 
-### Post-`v0.7.2` `nodejs_compat` qualification delta
+### Node.js test coverage
 
-| Public behavior | Prior release (`v0.7.2`) | Candidate (`nodejs_compat` alignment) | Permanent assertions |
+The [upstream check](../guides/run-tests.md#run-the-upstream-suite) selects
+**564 files across 20 test groups** from Node.js v24.14.0 `test/parallel`.
+A group can cover several [built-in names](../guides/use-nodejs-compat.md#check-your-dependencies).
+For example, `stream` covers Web Streams adapters and stream consumers.
+
+| Outcome in the Linux strict sandbox | Files | Scope |
+| --- | ---: | --- |
+| Passed | 555 | Includes all 192 stream cases, 44 compression cases and 40 timer cases in the selection. |
+| Skipped at runtime | 5 | Memory requirements, DES3 wrap, a Windows-only test, TTY support and Intl. |
+| Expected limit rejection | 4 | Two deep async stacks and two oversized Buffer cases. Each must fail with a recognized limit error. |
+
+These counts come from a Linux run at [`3c1875ee`](https://github.com/rowanellis-113/workerlet/commit/3c1875ee26f1c1a69c9b1330de5ba1d5123b7cb3).
+The run covers the source build only. It provides no results for macOS,
+Windows or the published SDK.
+
+The [manifest](../../tests/node-compat/manifest.json) permits no ordinary
+expected failures. The runner excludes tests that require unavailable
+modules, OS fixtures, Node CLI options or engine-specific behavior.
+For example, it omits a V8-specific Promise count on `await` and a test
+that requires `EventSource` to be absent. The Web profile exposes
+`EventSource`. Results apply to the selected files only.
+
+### Changes since v0.7.2
+
+The table below covers the [Node compatibility contract](../design/runtime/nodejs-compat.md)
+with `nodejs_compat` enabled. The [worker regression suite](../../tests/test_nodejs_compat.cc)
+checks request isolation and resource limits alongside the upstream groups.
+
+| Contract | Published v0.7.2 | Source build | Permanent check |
 | --- | --- | --- | --- |
-| `globalThis.setTimeout` / `setInterval` (`nodejs_compat` only) | Returned numeric WHATWG timer IDs; `.unref()`/`.ref()`/`.refresh()` were unavailable. | Returns Node `Timeout` handles with numeric `[Symbol.toPrimitive]` coercion, C-level `.unref()` (non-poisoning), and origin-bound `.refresh()`. Pure-Web workers remain numeric WHATWG IDs. | `tests/test_nodejs_compat.cc` (`test_pr31_zlib_stream_timers_and_isolation_contracts`, both Module Worker and non-Module Worker), `tests/node-compat/manifest.json` (`timers` suite). |
-| `node:zlib` streaming (`createGzip`, `createGunzip`, `createDeflate`, `createInflate`, `createUnzip`, etc.) | Buffered full payload until `.end()`; no incremental `.flush()` or `.reset()`, and `Z_BLOCK` was not fail-closed. | Stateful `ZlibStreamState` (`miniz`) billed to `js_heap_limit` with incremental `.flush()`, zero-realloc `.reset()`, multi-member gzip, 1-byte `Unzip` EOF `Z_DATA_ERROR`, and fail-closed `Z_BLOCK` (`ERR_ZLIB_UNSUPPORTED`). | `tests/test_nodejs_compat.cc` (`test_pr31_zlib_stream_timers_and_isolation_contracts`), `tests/node-compat/manifest.json` (`zlib` suite). |
-| `process` error/event listeners and `EventEmitter` static defaults | Worker-global listener/default state could leak across concurrent requests. | Stored in per-`RequestToken` C++-reclaimed bags (`clear_request_env`) and per-request `CompatOverrides` slots; ESM exports read canonical defaults. | `tests/test_nodejs_compat.cc` (`test_pr31_zlib_stream_timers_and_isolation_contracts`), `tests/node-compat/manifest.json` (`events` / `process` suites). |
-| `node:stream` `Readable` iterator operators & `Writable` subclassing | Operators ran serially without `{ concurrency }` or mid-await `AbortSignal` wakeup; falsy throws in `_write` were treated as success. | Bounded FIFO `{ concurrency }`, immediate mid-await `AbortSignal` teardown, explicit falsy-throw failure propagation, receiver-aware `Writable[Symbol.hasInstance]`, and `highWaterMark: 0` flowing delivery. | `tests/test_nodejs_compat.cc`, `tests/node-compat/manifest.json` (`stream` suite). |
+| Global timers | Numeric IDs | `Timeout` handles support `ref()`, `unref()`, `refresh()` and numeric conversion. Web-only handlers keep numeric IDs. | `TIMER-ISO-01` and `timers` |
+| Node streams | 16 KiB byte high-water mark. A bare `Transform` forwarded input. | 64 KiB. Supply a transform or use `PassThrough`. Adapters handle BYOB reads. | `PROTO-ISO-01` and `stream` |
+| Compression | Buffered input with miniz. Brotli, Zstandard, dictionaries and `Z_BLOCK` were unavailable. | Incremental codecs pause on backpressure. `maxOutputLength` raises `ERR_BUFFER_TOO_LARGE` instead of `ERR_BUFFER_OUT_OF_BOUNDS`. A one-byte `Unzip` at EOF raises `Z_BUF_ERROR`. | `ZLIB-STREAM-01`, `ZLIB-QUOTA-01` and `zlib` |
+| Buffers | `equals` and `concat` accepted `DataView`. A `NaN` length threw. | `DataView` raises `ERR_INVALID_ARG_TYPE`. `Buffer.from(ab, 0, NaN)` returns an empty buffer. `SlowBuffer` emits `DEP0030`. | `BUF-ISO-01` and `buffer` |
+| Cryptography | Signing and verification with supplied keys. Key generation threw `ERR_UNSUPPORTED_OPERATION`. | Adds [key generation, key agreement, SHAKE and AES key wrap](../design/runtime/nodejs-compat.md#cryptographic-operations-crypto-sec-01). | `CRYPTO-QUOTA-01` and `crypto` |
+| Async hooks | Calling `createHook()` threw `ERR_UNSUPPORTED_OPERATION`. | Hooks belong to the enabling request. `AsyncResource` preserves the originating generation. | `HOOK-ISO-01` and `async_hooks` |
+| Windows paths | `win32.normalize()` lacked checks for reserved device names. | `normalize()` and `join()` handle reserved names and extended device paths. `matchesGlob()` bounds brace translation. | `path` and the Windows device-name cases in the worker suite |
+| Mutable defaults | Some listeners and defaults persisted across requests. | [Request-scoped state](../design/runtime/nodejs-compat.md#state-shared-across-requests) includes console counters, process listeners and handler subscriptions. | `events`, `console`, `process`, `diagnostics_channel`, `util` and `perf_hooks` |
+
+**Web stream transfer also changes with the flag off.** In the published
+SDK, transferring a readable stream with `structuredClone()` raises
+`DataCloneError`. The source build supports readable, writable and transform
+streams under the [Streams transfer rules](https://streams.spec.whatwg.org/#rs-transfer).
+The worker suite checks invalid brands, duplicate endpoints and transfer
+of both ends of a transform. See [stream ownership](../design/runtime/web-platform-core.md#transfer-a-stream).
 
 ## Qualifying public API changes
 
@@ -399,6 +438,10 @@ for the RFC references, Node.js comparison and 25 standalone runs.
 
 ### Porting from workerd `v1.20261010.1`
 
+- **Check the timer type.** At compatibility date `2026-08-20`, workerd
+  returns `Timeout` objects by default. In this source build, [enable
+  `nodejs_compat`](../design/runtime/nodejs-compat.md#porting-from-workerd)
+  if a package calls `.unref()` or `.refresh()`.
 - **Clone before reading.** A disturbed body throws `TypeError` on
   `clone()`, including after EOF or lock release (`BODY-03`). The pinned
   workerd build returned an empty clone for an unlocked, used response.

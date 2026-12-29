@@ -28,9 +28,11 @@ reports readiness before the first deployment.
 - **Check the platform.** The charts measure Linux. The 0.7.2
   [platform table](../docs/reference/platform-support.md) describes supported
   features independently of the selected benchmark.
-- **Distinguish the runtimes.** Node.js runs separately in the charts.
-  The [Node.js compatibility example](../docs/guides/use-nodejs-compat.md)
-  runs inside workerlet.
+- **Check which runtime ran the code.** The charts compare standalone
+  Node.js v26.15.1 with a Web-only worker. The Node.js examples run inside
+  workerlet. The Base64 handler works with v0.7.2. The Brotli handler
+  needs a source build. The [v24.14.0 test selection](../docs/reference/web-conformance.md#nodejs-test-coverage)
+  measures API behavior and reports skips and limit checks separately.
 
 ## What the default record measures
 

@@ -924,6 +924,67 @@ export const rules = [
       typeof globalThis.FetchEvent,
     ],
   },
+  {
+    id: 'STR-02',
+    family: 'Streams',
+    name: 'structuredClone transfers branded ReadableStream, WritableStream, and TransformStream with BYOB preservation',
+    standard: 'https://streams.spec.whatwg.org/#transferable-streams',
+    expected: [true, 'hello', true, 'world', true, 'DataCloneError', 'DataCloneError', true],
+    async observe() {
+      const rs = new ReadableStream({
+        start(c) {
+          c.enqueue('hello');
+          c.close();
+        },
+      });
+      const rsClone = structuredClone(rs, { transfer: [rs] });
+      const rsLocked = rs.locked;
+      const rReader = rsClone.getReader();
+      const rsChunk = (await rReader.read()).value;
+
+      const chunks = [];
+      const ws = new WritableStream({
+        write(v) {
+          chunks.push(v);
+        },
+      });
+      const wsClone = structuredClone(ws, { transfer: [ws] });
+      const wsLocked = ws.locked;
+      const writer = wsClone.getWriter();
+      await writer.write('world');
+      await writer.close();
+
+      const bs = new ReadableStream({
+        type: 'bytes',
+        start(c) {
+          c.enqueue(new Uint8Array([7, 8, 9]));
+          c.close();
+        },
+      });
+      const bsClone = structuredClone(bs, { transfer: [bs] });
+      const byobReader = bsClone.getReader({ mode: 'byob' });
+      const byobRes = await byobReader.read(new Uint8Array(3));
+      const byobOk =
+        byobRes.value instanceof Uint8Array &&
+        byobRes.value.length === 3 &&
+        byobRes.value[0] === 7 &&
+        byobRes.value[2] === 9;
+
+      const ts = new TransformStream();
+      const dupErr = caught(() => structuredClone(ts, { transfer: [ts, ts.readable] }));
+      const fakeStream = Object.create(ReadableStream.prototype);
+      const fakeErr = caught(() => structuredClone(fakeStream, { transfer: [fakeStream] }));
+      let symCalled = false;
+      const symClone = structuredClone({
+        [Symbol.for('workerlet.internal.structuredClone')]() {
+          symCalled = true;
+          return 42;
+        },
+      });
+      const symIgnored = !symCalled && symClone !== 42 && typeof symClone === 'object';
+      return [rsLocked, rsChunk, wsLocked, chunks.join(''), byobOk, dupErr, fakeErr, symIgnored];
+    },
+  },
 ];
 
 export function pathsFor(rule) {

@@ -724,6 +724,7 @@ class WorkerRuntime {
     const std::vector<std::pair<std::string, std::string>>& authorized_env_entries() const {
         return config_.capability_policy.env_entries();
     }
+    uint64_t js_heap_limit() const { return config_.js_heap_limit; }
     JSValue create_execution_context_for_sw(uint64_t request_id, uint64_t generation);
     static JSValue invoke_execution_context_wait_until(JSContext* ctx, JSValueConst exec_ctx,
                                                        int argc, JSValueConst* argv);
@@ -737,9 +738,12 @@ class WorkerRuntime {
     bool binding_io_allowed() const;
     static int binding_interrupt_handler(JSContext* ctx, void* opaque);
     static int job_capture_hook(JSContext*, void* opaque, void** out_job_context);
+    static int promise_job_capture_hook(JSContext* ctx, void* opaque, void** out_job_context);
     static int async_job_capture_hook(JSContext*, void* opaque, void** out_job_context);
     static void* job_enter_hook(JSContext*, void* job_context, void* opaque);
+    static void* promise_job_enter_hook(JSContext* ctx, void* job_context, void* opaque);
     static void job_leave_hook(JSContext*, void* previous_context, void* opaque);
+    static void promise_job_leave_hook(JSContext* ctx, void* previous_context, void* opaque);
     static void job_release_hook(void* job_context, void* opaque);
     static void async_job_release_hook(void* job_context, void* opaque);
     static int promise_scope_capture(JSContext* ctx, void* opaque, void** out);
@@ -807,6 +811,7 @@ class WorkerRuntime {
     void request_reclaim(RequestToken* token);
 
     bool reclaim_settle_window_open(const RequestToken* token) const;
+    bool is_job_pending_for_token(const RequestToken* token) const;
     bool defer_reclaim_while_live(RequestToken* token);
     void erase_response(ResponseMap::iterator it);
 
@@ -822,6 +827,8 @@ class WorkerRuntime {
     static JSValue js_wasm_dynamic_compile_allowed(JSContext* ctx, JSValueConst, int,
                                                    JSValueConst*);
     static JSValue js_in_top_level_eval(JSContext* ctx, JSValueConst, int, JSValueConst*);
+    static JSValue js_suppress_promise_hooks(JSContext* ctx, JSValueConst, int argc,
+                                             JSValueConst* argv);
     static JSValue js_register_binding_init_stats(JSContext* ctx, JSValueConst, int argc,
                                                   JSValueConst* argv);
     static void set_egress_deny_reason(char* reason, size_t reason_size,

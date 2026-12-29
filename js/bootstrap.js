@@ -1546,16 +1546,26 @@ function resolveThenableResult(state, result) {
 function handleRequestInvocationResult(state, result) {
   if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
     if (result instanceof IntrinsicPromise) {
-      promiseThen(
-        result,
-        (response) => completeResponse(state, response),
-        (error) => failRequest(state, error),
-      );
+      const suppressed = core.workerletSuppressPromiseHooks(true, result);
+      try {
+        promiseThen(
+          result,
+          (response) => completeResponse(state, response),
+          (error) => failRequest(state, error),
+        );
+      } finally {
+        if (suppressed) core.workerletSuppressPromiseHooks(false);
+      }
       return;
     }
     const thenMethod = result.then;
     if (typeof thenMethod === 'function') {
-      resolveThenableResult(state, result);
+      core.workerletSuppressPromiseHooks(true);
+      try {
+        resolveThenableResult(state, result);
+      } finally {
+        core.workerletSuppressPromiseHooks(false);
+      }
       return;
     }
   }

@@ -78,10 +78,10 @@ requires the [sandbox features for your OS](../reference/platform-support.md#str
 Once the Host reports ready, repeat the request above. If startup fails,
 check the platform prerequisites and the Host and worker versions.
 
-You can add `--compat-flag nodejs_compat` to run a
-[Node.js-compatible application](use-nodejs-compat.md). The flag changes
-the JavaScript APIs available to the application. The same sandbox and
-permission rules still apply.
+For a bundle that imports `node:buffer` or `node:stream`, add
+`--compat-flag nodejs_compat` or set the [app flag](use-nodejs-compat.md#choose-the-flags).
+The same sandbox and permission rules apply. For Brotli or Zstandard,
+use a [source build](use-nodejs-compat.md#stream-a-brotli-response).
 
 The managed Host always runs strict workers on Linux, macOS and Windows.
 For untrusted multi-tenant production workloads, use

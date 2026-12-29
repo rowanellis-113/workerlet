@@ -126,6 +126,6 @@ normative security references.
 
 `embedded_worker_strict_sandbox` covers source and bytecode with a separate
 worker and a self-spawned worker. `worker_nodejs_compat_contract` checks
-compatibility flags and request isolation.
+compatibility flags and request isolation. The [Node.js upstream tests](../../guides/run-tests.md#run-the-upstream-suite) exercise the selected APIs through the Host.
 
 [Release checks](../../reference/release-status.md) · [Performance measurements](../../reference/benchmarks.md) · [Original Host review](../../history/archives/2026-11-17/host-technical-design-review.md.txt)

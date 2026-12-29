@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <vector>
 
@@ -17,12 +18,14 @@ namespace workerlet {
 namespace worker {
 
 struct AsyncKdfWork;
+struct AsyncKeygenWork;
 
-// Worker-wide atomic KDF concurrency and memory fence (CRYPTO-QUOTA-01).
+// Worker-wide atomic KDF/keygen concurrency and memory fence (CRYPTO-QUOTA-01).
 // Owned via std::shared_ptr so in-flight libuv worker jobs outlive
 // WorkerNodeCompatState cleanly on teardown without UAF (NC-P0-2).
 struct NodeCryptoQuotaState {
     static constexpr uint32_t kMaxInflightKdfJobs = 4;
+    static constexpr uint32_t kMaxQueuedKdfJobs = 32;
     static constexpr uint64_t kMaxInflightKdfBytes = 64ULL * 1024ULL * 1024ULL;
     static constexpr uint64_t kMaxScryptMaxMem = 32ULL * 1024ULL * 1024ULL;
     static constexpr uint64_t kMaxScryptN = 1ULL << 20;
@@ -33,10 +36,13 @@ struct NodeCryptoQuotaState {
     std::atomic<uint64_t> inflight_kdf_bytes{0};
     std::atomic<bool> shutting_down{false};
 
-    // Main-thread (T0) registry of active uv_work_t KDF jobs so worker shutdown
-    // can cancel queued work and detach RequestToken/JSValue ownership before
-    // pre-teardown GC and token-leak checks.
+    // Main-thread (T0) registry of active and pending uv_work_t KDF/keygen jobs
+    // so worker shutdown can cancel queued work and detach RequestToken/JSValue
+    // ownership before pre-teardown GC and token-leak checks.
     std::vector<AsyncKdfWork*> active_jobs;
+    std::deque<AsyncKdfWork*> pending_queue;
+    std::vector<AsyncKeygenWork*> active_keygen_jobs;
+    std::deque<AsyncKeygenWork*> pending_keygen_queue;
 };
 
 // Installs all native mbedcrypto + ed25519 + RFC 7914 scrypt bindings onto the

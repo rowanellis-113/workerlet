@@ -19,6 +19,7 @@
 | --- | --- |
 | Start the Host | [Install packages](guides/install-packages.md) · [Run locally](guides/run-application.md#run-the-local-host) |
 | Configure the app and Host | [Run both files together](guides/configure-application.md#run-the-example) · [Match permissions](guides/configure-application.md#match-permissions) |
+| Check Node.js behavior | [SDK and source differences](guides/use-nodejs-compat.md#what-changes-in-a-source-build) · [Upstream tests](guides/run-tests.md#nodejs-compatibility) |
 | Port a Node.js app | [Choose flags](guides/use-nodejs-compat.md#choose-the-flags) · [Bundle TypeScript](guides/use-nodejs-compat.md#bundle-a-typescript-app) · [Check dependencies](guides/use-nodejs-compat.md#check-your-dependencies) |
 | Port a Worker | [Module Worker example](../examples/module-worker/README.md) · [Legacy fetch listeners](guides/use-nodejs-compat.md#port-a-fetch-listener) |
 | Connect a service | [Trusted Bindings](guides/use-binding-rpc-v2.md) · [WebSockets](guides/use-websockets.md) |

@@ -174,8 +174,13 @@ JSValue next_tick_job(JSContext* ctx, int argc, JSValueConst* argv) {
     }
     JSValue ret = JS_Call(ctx, argv[0], JS_UNDEFINED, 0, nullptr);
     if (JS_IsException(ret)) {
+        // PR32-P0-3: never call JS_GetException while hard_unwind_active is set,
+        // because JS_GetException clears rt->hard_unwind_active (hard-unwind.inc).
+        if (JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
+            return JS_EXCEPTION;
+        }
         JSValue exc = JS_GetException(ctx);
-        if (JS_IsHardUnwindActive(JS_GetRuntime(ctx)) || JS_IsUncatchableError(exc)) {
+        if (JS_IsUncatchableError(exc)) {
             return JS_Throw(ctx, exc);
         }
         WorkerRuntime* w = WorkerRuntime::current_instance();
@@ -188,14 +193,34 @@ JSValue next_tick_job(JSContext* ctx, int argc, JSValueConst* argv) {
     return ret;
 }
 
-JSValue js_enqueue_next_tick(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+JSValue js_enqueue_next_tick(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
+                             JSValue* func_data) {
     if (argc < 1 || !JS_IsFunction(ctx, argv[0])) {
         return JS_ThrowTypeError(ctx, "callback must be a function");
     }
-    if (JS_EnqueueJob(ctx, next_tick_job, 1, &argv[0]) < 0) {
+    WorkerNodeCompatState* st = get_compat_state(func_data[0]);
+    if (st)
+        st->set_non_promise_job_enqueue(true);
+    const int rc = JS_EnqueueJob(ctx, next_tick_job, 1, &argv[0]);
+    if (st)
+        st->set_non_promise_job_enqueue(false);
+    if (rc < 0) {
         return JS_EXCEPTION;
     }
     return JS_UNDEFINED;
+}
+
+JSValue js_with_non_promise_job(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
+                                JSValue* func_data) {
+    if (argc < 1 || !JS_IsFunction(ctx, argv[0]))
+        return JS_UNDEFINED;
+    WorkerNodeCompatState* st = get_compat_state(func_data[0]);
+    if (st)
+        st->set_non_promise_job_enqueue(true);
+    JSValue res = JS_Call(ctx, argv[0], JS_UNDEFINED, argc - 1, argc > 1 ? argv + 1 : nullptr);
+    if (st)
+        st->set_non_promise_job_enqueue(false);
+    return res;
 }
 
 // ---- ALS-ISO-01: AsyncLocalStorage C++ hooks ----
@@ -266,6 +291,31 @@ JSValue js_get_request_bag(JSContext* ctx, JSValueConst, int argc, JSValueConst*
         return JS_UNDEFINED;
     const bool create = argc > 0 && JS_ToBool(ctx, argv[0]) > 0;
     return st->get_request_bag(ctx, create);
+}
+
+JSValue js_set_promise_hook_handler(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
+                                    JSValue* func_data) {
+    WorkerNodeCompatState* st = get_compat_state(func_data[0]);
+    if (!st || argc < 1)
+        return JS_FALSE;
+    return JS_NewBool(ctx, st->set_promise_hook_handler(ctx, argv[0]));
+}
+
+JSValue js_acquire_promise_hook(JSContext* ctx, JSValueConst, int, JSValueConst*, int,
+                                JSValue* func_data) {
+    WorkerNodeCompatState* st = get_compat_state(func_data[0]);
+    if (!st)
+        return JS_FALSE;
+    return JS_NewBool(ctx, st->acquire_promise_hook(ctx));
+}
+
+JSValue js_release_promise_hook(JSContext* ctx, JSValueConst, int, JSValueConst*, int,
+                                JSValue* func_data) {
+    WorkerNodeCompatState* st = get_compat_state(func_data[0]);
+    if (!st)
+        return JS_UNDEFINED;
+    st->release_promise_hook(ctx);
+    return JS_UNDEFINED;
 }
 
 JSValue js_get_non_index_own_keys(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
@@ -489,6 +539,133 @@ JSValue js_util_type_check(JSContext* ctx, JSValueConst, int argc, JSValueConst*
     }
 }
 
+// ---- Low-stack C scoped trampoline for AsyncLocalStorage.run/exit & AsyncResource.runInAsyncScope ----
+// Calls leaf enterFn -> JS_Call(callback) -> leaf leaveFn without keeping a JS try/finally
+// frame on the call stack during deep recursion (handles 1000+ nested calls inside 1 MiB stack).
+JSValue js_scoped_runner_trampoline(JSContext* ctx, JSValueConst this_val, int argc,
+                                    JSValueConst* argv, int magic, JSValue* func_data) {
+    JSValueConst enter_fn = func_data[0];
+    JSValueConst leave_fn = func_data[1];
+
+    JSValueConst cb = JS_UNDEFINED;
+    JSValueConst call_this = JS_UNDEFINED;
+    int cb_arg_start = 0;
+    JSValue enter_args[2] = {this_val, JS_UNDEFINED};
+    int enter_argc = 1;
+
+    if (magic == 0) {
+        // AsyncLocalStorage.prototype.run(store, callback, ...args)
+        if (argc < 2 || !JS_IsFunction(ctx, argv[1])) {
+            (void)JS_ThrowTypeError(ctx, "The \"callback\" argument must be of type function.");
+            JSValue exc = JS_GetException(ctx);
+            if (JS_IsObject(exc)) {
+                JS_DefinePropertyValueStr(ctx, exc, "code",
+                                          JS_NewString(ctx, "ERR_INVALID_ARG_TYPE"),
+                                          JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+            }
+            return JS_Throw(ctx, exc);
+        }
+        enter_args[1] = argv[0];
+        enter_argc = 2;
+        cb = argv[1];
+        call_this = JS_UNDEFINED;
+        cb_arg_start = 2;
+    } else if (magic == 1) {
+        // AsyncLocalStorage.prototype.exit(callback, ...args)
+        if (argc < 1 || !JS_IsFunction(ctx, argv[0])) {
+            (void)JS_ThrowTypeError(ctx, "The \"callback\" argument must be of type function.");
+            JSValue exc = JS_GetException(ctx);
+            if (JS_IsObject(exc)) {
+                JS_DefinePropertyValueStr(ctx, exc, "code",
+                                          JS_NewString(ctx, "ERR_INVALID_ARG_TYPE"),
+                                          JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+            }
+            return JS_Throw(ctx, exc);
+        }
+        cb = argv[0];
+        call_this = JS_UNDEFINED;
+        cb_arg_start = 1;
+    } else {
+        // AsyncResource.prototype.runInAsyncScope(fn, thisArg, ...args)
+        if (argc < 1 || !JS_IsFunction(ctx, argv[0])) {
+            (void)JS_ThrowTypeError(ctx, "The \"fn\" argument must be of type function.");
+            JSValue exc = JS_GetException(ctx);
+            if (JS_IsObject(exc)) {
+                JS_DefinePropertyValueStr(ctx, exc, "code",
+                                          JS_NewString(ctx, "ERR_INVALID_ARG_TYPE"),
+                                          JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+            }
+            return JS_Throw(ctx, exc);
+        }
+        cb = argv[0];
+        call_this = (argc >= 2) ? argv[1] : JS_UNDEFINED;
+        cb_arg_start = 2;
+    }
+
+    JSValue token = JS_Call(ctx, enter_fn, JS_UNDEFINED, enter_argc, enter_args);
+    if (JS_IsException(token)) {
+        return JS_EXCEPTION;
+    }
+    JSValue ret = JS_Call(ctx, cb, call_this, argc > cb_arg_start ? (argc - cb_arg_start) : 0,
+                          argc > cb_arg_start ? (argv + cb_arg_start) : nullptr);
+    const bool threw = JS_IsException(ret);
+    if (threw && JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
+        // PR32-P0-3: Hard unwind (CPU timeout / termination) must NEVER call
+        // JS_GetException() or user JS leave_fn. Restore ALS snapshot directly in C++.
+        if (magic == 0 || magic == 1) {
+            if (JS_IsArray(token)) {
+                JSValue prev_snap = JS_GetPropertyUint32(ctx, token, 0);
+                if (!JS_IsException(prev_snap)) {
+                    JSValue old = JS_SwapAsyncLocalSnapshot(ctx, prev_snap);
+                    JS_FreeValue(ctx, old);
+                }
+                JS_FreeValue(ctx, prev_snap);
+            }
+        } else if (magic == 2 && !JS_IsUndefined(token)) {
+            if (JS_IsArray(token)) {
+                JSValue prev_snap = JS_GetPropertyUint32(ctx, token, 0);
+                if (!JS_IsException(prev_snap)) {
+                    JSValue old = JS_SwapAsyncLocalSnapshot(ctx, prev_snap);
+                    JS_FreeValue(ctx, old);
+                }
+                JS_FreeValue(ctx, prev_snap);
+            }
+        }
+        JS_FreeValue(ctx, token);
+        return JS_EXCEPTION;
+    }
+    JSValue saved_exc = threw ? JS_GetException(ctx) : JS_UNDEFINED;
+    if (threw && JS_IsUncatchableError(saved_exc)) {
+        JS_FreeValue(ctx, token);
+        return JS_Throw(ctx, saved_exc);
+    }
+
+    JSValue leave_args[2] = {this_val, token};
+    JSValue leave_ret = JS_Call(ctx, leave_fn, JS_UNDEFINED, 2, leave_args);
+    JS_FreeValue(ctx, token);
+    if (JS_IsException(leave_ret)) {
+        JS_FreeValue(ctx, saved_exc);
+        return JS_EXCEPTION;
+    }
+    JS_FreeValue(ctx, leave_ret);
+    if (threw) {
+        return JS_Throw(ctx, saved_exc);
+    }
+    return ret;
+}
+
+JSValue js_make_scoped_runner(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 3 || !JS_IsFunction(ctx, argv[1]) || !JS_IsFunction(ctx, argv[2])) {
+        return JS_ThrowTypeError(ctx, "makeScopedRunner requires kind, enterFn, leaveFn");
+    }
+    int32_t kind = 0;
+    if (JS_ToInt32(ctx, &kind, argv[0]) < 0 || kind < 0 || kind > 2) {
+        return JS_ThrowRangeError(ctx, "invalid scoped runner kind");
+    }
+    JSValue data[2] = {argv[1], argv[2]};
+    return JS_NewCFunctionData(ctx, js_scoped_runner_trampoline, kind == 0 ? 2 : 1, kind, 2, data);
+}
+
 // ---- Dynamic C module init callback for node:* ESM imports ----
 int node_c_module_init(JSContext* ctx, JSModuleDef* m) {
     WorkerRuntime* w = WorkerRuntime::current_instance();
@@ -675,6 +852,15 @@ void WorkerNodeCompatState::shutdown(JSContext* ctx) {
     request_js_bag_by_generation_.clear();
     JS_FreeValue(active_ctx, top_level_js_bag_);
     top_level_js_bag_ = JS_UNDEFINED;
+    if (total_active_promise_hooks_ > 0) {
+        JS_SetPromiseHook(JS_GetRuntime(active_ctx), nullptr, nullptr);
+    }
+    total_active_promise_hooks_ = 0;
+    active_promise_hooks_by_generation_.clear();
+    JS_FreeValue(active_ctx, promise_hook_js_cb_);
+    promise_hook_js_cb_ = JS_UNDEFINED;
+    hook_tracker_by_gen_.clear();
+    active_job_stack_.clear();
     ctx_ = nullptr;
 }
 
@@ -688,6 +874,311 @@ void WorkerNodeCompatState::clear_request_env(uint64_t token_generation) {
         }
         request_js_bag_by_generation_.erase(bag_it);
     }
+    hook_tracker_by_gen_.erase(token_generation);
+    auto hook_it = active_promise_hooks_by_generation_.find(token_generation);
+    if (hook_it != active_promise_hooks_by_generation_.end()) {
+        const uint32_t count = hook_it->second;
+        active_promise_hooks_by_generation_.erase(hook_it);
+        total_active_promise_hooks_ =
+            count >= total_active_promise_hooks_ ? 0 : (total_active_promise_hooks_ - count);
+        if (total_active_promise_hooks_ == 0 && ctx_) {
+            JS_SetPromiseHook(JS_GetRuntime(ctx_), nullptr, nullptr);
+        }
+    }
+}
+
+WorkerNodeCompatState::PromiseJobEnvelope*
+WorkerNodeCompatState::capture_promise_job_envelope(JSContext*, RequestToken* tok) {
+    if (total_active_promise_hooks_ == 0) {
+        return nullptr;
+    }
+    const uint64_t gen = tok ? tok->generation : 0;
+    auto* env = new (std::nothrow) PromiseJobEnvelope();
+    if (!env) {
+        return nullptr;
+    }
+    env->token = tok;
+    if (in_non_promise_job_enqueue_ || suppress_promise_hooks_) {
+        env->meta.is_promise = false;
+        env->meta.emit_callbacks = false;
+        env->meta.async_id = 0;
+    } else {
+        auto hit = active_promise_hooks_by_generation_.find(gen);
+        if (hit == active_promise_hooks_by_generation_.end() || hit->second == 0) {
+            env->meta.is_promise = false;
+            env->meta.emit_callbacks = false;
+            env->meta.async_id = 0;
+        } else {
+            env->meta.is_promise = true;
+            auto tit = hook_tracker_by_gen_.find(gen);
+            if (tit != hook_tracker_by_gen_.end()) {
+                PerGenHookTracker& tr = tit->second;
+                if (tr.last_hook_was_init && tr.last_init_async_id != 0) {
+                    env->meta.async_id = tr.last_init_async_id;
+                    env->meta.emit_callbacks = tr.last_init_had_parent;
+                } else if (tr.last_resolve_async_id != 0) {
+                    env->meta.async_id = tr.last_resolve_async_id;
+                    env->meta.emit_callbacks =
+                        !(tr.last_init_promise_ptr != 0 &&
+                          tr.last_init_promise_ptr == tr.last_resolve_promise_ptr &&
+                          !tr.last_init_had_parent);
+                } else {
+                    env->meta.async_id = 0;
+                    env->meta.emit_callbacks = true;
+                }
+            } else {
+                env->meta.async_id = 0;
+                env->meta.emit_callbacks = true;
+            }
+        }
+    }
+    if (tok) {
+        live_envelopes_by_token_[tok].push_back(env);
+    }
+    return env;
+}
+
+void WorkerNodeCompatState::release_promise_job_envelope(PromiseJobEnvelope* env) {
+    if (!env)
+        return;
+    if (env->token) {
+        auto it = live_envelopes_by_token_.find(env->token);
+        if (it != live_envelopes_by_token_.end()) {
+            auto& vec = it->second;
+            for (size_t i = 0; i < vec.size(); ++i) {
+                if (vec[i] == env) {
+                    vec[i] = vec.back();
+                    vec.pop_back();
+                    break;
+                }
+            }
+            if (vec.empty()) {
+                live_envelopes_by_token_.erase(it);
+            }
+        }
+    }
+    delete env;
+}
+
+bool WorkerNodeCompatState::has_pending_tagged_job(JSRuntime* rt, const RequestToken* token) const {
+    if (!rt || !token)
+        return false;
+    auto it = live_envelopes_by_token_.find(token);
+    if (it == live_envelopes_by_token_.end())
+        return false;
+    for (PromiseJobEnvelope* env : it->second) {
+        void* tagged =
+            reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(env) | static_cast<uintptr_t>(1));
+        if (JS_IsJobPendingWithContext(rt, tagged)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void WorkerNodeCompatState::on_job_enter(JSContext* ctx, PromiseJobEnvelope* env) {
+    const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
+    const uint64_t gen = tok ? tok->generation : 0;
+    ActiveJobFrame frame;
+    if (env) {
+        frame.is_promise = env->meta.is_promise;
+        frame.emit_callbacks = env->meta.emit_callbacks;
+        frame.async_id = env->meta.async_id;
+    } else {
+        // Pre-hook job (captured when no hooks were active): treat as anonymous promise job.
+        frame.is_promise = true;
+        frame.emit_callbacks = true;
+        frame.async_id = 0;
+    }
+    JSRuntime* rt = JS_GetRuntime(ctx);
+    if (!JS_IsHardUnwindActive(rt) && frame.is_promise && total_active_promise_hooks_ > 0 &&
+        !in_promise_hook_dispatch_ && JS_IsFunction(ctx, promise_hook_js_cb_)) {
+        auto hit = active_promise_hooks_by_generation_.find(gen);
+        if (hit != active_promise_hooks_by_generation_.end() && hit->second > 0) {
+            frame.before_emitted = true;
+            in_promise_hook_dispatch_ = true;
+            const bool had_exc = JS_HasException(ctx);
+            JSValue saved_exc = had_exc ? JS_GetException(ctx) : JS_UNDEFINED;
+            JSValue argv[3] = {
+                JS_NewInt32(ctx, frame.emit_callbacks ? 4 : 6),
+                JS_NewUint32(ctx, frame.async_id),
+                JS_UNDEFINED,
+            };
+            JSValue res = JS_Call(ctx, promise_hook_js_cb_, JS_UNDEFINED, 3, argv);
+            JS_FreeValue(ctx, argv[0]);
+            JS_FreeValue(ctx, argv[1]);
+            JS_FreeValue(ctx, argv[2]);
+            if (JS_IsException(res)) {
+                if (!JS_IsHardUnwindActive(rt)) {
+                    JS_FreeValue(ctx, JS_GetException(ctx));
+                }
+            } else {
+                JS_FreeValue(ctx, res);
+            }
+            if (had_exc) {
+                if (!JS_IsHardUnwindActive(rt)) {
+                    (void)JS_Throw(ctx, saved_exc);
+                } else {
+                    JS_FreeValue(ctx, saved_exc);
+                }
+            }
+            in_promise_hook_dispatch_ = false;
+        }
+    }
+    active_job_stack_.push_back(frame);
+}
+
+void WorkerNodeCompatState::on_job_leave(JSContext* ctx) {
+    if (active_job_stack_.empty())
+        return;
+    ActiveJobFrame frame = active_job_stack_.back();
+    active_job_stack_.pop_back();
+    JSRuntime* rt = JS_GetRuntime(ctx);
+    if (!JS_IsHardUnwindActive(rt) && frame.is_promise && !frame.native_saw_before &&
+        total_active_promise_hooks_ > 0 && !in_promise_hook_dispatch_ &&
+        JS_IsFunction(ctx, promise_hook_js_cb_)) {
+        const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
+        const uint64_t gen = tok ? tok->generation : 0;
+        auto hit = active_promise_hooks_by_generation_.find(gen);
+        if (hit != active_promise_hooks_by_generation_.end() && hit->second > 0) {
+            in_promise_hook_dispatch_ = true;
+            const bool had_exc = JS_HasException(ctx);
+            JSValue saved_exc = had_exc ? JS_GetException(ctx) : JS_UNDEFINED;
+            JSValue argv[3] = {
+                JS_NewInt32(ctx, frame.emit_callbacks ? 5 : 7),
+                JS_NewUint32(ctx, frame.async_id),
+                JS_UNDEFINED,
+            };
+            JSValue res = JS_Call(ctx, promise_hook_js_cb_, JS_UNDEFINED, 3, argv);
+            JS_FreeValue(ctx, argv[0]);
+            JS_FreeValue(ctx, argv[1]);
+            JS_FreeValue(ctx, argv[2]);
+            if (JS_IsException(res)) {
+                if (!JS_IsHardUnwindActive(rt)) {
+                    JS_FreeValue(ctx, JS_GetException(ctx));
+                }
+            } else {
+                JS_FreeValue(ctx, res);
+            }
+            if (had_exc) {
+                if (!JS_IsHardUnwindActive(rt)) {
+                    (void)JS_Throw(ctx, saved_exc);
+                } else {
+                    JS_FreeValue(ctx, saved_exc);
+                }
+            }
+            in_promise_hook_dispatch_ = false;
+        }
+    }
+}
+
+bool WorkerNodeCompatState::set_promise_hook_handler(JSContext* ctx, JSValueConst fn) {
+    if (!JS_IsFunction(ctx, fn))
+        return false;
+    JS_FreeValue(ctx, promise_hook_js_cb_);
+    promise_hook_js_cb_ = JS_DupValue(ctx, fn);
+    return true;
+}
+
+bool WorkerNodeCompatState::acquire_promise_hook(JSContext* ctx) {
+    const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
+    const uint64_t gen = tok ? tok->generation : 0;
+    uint32_t& count = active_promise_hooks_by_generation_[gen];
+    count += 1;
+    total_active_promise_hooks_ += 1;
+    if (total_active_promise_hooks_ == 1) {
+        JS_SetPromiseHook(JS_GetRuntime(ctx), &WorkerNodeCompatState::on_promise_hook, this);
+    }
+    return true;
+}
+
+void WorkerNodeCompatState::release_promise_hook(JSContext* ctx) {
+    const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
+    const uint64_t gen = tok ? tok->generation : 0;
+    auto it = active_promise_hooks_by_generation_.find(gen);
+    if (it == active_promise_hooks_by_generation_.end() || it->second == 0)
+        return;
+    it->second -= 1;
+    if (it->second == 0) {
+        active_promise_hooks_by_generation_.erase(it);
+        hook_tracker_by_gen_.erase(gen);
+    }
+    if (total_active_promise_hooks_ > 0) {
+        total_active_promise_hooks_ -= 1;
+    }
+    if (total_active_promise_hooks_ == 0) {
+        JS_SetPromiseHook(JS_GetRuntime(ctx), nullptr, nullptr);
+    }
+}
+
+void WorkerNodeCompatState::on_promise_hook(JSContext* ctx, JSPromiseHookType type,
+                                            JSValueConst promise, JSValueConst parent_promise,
+                                            void* opaque) {
+    auto* self = static_cast<WorkerNodeCompatState*>(opaque);
+    if (!self || self->in_promise_hook_dispatch_ || self->suppress_promise_hooks_ ||
+        !JS_IsFunction(ctx, self->promise_hook_js_cb_))
+        return;
+    JSRuntime* rt = JS_GetRuntime(ctx);
+    if (JS_IsHardUnwindActive(rt))
+        return;
+    // HOOK-ISO-01: only dispatch if the active request generation owns at least one hook.
+    const RequestToken* tok = self->worker_ ? self->worker_->active_token() : nullptr;
+    const uint64_t gen = tok ? tok->generation : 0;
+    auto it = self->active_promise_hooks_by_generation_.find(gen);
+    if (it == self->active_promise_hooks_by_generation_.end() || it->second == 0)
+        return;
+    if ((type == JS_PROMISE_HOOK_BEFORE || type == JS_PROMISE_HOOK_AFTER) &&
+        !self->active_job_stack_.empty()) {
+        self->active_job_stack_.back().native_saw_before = true;
+    }
+    self->in_promise_hook_dispatch_ = true;
+    // PR32-P0-4: preserve any pending JS exception (e.g. thenable throw during
+    // JS_PROMISE_HOOK_AFTER) so hook callbacks cannot clobber rt->current_exception.
+    const bool had_exc = JS_HasException(ctx);
+    JSValue saved_exc = had_exc ? JS_GetException(ctx) : JS_UNDEFINED;
+    JSValue argv[3] = {
+        JS_NewInt32(ctx, static_cast<int32_t>(type)),
+        JS_DupValue(ctx, promise),
+        JS_DupValue(ctx, parent_promise),
+    };
+    JSValue res = JS_Call(ctx, self->promise_hook_js_cb_, JS_UNDEFINED, 3, argv);
+    JS_FreeValue(ctx, argv[0]);
+    JS_FreeValue(ctx, argv[1]);
+    JS_FreeValue(ctx, argv[2]);
+    uint32_t assigned_id = 0;
+    if (JS_IsException(res)) {
+        if (!JS_IsHardUnwindActive(rt)) {
+            JSValue exc = JS_GetException(ctx);
+            JS_FreeValue(ctx, exc);
+        }
+    } else {
+        if ((type == JS_PROMISE_HOOK_INIT || type == JS_PROMISE_HOOK_RESOLVE) && JS_IsNumber(res)) {
+            (void)JS_ToUint32(ctx, &assigned_id, res);
+        }
+        JS_FreeValue(ctx, res);
+    }
+    if (type == JS_PROMISE_HOOK_INIT) {
+        PerGenHookTracker& tr = self->hook_tracker_by_gen_[gen];
+        tr.last_init_async_id = assigned_id;
+        tr.last_init_promise_ptr =
+            JS_IsObject(promise) ? reinterpret_cast<uintptr_t>(JS_VALUE_GET_PTR(promise)) : 0;
+        tr.last_init_had_parent = !JS_IsUndefined(parent_promise) && !JS_IsNull(parent_promise);
+        tr.last_hook_was_init = true;
+    } else if (type == JS_PROMISE_HOOK_RESOLVE) {
+        PerGenHookTracker& tr = self->hook_tracker_by_gen_[gen];
+        tr.last_resolve_async_id = assigned_id;
+        tr.last_resolve_promise_ptr =
+            JS_IsObject(promise) ? reinterpret_cast<uintptr_t>(JS_VALUE_GET_PTR(promise)) : 0;
+        tr.last_hook_was_init = false;
+    }
+    if (had_exc) {
+        if (!JS_IsHardUnwindActive(rt)) {
+            (void)JS_Throw(ctx, saved_exc);
+        } else {
+            JS_FreeValue(ctx, saved_exc);
+        }
+    }
+    self->in_promise_hook_dispatch_ = false;
 }
 
 JSValue WorkerNodeCompatState::get_request_bag(JSContext* ctx, bool create) {
@@ -831,6 +1322,7 @@ bool WorkerNodeCompatState::init_nodejs_compat(JSContext* ctx, uv_loop_t* loop,
     const char* arch_str = "x64";
 #endif
     JSValue set_timeout_unref = JS_UNDEFINED;
+    JSValue register_structured_clone_hook = JS_UNDEFINED;
     if (worker_ && worker_->tjs_runtime()) {
         JSValue core = TJS_GetInternalCore(worker_->tjs_runtime());
         set_timeout_unref = JS_GetPropertyStr(ctx, core, "setTimeoutUnref");
@@ -838,32 +1330,50 @@ bool WorkerNodeCompatState::init_nodejs_compat(JSContext* ctx, uv_loop_t* loop,
             JS_FreeValue(ctx, JS_GetException(ctx));
             set_timeout_unref = JS_UNDEFINED;
         }
+        register_structured_clone_hook =
+            JS_GetPropertyStr(ctx, core, "_registerStructuredCloneHook");
+        if (JS_IsException(register_structured_clone_hook)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            register_structured_clone_hook = JS_UNDEFINED;
+        }
     }
-    bool ok =
-        def_data("envGet", js_env_get, 1) && def_data("envSet", js_env_set, 2) &&
-        def_data("envHas", js_env_has, 1) && def_data("envDelete", js_env_delete, 1) &&
-        def_data("envKeys", js_env_keys, 0) && def_fn("enqueueNextTick", js_enqueue_next_tick, 1) &&
-        def_fn("alsGetSnapshot", js_als_get_snapshot, 0) &&
-        def_fn("alsSwapSnapshot", js_als_swap_snapshot, 1) &&
-        def_data("alsIsTopLevel", js_als_is_top_level, 0) &&
-        JS_DefinePropertyValueStr(ctx, native_bridge_, "setTimeoutUnref", set_timeout_unref, 0) >=
-            0 &&
-        def_data("currentRequestGeneration", js_current_request_generation, 0) &&
-        def_data("isRequestActive", js_is_request_active, 0) &&
-        def_data("getCompatOverride", js_get_compat_override, 2) &&
-        def_data("setCompatOverride", js_set_compat_override, 2) &&
-        def_data("getRequestBag", js_get_request_bag, 1) &&
-        def_fn("getNonIndexOwnKeys", js_get_non_index_own_keys, 1) &&
-        def_fn("listBuiltinModules", js_list_builtin_modules, 0) &&
-        def_fn("isBuiltinModule", js_is_builtin_module, 1) &&
-        def_data("getBuiltinModule", js_get_builtin_module, 1) &&
-        def_fn("utilTypeCheck", js_util_type_check, 2) &&
-        JS_DefinePropertyValueStr(ctx, native_bridge_, "arch", JS_NewString(ctx, arch_str), 0) >=
-            0 &&
-        JS_DefinePropertyValueStr(ctx, native_bridge_, "workerletVersion",
-                                  JS_NewString(ctx, WORKERLET_RUNTIME_VERSION), 0) >= 0 &&
-        install_node_crypto_natives(ctx, loop, native_bridge_, crypto_quota_) &&
-        install_node_zlib_natives(ctx, native_bridge_);
+    bool ok = def_data("envGet", js_env_get, 1) && def_data("envSet", js_env_set, 2) &&
+              def_data("envHas", js_env_has, 1) && def_data("envDelete", js_env_delete, 1) &&
+              def_data("envKeys", js_env_keys, 0) &&
+              def_data("enqueueNextTick", js_enqueue_next_tick, 1) &&
+              def_data("withNonPromiseJob", js_with_non_promise_job, 2) &&
+              def_fn("alsGetSnapshot", js_als_get_snapshot, 0) &&
+              def_fn("alsSwapSnapshot", js_als_swap_snapshot, 1) &&
+              def_fn("makeScopedRunner", js_make_scoped_runner, 3) &&
+              def_data("alsIsTopLevel", js_als_is_top_level, 0) &&
+              JS_DefinePropertyValueStr(ctx, native_bridge_, "setTimeoutUnref", set_timeout_unref,
+                                        0) >= 0 &&
+              JS_DefinePropertyValueStr(ctx, native_bridge_, "registerStructuredCloneHook",
+                                        register_structured_clone_hook, 0) >= 0 &&
+              def_data("currentRequestGeneration", js_current_request_generation, 0) &&
+              def_data("isRequestActive", js_is_request_active, 0) &&
+              def_data("getCompatOverride", js_get_compat_override, 2) &&
+              def_data("setCompatOverride", js_set_compat_override, 2) &&
+              def_data("getRequestBag", js_get_request_bag, 1) &&
+              def_data("setPromiseHookHandler", js_set_promise_hook_handler, 1) &&
+              def_data("acquirePromiseHook", js_acquire_promise_hook, 0) &&
+              def_data("releasePromiseHook", js_release_promise_hook, 0) &&
+              def_fn("getNonIndexOwnKeys", js_get_non_index_own_keys, 1) &&
+              def_fn("listBuiltinModules", js_list_builtin_modules, 0) &&
+              def_fn("isBuiltinModule", js_is_builtin_module, 1) &&
+              def_data("getBuiltinModule", js_get_builtin_module, 1) &&
+              def_fn("utilTypeCheck", js_util_type_check, 2) &&
+              JS_DefinePropertyValueStr(ctx, native_bridge_, "arch", JS_NewString(ctx, arch_str),
+                                        0) >= 0 &&
+              JS_DefinePropertyValueStr(ctx, native_bridge_, "workerletVersion",
+                                        JS_NewString(ctx, WORKERLET_RUNTIME_VERSION), 0) >= 0 &&
+              JS_DefinePropertyValueStr(
+                  ctx, native_bridge_, "jsHeapLimit",
+                  JS_NewFloat64(ctx, worker_ ? static_cast<double>(worker_->js_heap_limit())
+                                             : 67108864.0),
+                  0) >= 0 &&
+              install_node_crypto_natives(ctx, loop, native_bridge_, crypto_quota_) &&
+              install_node_zlib_natives(ctx, native_bridge_);
 
     JS_FreeValue(ctx, holder_val);
     if (!ok) {
@@ -1057,8 +1567,12 @@ JSModuleDef* WorkerNodeCompatState::load_esm_module(JSContext* ctx, const char* 
         return nullptr;
     }
     bool ok = true;
+    bool has_default = false;
     for (uint32_t i = 0; i < count; ++i) {
         const char* prop_name = JS_AtomToCString(ctx, props[i].atom);
+        if (prop_name && std::strcmp(prop_name, "default") == 0) {
+            has_default = true;
+        }
         if (!prop_name || JS_AddModuleExport(ctx, m, prop_name) < 0) {
             ok = false;
         }
@@ -1068,6 +1582,14 @@ JSModuleDef* WorkerNodeCompatState::load_esm_module(JSContext* ctx, const char* 
             break;
     }
     JS_FreePropertyEnum(ctx, props, count);
+    if (ok && !has_default) {
+        JSAtom def_atom = JS_NewAtom(ctx, "default");
+        int own = JS_GetOwnProperty(ctx, nullptr, mod_obj, def_atom);
+        JS_FreeAtom(ctx, def_atom);
+        if (own > 0 && JS_AddModuleExport(ctx, m, "default") < 0) {
+            ok = false;
+        }
+    }
     return ok ? m : nullptr;
 }
 
@@ -1092,10 +1614,14 @@ JSValue WorkerNodeCompatState::populate_c_module_exports(JSContext* ctx, JSModul
         return JS_EXCEPTION;
     }
     bool ok = true;
+    bool has_default = false;
     const bool prev_canonical = reading_canonical_defaults_;
     reading_canonical_defaults_ = true;
     for (uint32_t i = 0; i < count; ++i) {
         const char* prop_name = JS_AtomToCString(ctx, props[i].atom);
+        if (prop_name && std::strcmp(prop_name, "default") == 0) {
+            has_default = true;
+        }
         JSValue val = JS_GetProperty(ctx, mod_obj, props[i].atom);
         if (!prop_name || JS_IsException(val) || JS_SetModuleExport(ctx, m, prop_name, val) < 0) {
             JS_FreeValue(ctx, val);
@@ -1105,6 +1631,18 @@ JSValue WorkerNodeCompatState::populate_c_module_exports(JSContext* ctx, JSModul
             JS_FreeCString(ctx, prop_name);
         if (!ok)
             break;
+    }
+    if (ok && !has_default) {
+        JSAtom def_atom = JS_NewAtom(ctx, "default");
+        int own = JS_GetOwnProperty(ctx, nullptr, mod_obj, def_atom);
+        if (own > 0) {
+            JSValue val = JS_GetProperty(ctx, mod_obj, def_atom);
+            if (JS_IsException(val) || JS_SetModuleExport(ctx, m, "default", val) < 0) {
+                JS_FreeValue(ctx, val);
+                ok = false;
+            }
+        }
+        JS_FreeAtom(ctx, def_atom);
     }
     reading_canonical_defaults_ = prev_canonical;
     JS_FreePropertyEnum(ctx, props, count);

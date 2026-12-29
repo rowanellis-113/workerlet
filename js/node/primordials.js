@@ -95,6 +95,8 @@ export function captureNodePrimordials() {
     // Web platform globals captured before user code executes
     URL: globalThis.URL,
     URLSearchParams: globalThis.URLSearchParams,
+    URLPattern: globalThis.URLPattern,
+    structuredClone: globalThis.structuredClone,
     TextEncoder: globalThis.TextEncoder,
     TextDecoder: globalThis.TextDecoder,
     AbortController: globalThis.AbortController,
@@ -283,6 +285,7 @@ export function captureNodePrimordials() {
     textEncoder: new globalThis.TextEncoder(),
     textEncoderEncode: uncurry(globalThis.TextEncoder.prototype.encode),
     textDecoderUtf8: new globalThis.TextDecoder('utf-8'),
+    textDecoderUtf8IgnoreBom: new globalThis.TextDecoder('utf-8', { ignoreBOM: true }),
     textDecoderFatalUtf8: new globalThis.TextDecoder('utf-8', { fatal: true }),
     textDecoderDecode: uncurry(globalThis.TextDecoder.prototype.decode),
 

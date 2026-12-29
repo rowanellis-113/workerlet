@@ -210,6 +210,11 @@ else()
 endif()
 set(CPACK_THREADS 0)
 set(CPACK_PACKAGE_CHECKSUM "SHA256")
+if(NOT WIN32 AND NOT (WORKERLET_ENABLE_ASAN OR WORKERLET_ENABLE_UBSAN OR WORKERLET_ENABLE_TSAN))
+    # Strip packaged ELF/Mach-O binaries during CPack install (the build-tree
+    # workerlet-core remains unstripped for AuditRestrictedWorker.cmake).
+    set(CPACK_STRIP_FILES TRUE)
+endif()
 
 # Reproducibility (spec §12.3): member timestamps default to the install
 # time; with SOURCE_DATE_EPOCH set (the reproducibility gate exports the

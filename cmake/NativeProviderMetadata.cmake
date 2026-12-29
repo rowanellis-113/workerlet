@@ -206,7 +206,7 @@ set(WORKERLET_CARES_PROVIDER_REPORT "" CACHE FILEPATH
 
 set(WORKERLET_NATIVE_PROVIDERS_OBJ "{}")
 
-if(TARGET workerlet-compile OR TARGET workerlet OR TARGET workerlet_host_core)
+if(TARGET workerlet OR TARGET workerlet_host_core)
     if(NOT DEFINED OPENSSL_VERSION OR NOT OPENSSL_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+")
         message(FATAL_ERROR "Cannot determine linked OpenSSL version")
     endif()

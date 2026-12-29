@@ -258,6 +258,15 @@ if(WORKERLET_BUILD_WORKER)
     add_custom_target(workerlet_builtin_modules DEPENDS "${WORKERLET_SQLITE_INC}" "${WORKERLET_BUILTINS_INC}")
     add_dependencies(tjs workerlet_builtin_modules)
     target_include_directories(tjs PRIVATE "${WORKERLET_GENERATED_DIR}")
+
+    # Apply Release size optimizations to vendored cold libraries while leaving
+    # QuickJS-Turbo (qjs / qjs-core) and WAMR (vmlib) at full -O3.
+    foreach(WORKERLET_COLD_C_LIB IN ITEMS
+            sqlite3 websockets mbedcrypto mbedx509 mbedtls uv_a)
+        workerlet_apply_release_size_opts(${WORKERLET_COLD_C_LIB} COLD NO_UNWIND)
+    endforeach()
+    workerlet_apply_release_size_opts(ada COLD)
+    workerlet_apply_release_size_opts(tjs)
     target_include_directories(tjs PRIVATE "${WORKERLET_VEC_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src/worker")
     target_sources(tjs PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/worker/sqlite_policy.c"
@@ -532,6 +541,10 @@ if(WORKERLET_BUILD_WORKER)
         target_compile_options(workerlet_compression PRIVATE -w)
     endif()
     target_link_libraries(workerlet_compression PRIVATE workerlet_sanitizers)
+    if(WORKERLET_ENABLE_LTO AND WORKERLET_IPO_SUPPORTED)
+        set_property(TARGET workerlet_compression PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+    endif()
+    workerlet_apply_release_size_opts(workerlet_compression COLD NO_UNWIND)
 
     # Worker engine core (in-tree CMake STATIC target for single-binary
     # source embedders via add_subdirectory/FetchContent; intentionally not
@@ -615,6 +628,7 @@ if(WORKERLET_BUILD_WORKER)
     target_link_libraries(workerlet_worker_core PRIVATE
         workerlet_warnings
         workerlet_warnings_cxx_c99)
+    workerlet_apply_release_size_opts(workerlet_worker_core)
 
     add_executable(workerlet-core
         src/worker/worker_entry.cc
@@ -622,6 +636,7 @@ if(WORKERLET_BUILD_WORKER)
     if(WORKERLET_ENABLE_LTO AND WORKERLET_IPO_SUPPORTED)
         set_property(TARGET workerlet-core PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
     endif()
+    workerlet_apply_release_size_opts(workerlet-core LINK_GC)
     target_include_directories(workerlet-core PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -651,15 +666,9 @@ if(WORKERLET_BUILD_WORKER)
 
     if(WORKERLET_BUILD_BYTECODE_COMPILER)
         # First-party bytecode compiler (M1D-1): compiles module bytecode with
-        # the same QuickJS the worker links (the txiki overlay's tjs), emits the
-        # canonical attestation and the frozen binary signing message. It never
-        # sees a private key; signing is the offline pipeline's job.
-        if(EXISTS "/usr/local/opt/openssl@3.5")
-            list(APPEND CMAKE_PREFIX_PATH "/usr/local/opt/openssl@3.5")
-        elseif(EXISTS "/opt/homebrew/opt/openssl@3.5")
-            list(APPEND CMAKE_PREFIX_PATH "/opt/homebrew/opt/openssl@3.5")
-        endif()
-        find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+        # the same QuickJS the worker links (qjs), emits the canonical
+        # attestation and the frozen binary signing message using vendored
+        # mbedcrypto SHA-256 (avoiding OpenSSL/tjs bloat in the standalone tool).
         if(NOT TARGET workerlet_jansson)
             add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/vendor/jansson")
         endif()
@@ -669,13 +678,19 @@ if(WORKERLET_BUILD_WORKER)
             "${WORKERLET_GENERATED_DIR}"
             "${CMAKE_CURRENT_SOURCE_DIR}/src"
             "${WORKERLET_TXIKI_OVERLAY}/deps/quickjs"
+            "${WORKERLET_TXIKI_OVERLAY}/deps/mbedtls/include"
             "${CMAKE_CURRENT_SOURCE_DIR}/vendor/jansson/src")
+        # workerlet-compile only invokes QuickJS (qjs) + jansson + mbedcrypto
+        # SHA-256; avoiding tjs and OpenSSL::Crypto keeps the standalone tool small.
         target_link_libraries(workerlet-compile PRIVATE
-            tjs
-            Iconv::Iconv
+            qjs
             workerlet_jansson
-            OpenSSL::Crypto
+            mbedcrypto
             workerlet_sanitizers)
+        if(WORKERLET_ENABLE_LTO AND WORKERLET_IPO_SUPPORTED)
+            set_property(TARGET workerlet-compile PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+        endif()
+        workerlet_apply_release_size_opts(workerlet-compile COLD LINK_GC)
         set_target_properties(workerlet-compile PROPERTIES
             CXX_STANDARD 11
             CXX_STANDARD_REQUIRED ON

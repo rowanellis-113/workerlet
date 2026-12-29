@@ -5,24 +5,36 @@ window.WORKERLET_SITE_STATUS = {
     "baseCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
     "branch": "main",
     "buildInputChanges": {
+      "CMakeLists.txt": {
+        "currentGitObject": "8f7951e8dc512a28417cb02f3b0fa36255b32795",
+        "qualifiedGitObject": "5c6bc3e8fdfd18e68bb4d4c25e37ec8a43374ece"
+      },
       "cmake/GeneratePackageArtifacts.cmake": {
         "currentGitObject": "83dfbed6cdcb192afc1625ba14e4236e985ae89b",
         "qualifiedGitObject": "67b50d44af602567ed8b158827af7ec34150a0e8"
       },
+      "cmake/NativeProviderMetadata.cmake": {
+        "currentGitObject": "8ef5447b93144668e0e694b1faaa67c17ea1f5b3",
+        "qualifiedGitObject": "dfadff8ca048146d903e446cb5cc453ddcd7264d"
+      },
       "cmake/ValidatePackageMetadata.cmake": {
-        "currentGitObject": "9dcb025f6e424c78ddcb3b8458639fcd9214a27e",
+        "currentGitObject": "ac84cb86c4a4e507e68a8704a532d54af839fcbe",
         "qualifiedGitObject": "611ac4b846988fa157ccbb36e01948b8000549eb"
+      },
+      "cmake/build_host.cmake": {
+        "currentGitObject": "957c41da136f75eab4c67ee637768fc187d494dc",
+        "qualifiedGitObject": "b3e717885f44a3eea94b49fe53cc151de27b9861"
       },
       "cmake/build_tests.cmake": {
         "currentGitObject": "d0fd9eef5a07c0d4cfbc0f27fdaa56adf1eea0f4",
         "qualifiedGitObject": "b72729f4ebaa4d686c1f11370f086edf034fa2e0"
       },
       "cmake/build_worker.cmake": {
-        "currentGitObject": "157909d150d5056ed6be13f670f427ab39704851",
+        "currentGitObject": "b91d9f1fa32bffa9cba7d0f8c666cd62c7c9c1d3",
         "qualifiedGitObject": "0789813ac66f4fb6adf8aca334f94bd7da2abe65"
       },
       "cmake/workerlet-package.cmake": {
-        "currentGitObject": "3ff58a8557b025e67bebca024319f7abef050fea",
+        "currentGitObject": "e39a5973bed3c464a54a2af11ec4b613b2f47241",
         "qualifiedGitObject": "8c0789cd43124906538cb48c3f25b05afa9610f7"
       }
     },

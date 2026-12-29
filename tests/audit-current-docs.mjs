@@ -657,8 +657,11 @@ assert.equal(currentStatus.checkout.kind, 'runtime-feature-successor');
 assert.equal(currentStatus.checkout.branch, 'main');
 assert.equal(currentStatus.checkout.baseCommit, currentStatus.stable.sourceCommit);
 assert.deepEqual(Object.keys(currentStatus.checkout.buildInputChanges).sort(), [
+  'CMakeLists.txt',
   'cmake/GeneratePackageArtifacts.cmake',
+  'cmake/NativeProviderMetadata.cmake',
   'cmake/ValidatePackageMetadata.cmake',
+  'cmake/build_host.cmake',
   'cmake/build_tests.cmake',
   'cmake/build_worker.cmake',
   'cmake/workerlet-package.cmake',

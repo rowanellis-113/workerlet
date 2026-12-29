@@ -28,7 +28,7 @@
 #include "common/node_builtin_modules.h"
 
 #include <jansson.h>
-#include <openssl/evp.h>
+#include <mbedtls/sha256.h>
 #include <quickjs-turbo.h>
 
 #include <cstdint>
@@ -106,16 +106,15 @@ bool read_source(const char* path, std::vector<std::uint8_t>* out) {
 }
 
 bool sha256_hex(const std::uint8_t* data, std::size_t size, std::string* out) {
-    unsigned char digest[EVP_MAX_MD_SIZE];
-    unsigned int digest_size = 0;
-    if (EVP_Digest(data, size, digest, &digest_size, EVP_sha256(), nullptr) != 1 ||
-        digest_size != 32) {
+    unsigned char digest[32];
+    static const std::uint8_t kEmpty = 0;
+    if (mbedtls_sha256(size > 0 && data != nullptr ? data : &kEmpty, size, digest, 0) != 0) {
         return false;
     }
     static constexpr char kHex[] = "0123456789abcdef";
     out->clear();
     out->reserve(64);
-    for (unsigned int i = 0; i < digest_size; ++i) {
+    for (unsigned int i = 0; i < sizeof(digest); ++i) {
         out->push_back(kHex[digest[i] >> 4]);
         out->push_back(kHex[digest[i] & 0x0f]);
     }

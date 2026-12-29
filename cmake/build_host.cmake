@@ -81,6 +81,11 @@ if(WORKERLET_BUILD_HOST)
         CXX_EXTENSIONS OFF
     )
     target_link_libraries(workerlet_jansson PRIVATE workerlet_sanitizers)
+    workerlet_apply_release_size_opts(workerlet_jansson COLD NO_UNWIND)
+    if(WORKERLET_ENABLE_LTO AND WORKERLET_IPO_SUPPORTED)
+        set_property(TARGET workerlet_host_core PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+    endif()
+    workerlet_apply_release_size_opts(workerlet_host_core COLD)
     target_link_libraries(workerlet_host_core PRIVATE
         workerlet_jansson
         OpenSSL::Crypto
@@ -241,6 +246,10 @@ if(WORKERLET_BUILD_HOST)
         target_link_libraries(workerlet PRIVATE
             workerlet_warnings
             workerlet_warnings_no_maybe_uninit)
+        if(WORKERLET_ENABLE_LTO AND WORKERLET_IPO_SUPPORTED)
+            set_property(TARGET workerlet PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+        endif()
+        workerlet_apply_release_size_opts(workerlet COLD LINK_GC)
         if(WORKERLET_GENERATE_LINK_MAP)
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
                CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

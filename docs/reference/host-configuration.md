@@ -235,9 +235,14 @@ The Host calls `fetch(request, env, ctx)`. The frozen `env` holds
 declared values and Binding facades. Use `ctx.waitUntil()` to register
 work that can finish after the response.
 
+The [managed example](../../examples/configuration/host-managed.json) allows
+`nodejs_compat`. Each app must still opt in because the example sets no
+default flags. An app can omit the flag and keep Web timer semantics on
+the same Host.
+
 - [Write the manifest and match Host permissions](../guides/configure-application.md#match-permissions).
 - [Set worker, request and pool limits](../guides/configure-application.md#resource-limits-timeouts-and-queues).
-- [Use Node.js APIs or global fetch listeners](../guides/use-nodejs-compat.md).
+- [Choose Node.js and fetch listener flags](../guides/use-nodejs-compat.md#choose-the-flags).
 - [Install a Binding and name it on `env`](../guides/configure-application.md#trusted-bindings-bindingsid).
 
 ## Secret files

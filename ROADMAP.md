@@ -18,10 +18,16 @@ use one policy across systems and supply local paths at startup.
 | Embed a worker and verify its sandbox | [C/C++ API](docs/reference/embedding-api.md) and [platform guarantees](docs/reference/platform-support.md) |
 | Plan Linux capacity | [Memory for independent apps under traffic](docs/reference/benchmarks.md#independent-application-density) and [copies of a single app after warmup](docs/reference/benchmarks.md#copies-of-one-application-in-2-gib) |
 
-For Node.js compatibility, [the npm package tests](docs/guides/use-nodejs-compat.md#run-the-npm-package-tests)
-check which entry points the bundler selects and what each application returns.
-CI requires the expected results on workerlet, Node.js and the pinned workerd build.
-Unsupported Node built-ins must fail explicitly.
+## In the source build
+
+The [Node.js compatibility update](docs/guides/use-nodejs-compat.md#what-changes-in-a-source-build)
+adds Node timer handles, request-scoped async hooks, Web Streams adapters,
+Brotli, Zstandard and more `node:crypto` operations. The published v0.7.2
+packages predate these changes.
+
+We check [npm bundles and upstream Node.js tests](docs/guides/run-tests.md#nodejs-compatibility)
+separately. A working import does not imply access to the filesystem,
+sockets or the Host environment.
 
 ## Planned milestones
 

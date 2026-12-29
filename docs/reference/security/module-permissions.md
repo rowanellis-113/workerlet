@@ -99,6 +99,9 @@ dependencies; an application directly or dynamically importing
 `tjs:internal/core` is always rejected, including when it is already in the
 module cache. `globalThis.tjs`, `Deno` and `Bun` are absent. Only workers
 with [Node.js compatibility](../../guides/use-nodejs-compat.md) expose `process`.
+It reads the Host-provided snapshot. Enabling the flag grants no extra
+environment keys, filesystem paths or network targets. `node:net` can
+validate an IP address without opening a socket.
 
 ## Complete API-to-permission mapping
 

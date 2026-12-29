@@ -128,7 +128,11 @@ READY. A request that first uses a deferred API can pay its initialization
 cost.
 
 The Host can enable [Node.js built-ins and legacy fetch listeners](nodejs-compat.md)
-for `workerlet/app-v4` applications. A worker without Bindings skips the Binding RPC bridge.
+for `workerlet/app-v4` applications. With `nodejs_compat` the worker loads
+built-ins on demand. The [request lifecycle](nodejs-compat.md#request-isolation)
+determines when it removes hooks, timers and mutable defaults.
+
+A worker without Bindings skips the Binding RPC bridge.
 When Bindings are present, their heap budgets respect the worker limit and
 SQLite queries check request deadlines.
 

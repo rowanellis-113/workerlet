@@ -49,6 +49,31 @@ try {
       const overflow = await panel.evaluate(measureCodeOverflow);
       assert.equal(overflow, 0, `${tab} example wraps at ${width}px`);
     }
+    for (const mode of ['base64', 'brotli', 'base64']) {
+      const brotli = mode === 'brotli';
+      const button = page.locator('#node-' + mode);
+      await button.click();
+      assert.equal(await button.getAttribute('aria-pressed'), 'true');
+      const notes = page.locator('#nodejs .node-notes:visible');
+      assert.equal(await notes.count(), 1);
+      assert.equal(await notes.getAttribute('id'), `node-${mode}-notes`);
+      assert.equal(await page.locator('#node-curl-box').isVisible(), brotli);
+      const handler = brotli ? 'node-stream-handler' : 'node-handler';
+      const snippets = [
+        ['manifest', 'node-manifest'],
+        ['handler', handler],
+        ['start', 'node-start'],
+      ];
+      if (brotli) snippets.push(['curl', 'node-curl']);
+      for (const [control, id] of snippets) {
+        const code = page.locator('#' + id);
+        assert.ok(await code.isVisible(), id);
+        const overflow = await code.evaluate(measureCodeOverflow);
+        assert.equal(overflow, 0, `${id} wraps at ${width}px`);
+        await page.locator('#copy-node-' + control).click();
+        assert.equal(await page.evaluate(() => window.copiedCommand), await code.textContent());
+      }
+    }
     for (const platform of ['windows', 'macos', 'linux']) {
       const button = page.locator('#managed-' + platform);
       await button.click();

@@ -11,7 +11,7 @@
 [![C ABI](https://img.shields.io/badge/C_ABI-v8-0f766e)](docs/reference/embedding-api.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-[Quick Start](#quick-start) · [Config](#configuration) · [Deploy](#managed-deployments) · [Bindings](#trusted-bindings) · [C/C++](#architecture--cc-embedding) · [Benchmarks](#benchmarks) · [Docs](docs/README.md)
+[Quick Start](#quick-start) · [Config](#configuration) · [Node.js](#nodejs-compatibility) · [Deploy](#managed-deployments) · [Bindings](#trusted-bindings) · [C/C++](#architecture--cc-embedding) · [Benchmarks](#benchmarks) · [Docs](docs/README.md)
 
 </div>
 
@@ -23,6 +23,7 @@ Run user scripts and AI-generated JavaScript on your own servers.
 
 - **Isolation.** Your Host starts and stops each worker. [Strict mode](#strict-sandbox) applies OS restrictions.
 - **Permissions.** Outbound requests are blocked by default. A [Binding](#trusted-bindings) can sign data without sharing the key.
+- **npm packages.** Bundle dependencies and enable [Node.js APIs](#nodejs-compatibility) per app. The worker runs them in QuickJS-Turbo.
 - **Deployment.** [Manage apps](#managed-deployments) on Linux, macOS and Windows, or [embed workerlet](#architecture--cc-embedding) through its C ABI.
 
 <picture>
@@ -246,8 +247,11 @@ Store durable state outside the worker and expose it through a Binding.
 
 ## Node.js compatibility
 
-Stop the Quick Start server. Keep `workerlet.json` and replace `bundle.mjs`
-with this handler.
+Enable `nodejs_compat` for packages that use `Buffer`, streams or
+`AsyncLocalStorage`. The flag covers [30 built-in names](docs/guides/use-nodejs-compat.md#check-your-dependencies).
+File access and outbound requests still need Host permission.
+
+Stop the Quick Start server. Keep `workerlet.json` and replace `bundle.mjs`.
 
 ```js
 import { Buffer } from 'node:buffer';
@@ -255,8 +259,7 @@ import { Buffer } from 'node:buffer';
 export default {
   fetch() {
     const bytes = Buffer.from('workerlet');
-    const text = bytes.toString('base64');
-    return new Response(text);
+    return new Response(bytes.toString('base64'));
   },
 };
 ```
@@ -264,19 +267,18 @@ export default {
 Add `--compat-flag nodejs_compat` to the Docker command or run the local Host.
 
 ```sh
-workerlet --app-dir . \
-  --listen 127.0.0.1:8080 \
+workerlet --app-dir . --listen 127.0.0.1:8080 \
   --compat-flag nodejs_compat
 ```
 
-Run `curl -fsS http://127.0.0.1:8080/` in another terminal. Expect `d29ya2VybGV0`.
+In another terminal, run `curl -fsS http://127.0.0.1:8080/`. Expect `d29ya2VybGV0`.
 
-workerlet supports selected APIs across 30 built-in module names. You can use
-`AsyncLocalStorage`, streams and `Buffer`. File access and outbound requests
-still require permissions. For a global `fetch` listener, enable
-`service_worker_syntax` independently.
+**Building from source?** This checkout adds Node `Timeout` handles,
+request-scoped async hooks, and Brotli and Zstandard streams. The published
+v0.7.2 SDK runs the example above. Check the [porting notes](docs/guides/use-nodejs-compat.md#what-changes-in-a-source-build)
+before using the new APIs.
 
-[Bundle Hono and TypeScript](docs/guides/use-nodejs-compat.md#bundle-a-typescript-app) · [Supported modules](docs/guides/use-nodejs-compat.md#check-your-dependencies) · [Port a fetch listener](docs/guides/use-nodejs-compat.md#port-a-fetch-listener)
+[Bundle TypeScript](docs/guides/use-nodejs-compat.md#bundle-a-typescript-app) · [Port a fetch listener](docs/guides/use-nodejs-compat.md#port-a-fetch-listener) · [Check Node.js test coverage](docs/guides/run-tests.md#nodejs-compatibility)
 
 ## Benchmarks
 

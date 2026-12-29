@@ -15,6 +15,10 @@ DevTools, use the [debugger image](run-application.md#debug-with-chrome-devtools
 Pin the tag in automation. See [release status](../reference/release-status.md#release-and-development-channels)
 for package verification and the tested source.
 
+The v0.7.2 packages support `nodejs_compat`. For [Brotli streams, Node
+timer handles and request-scoped hooks](use-nodejs-compat.md#what-changes-in-a-source-build),
+[build from source](build-from-source.md).
+
 ## Install on Linux or macOS
 
 The installer selects the OS, CPU and libc, checks the SHA-256 sidecar

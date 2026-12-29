@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "reviewedDate": "2026-12-27",
+  "reviewedDate": "2026-12-29",
   "sourceBaseline": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
   "meaning": "The review covers maintained claims and the status of historical material. It does not repeat each command or requalify historical measurements.",
   "counts": {
@@ -24,18 +24,18 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "15d06533e908c4decc8677bd26a8debdbdaca647641b8afb6853ea78883ab7e9",
-      "review": "Start an app, configure the v0.7.2 Host, deploy versions, compare Linux measurements and embed the runtime.",
-      "lineCount": 480
+      "sha256": "12c6fc9f1714a9325188caca8eba33c095629e316c39150bdcfc509ae216157d",
+      "review": "Start a worker, configure app permissions and Node.js support, manage versions and interpret the Linux charts.",
+      "lineCount": 482
     },
     {
       "path": "ROADMAP.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "72117f4a1fe45a6ee3310568726cc388a3f47b360155ff42c59666cfdc4a4ce8",
+      "sha256": "c1204136d6669a7546c3948e89b1ee12167f68cc6ee2f557b1e0eef9d435766d",
       "review": "Current v0.7 capabilities, proposed v0.8\u2013v1.0 milestones, acceptance criteria and exclusions.",
-      "lineCount": 107
+      "lineCount": 113
     },
     {
       "path": "SECURITY.md",
@@ -87,7 +87,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "28cdab6773a04b46057dee9a7367e8e1e9e58dcb7eeb0bd3ed972e7436a6ec0d",
+      "sha256": "b4800b19c93938959d7e4c2a7007f1a7d0fa86875b117f4d3fc9cdf2467de79b",
       "review": "Find the app, operator and Binding setup paths for workerlet 0.7.2."
     },
     {
@@ -178,7 +178,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "125b82a988943bf86a4a3697b201c449bbc6d8e08a1863adcfbfbb6334202cb0",
+      "sha256": "9d3dd0f1e6a8027565bbc501783c1d26443d89d14119f8ca057fd44f66a22379",
       "review": "How the Host stages generations and distinguishes service readiness from successful deployment.",
       "archivedSource": "docs/history/archives/2026-11-17/host-technical-design-review.md.txt",
       "lineCount": 131
@@ -196,7 +196,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "02048c09ef7346692dedc268a31f6f6201ebf708435de131dc1c9cf6ee9fca3d",
+      "sha256": "25335aff3f8343fe3e694272cff68d6c266240fc0d5ff77b651e779294f59480",
       "review": "Where to find startup behavior, engine updates, module workers and Web and Node.js APIs."
     },
     {
@@ -222,15 +222,15 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "d1b3ff81375b0e73350457aee34bc99bea5c6d1d94caa24ce8740abb29d82e52",
-      "review": "Compatibility negotiation, built-in lookup, callback context, fetch dispatch and workerd differences."
+      "sha256": "be14b7f001f75a01a1a94f0ae5e5b8f0e3e2886ebd23e7ade0bdeec37fa3e376",
+      "review": "Built-in lookup, request lifetime, Node timers, compression quotas and cryptographic operations."
     },
     {
       "path": "docs/design/runtime/runtime-architecture.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "133185e926aba03a2983850822f7d9d749d6e80f6f736bbbfa7dc18ecb4f47ba",
+      "sha256": "f0799776938010b6c99bdc86ce214ad0676689341f8d85ce8ae4216f5dac8abb",
       "review": "Worker startup, QBC v2 loading, runtime ownership and platform controls."
     },
     {
@@ -246,9 +246,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "598c5d482a32023bea052e285da71ecfb09fc3241f7b10cb41bbd4a03691d118",
+      "sha256": "106f2cd65b417651fb9e464398d50bba215138e8bb1add32fcaf54470a301d8f",
       "review": "Request-local timers, User Timing, body and form conversions, console formatting and dynamic code policy.",
-      "lineCount": 70
+      "lineCount": 83
     },
     {
       "path": "docs/design/runtime/worker-sunk-cross-platform-sandbox.md",
@@ -569,7 +569,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "30af1e19c4f527d01ecd6fff624995316e498beb09271248fff89e78d871ed55",
+      "sha256": "35ad178777e00301b1786ab16dc31d0ee38352fdd6072a6689baf2ee2877c970",
       "review": "Guides grouped by application, integration and development task."
     },
     {
@@ -577,9 +577,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "529636bf607314dbaca42e36e8bfbfc9eabef172e268af163187d3390e69a7a1",
+      "sha256": "c272b2eac5b50f4c2a05202bda0af086697991c476f366d579539b0a437efe78",
       "review": "Source checkout, platform requirements, development and Release builds, and install checks.",
-      "lineCount": 274
+      "lineCount": 279
     },
     {
       "path": "docs/guides/build-on-windows.md",
@@ -594,7 +594,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "295355d9d12230fb272927ddf5075c3c811ce61f121a11ee3d2e5eb2abb1b398",
+      "sha256": "fba9379d2e4780c754c10d384636eba16e2fc9aaf4b0690719511a16b0d51e6e",
       "review": "Configure app v4 and Host v3, authorize resources and connect installed Binding v2 packages."
     },
     {
@@ -618,16 +618,16 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "7250c42b765cd4a5ec159d730909162b94c180e2997929ab84db27cdfa7e3ce3",
+      "sha256": "b79f1305af3fe7b57e13ba298c63d2f2dec15825056a0129569236d538e28424",
       "review": "Install a verified SDK on Linux, macOS or Windows and check the version required for managed mode.",
-      "lineCount": 133
+      "lineCount": 137
     },
     {
       "path": "docs/guides/run-application.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "a39e102e47458bac75fd3ca1251dfcfc789bffd1704e4b16845f1965873bb846",
+      "sha256": "861118b9b224de7a6ca07053b745adbc5cc96fdc8449b385b9980abb84147007",
       "review": "How to start a local Host, check readiness, send a request, enable strict mode and attach DevTools.",
       "lineCount": 150
     },
@@ -636,8 +636,8 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "82f0fedd647c4c4b7973ebf1c66ae69fbb788a48125a88d38e3a229ab85a38cf",
-      "review": "Which tests to run for each change and how to read platform, workflow and documentation checks.",
+      "sha256": "cc9b4317a1e0561075c5902ac5b0112556bda3c462fbd36e217f165bd64e462f",
+      "review": "Run documentation, npm package, upstream Node.js, worker and platform checks and interpret expected limits.",
       "archivedSource": "docs/history/archives/2026-11-17/testing.md.txt"
     },
     {
@@ -654,8 +654,8 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "caba849a21e3fe193781407f706ecbd837dc5cee639471bf92fa9e60f78d44ca",
-      "review": "How to enable Node.js built-ins, bundle TypeScript, check dependencies and port a fetch listener."
+      "sha256": "e0e1c1fccf771c6557a299a775a6eac5642df1c2200d85c9547f31d7597e52b7",
+      "review": "Run Base64 and Brotli examples, select flags, bundle npm dependencies and check API availability on each build."
     },
     {
       "path": "docs/guides/use-websockets.md",
@@ -909,7 +909,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "c1833af2d821fb647bcf477be44bc3648542c8ddf721f6fd286630a8a49071a8",
+      "sha256": "93764091281fc2117fb6270e609514ee416a14e0c47fe327f49604322a871144",
       "review": "Where to find API, Host, protocol, platform, permission and benchmark references."
     },
     {
@@ -917,26 +917,26 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "76e3350b2ea7730b9f5168fdefc058627f416cbc22d1fa10727bb74d4540b870",
+      "sha256": "a20fc0644780bf23b422d8a18e39817249dffdfcb7b0fb76bdf0a9a10efe382b",
       "review": "Seven runtimes, startup, independent app memory, same-application pools, fixed-bundle comparisons, stream tests and replay.",
       "archivedSource": "docs/history/archives/2026-11-17/performance-benchmarks.md.txt",
-      "lineCount": 316
+      "lineCount": 317
     },
     {
       "path": "docs/reference/embedding-api.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "fed0aee8671fbc707553a442130f144c1c05f23bdf553dba7c10879f278b47c3",
+      "sha256": "6a8d54c7f2f83d97668ad5fdca1fb35017c4c8ba7dfc6fb0151b9affc5702757",
       "review": "C ABI v8 startup, request and event lifetimes, cancellation, resource limits and self-spawn options.",
-      "lineCount": 534
+      "lineCount": 539
     },
     {
       "path": "docs/reference/frameworks/README.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "564b475636a801fcb62b44e1805050dbd2523da450ac4eda8f65f7ba06662aad",
+      "sha256": "440053e439d3da26a0d00bd0509fa0a6d0abdd77221ef2271ebece7180c82db1",
       "review": "The framework fixture matrix, pinned dependencies, focused tests and limits of each comparison."
     },
     {
@@ -976,7 +976,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "224acf96d0cdd476228425380cda0d182a861387b54778aaf83d35953042fac1",
+      "sha256": "27c00c2cb6f288612e41d1cf7d7548637d6d7171b03353d577752477ba39d1c5",
       "review": "Compare the local and managed CLI, configure private storage, track deployments and interpret Admin responses."
     },
     {
@@ -1008,7 +1008,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "f67cc4e9b05c117a1a74f7824e819ead6d7b400ec471f41205ca0ab92762a47a",
+      "sha256": "3957de2fe8be1fbe194bb229ca400240d287d22e44ead15fae546514369c5ac8",
       "review": "FetchRPC v4 framing, HELLO negotiation, compatibility bits and upgrade metadata.",
       "archivedSource": "docs/history/archives/2026-11-17/fetchrpc-v4.md.txt"
     },
@@ -1027,9 +1027,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "80b0264872feefb56d518da30902d112288200b74d5aa4656b333a2a616f272f",
-      "review": "Check the published v0.7.2 SDK, release verification and separate Linux measurement build.",
-      "lineCount": 56
+      "sha256": "f056f82a05eb905fdc8132e3213989169e7292ee6c584fe427e45292ddf265ac",
+      "review": "Identify the v0.7.2 SDK and distinguish it from source builds and Linux benchmark measurements.",
+      "lineCount": 67
     },
     {
       "path": "docs/reference/runtime-behavior.md",
@@ -1077,7 +1077,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "fafbf484cfe433c401b746f83166667a435178bef2ce042fa7ef474acaa90713",
+      "sha256": "9aeeee2d136863daa4548e2e2807a09b247eaa71a59e07a0ffac6fde8ee265d2",
       "review": "How each of the twelve available modules maps to operations, grants and documented errors."
     },
     {
@@ -1085,9 +1085,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "809f40da6d379c360abaffcc6452aef0f8ad1cbcf92e6d0385a667617e237946",
-      "review": "Pinned Web tests, deviation IDs, public API checks, workerd differences and application impact.",
-      "lineCount": 425
+      "sha256": "2fe924804560f9cf1cae001b5360b54ee5c53385b730c28b3bb39effcc63c17c",
+      "review": "Web API reference profiles, exceptions and Node.js qualification results for source and release builds.",
+      "lineCount": 463
     },
     {
       "path": "examples/README.md",
@@ -1158,9 +1158,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "c443009f52960355f17cb587de842dbbc55aad76ef0f8da91481a7e7ce95830a",
-      "review": "Use the managed example, interpret the selected Linux build and verify the site offline.",
-      "lineCount": 158
+      "sha256": "500f3fe7135a225b52004828df9e0d31dd46201f852c9b7dd2a15d969a7046bf",
+      "review": "Run the site, distinguish application examples from benchmark evidence and replay archived measurements.",
+      "lineCount": 160
     },
     {
       "path": "release-notes/v0.2.0-rc.07.md",

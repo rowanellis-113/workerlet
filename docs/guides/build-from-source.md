@@ -1,8 +1,13 @@
 # Build workerlet from source
 
-Build workerlet 0.7.2 to run the [managed Host](deploy-managed.md) on Linux,
-macOS or Windows. Windows developers should use the [MSVC instructions](build-on-windows.md).
-For a packaged build, see [Install workerlet](install-packages.md).
+Build this checkout to try the [Node.js compatibility changes](use-nodejs-compat.md#what-changes-in-a-source-build).
+To reproduce the [published SDK](install-packages.md), use the `v0.7.2`
+tag. Both report `0.7.2`. Record `git rev-parse HEAD` before comparing
+builds. On Windows, follow the [MSVC instructions](build-on-windows.md).
+
+CMake builds zlib, Brotli and Zstandard from `vendor/` for `node:zlib`.
+No system codecs are required. The Host still needs the networking
+dependencies listed below.
 
 ## Requirements
 

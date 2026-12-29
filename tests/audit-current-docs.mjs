@@ -287,6 +287,38 @@ for (const [name, page] of sandboxPages) {
 }
 const nodeGuide = documents.get('docs/guides/use-nodejs-compat.md');
 const builtins = await readFile(path.join(root, 'src/common/node_builtin_modules.h'), 'utf8');
+const nodeTests = JSON.parse(
+  await readFile(path.join(root, 'tests/node-compat/manifest.json'), 'utf8'),
+);
+const passed = nodeTests.expectedPass.length;
+const skipped = nodeTests.expectedRuntimeSkip.length;
+const limits = Object.keys(nodeTests.expectedSandboxLimitSkip).length;
+const selected = passed + skipped + limits;
+const testGuide = documents.get('docs/guides/run-tests.md');
+const conformance = documents.get('docs/reference/web-conformance.md');
+assert.ok(
+  testGuide.includes(`executed=${selected} pass=${passed} runtimeSkip=${skipped} fail=${limits}`),
+  'Update the Node.js gate summary in run-tests.md',
+);
+for (const [label, count] of [
+  ['Passed', passed],
+  ['Skipped at runtime', skipped],
+  ['Expected limit rejection', limits],
+]) {
+  assert.ok(
+    conformance.includes(`| ${label} | ${count} |`),
+    'Node.js coverage changed for ' + label,
+  );
+}
+const nodeCheck = perfIndex.split('class="node-check">')[1].split('</div>')[0];
+for (const fragment of [
+  `${selected} selected tests`,
+  `${passed} pass`,
+  `${skipped} skip at runtime`,
+  `${limits} verify resource limits`,
+]) {
+  assert.ok(nodeCheck.includes(fragment), 'Update the Node.js compatibility results on the site');
+}
 const supported = builtins.match(/kSupportedNodeBuiltinModules\[\] = \{([^}]+)\}/)[1];
 const moduleRows = nodeGuide
   .split('## Check your dependencies')[1]

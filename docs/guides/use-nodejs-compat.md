@@ -1,16 +1,15 @@
 # Use Node.js APIs in a Worker
 
-Use `nodejs_compat` when your code imports Node built-ins such as `node:buffer`
-or `node:events`. workerlet runs the bundle in QuickJS-Turbo. You can keep the
-standard `fetch(request, env, ctx)` entry point.
+If an npm dependency imports `node:buffer`, `node:stream` or another
+[supported built-in](#check-your-dependencies), enable `nodejs_compat` for
+that app. Bundle the package before deployment. QuickJS-Turbo runs the
+bundle inside the worker process.
 
-[Install workerlet 0.7.2](install-packages.md) or [build the Host](build-from-source.md).
-Check `workerlet --version` before running the examples.
-
-The [Linux benchmarks](../reference/benchmarks.md#serving-and-memory) run
-workerlet with `nodejs_compat` off. To measure its cost, run your application
-with the imports and flags you plan to deploy. The Node.js rows measure
-a separate process running Node.js.
+The [v0.7.2 SDK](install-packages.md) runs the Base64 example. For the
+[new stream, timer and crypto APIs](#what-changes-in-a-source-build),
+[build the Host and worker](build-from-source.md) from this checkout.
+Both builds report `0.7.2`. Keep the executables together and check the
+build's source revision when comparing behavior.
 
 ## Run a Worker
 
@@ -34,8 +33,7 @@ import { Buffer } from 'node:buffer';
 export default {
   fetch() {
     const bytes = Buffer.from('workerlet');
-    const text = bytes.toString('base64');
-    return new Response(text);
+    return new Response(bytes.toString('base64'));
   },
 };
 ```
@@ -49,7 +47,8 @@ workerlet --app-dir . --listen 127.0.0.1:8080 --ready-fd 1
 In a second terminal, run `curl -fsS http://127.0.0.1:8080/`. The response
 should be `d29ya2VybGV0`, the Base64 encoding of `workerlet`.
 
-For a local test, pass the flag on the command line.
+To try the same handler without editing an existing app manifest, pass
+the flag on the command line. Stop any Host already using port 8080.
 
 ```sh
 workerlet --app-dir . --listen 127.0.0.1:8080 --compat-flag nodejs_compat
@@ -149,27 +148,63 @@ node tools/workerd-reference.mjs install build-release/workerd
 npm test -- --workerd build-release/workerd
 ```
 
-### Run the upstream Node.js `test/parallel` compatibility suite
+For upstream coverage, [run the Node.js test suite](run-tests.md#nodejs-compatibility).
+The npm tests check complete bundles. The upstream tests exercise individual
+APIs inside the worker.
 
-workerlet also runs unmodified tests from the pinned upstream `nodejs/node`
-`test/parallel` suite ([manifest](../../tests/node-compat/manifest.json)) for
-its 30 supported `node:*` built-in modules, automatically skipping tests for
-unsupported modules, Node CLI flags (`// Flags:`), and host-OS fixtures.
+## What changes in a source build
 
-```sh
-npm run test:node-parallel -- --mode checkout --node-root build-release/node-test-src
-npm run test:node-parallel -- --mode gate --node-root build-release/node-test-src --build-dir build-release
+The changes below apply to this checkout after v0.7.2. They use the same
+`nodejs_compat` flag. No new compatibility date is required.
+
+| API | What to check |
+| --- | --- |
+| Global timers | `setTimeout()` and `setInterval()` now return handles with `.unref()`, `.ref()` and `.refresh()`. Use `clearTimeout(handle)` directly. Convert with `+handle` only when a library requires a number. |
+| Node streams | Use `PassThrough` for an unchanged stream. A bare `Transform` needs a `_transform` implementation. The default byte high-water mark increased from 16 to 64 KiB. |
+| Compression | `node:zlib` adds Brotli, Zstandard, preset dictionaries and incremental flushes. Handle `ERR_BUFFER_TOO_LARGE` when output exceeds `maxOutputLength`. |
+| Request tracing | Enable `createHook()` inside `fetch`. Prefer `AsyncLocalStorage.run()` when all you need is a request ID across `await`. |
+| `node:crypto` | Check the [supported operations](../design/runtime/nodejs-compat.md#cryptographic-operations-crypto-sec-01) before porting. Certificate inspection remains unavailable. |
+
+### Stream a Brotli response
+
+Keep the manifest from [Run a Worker](#run-a-worker) and replace `bundle.mjs`.
+This example always sends Brotli, so use a client that accepts `br`.
+
+```js
+import { Readable } from 'node:stream';
+import { createBrotliCompress } from 'node:zlib';
+
+export default {
+  fetch() {
+    const input = Readable.from(['hello', ' workerlet']);
+    const output = input.pipe(createBrotliCompress());
+
+    return new Response(Readable.toWeb(output), {
+      headers: { 'Content-Encoding': 'br' },
+    });
+  },
+};
 ```
 
-Pass `--mode survey --module buffer` (or `--all`) to measure pass/fail counts
-across all runnable candidates in a module.
+Restart the source-built Host. In another terminal, use curl with Brotli
+support to request and decode the response.
+
+```sh
+curl -fsS --compressed -H 'Accept-Encoding: br' http://127.0.0.1:8080/
+# hello workerlet
+```
+
+`Readable.toWeb()` adapts the compressed stream to a Fetch response body.
+For an endpoint that also serves other clients, negotiate `Accept-Encoding`
+and set `Vary: Accept-Encoding`. The Web `CompressionStream` API still
+accepts gzip, deflate and deflate-raw.
 
 ## Check your dependencies
 
-workerlet recognizes bare built-in names such as `buffer`. Use `node:buffer`
-with the build command above so esbuild leaves the import intact.
-
-workerlet recognizes 30 built-in names. Each exposes a subset of Node APIs.
+workerlet recognizes 30 built-in names, including subpaths such as
+`stream/promises`. Each exposes selected APIs. Use the `node:` prefix
+so the esbuild command above leaves the import intact. The runtime also
+accepts bare names such as `buffer`.
 
 | Task | Module names after `node:` |
 | --- | --- |
@@ -192,9 +227,11 @@ workerlet recognizes 30 built-in names. Each exposes a subset of Node APIs.
 | A package reads a missing environment variable | Declare it in [permissions.env](configure-application.md#environment-variables-permissionsenv). The Host supplies the environment. Top-level code can read it. Writes inside a handler expire with the request. |
 | A package calls `createRequire()` to load files | Bundle those dependencies ahead of time. Runtime lookup covers built-ins only. |
 
-For optional built-ins, check `process.getBuiltinModule(name)`. It returns
-`undefined` for unavailable modules. `module.isBuiltin(name)` also recognizes
-reserved names, so it cannot tell you whether an API is available.
+`process.getBuiltinModule(name)` returns `undefined` for an unavailable
+module. `module.isBuiltin(name)` also recognizes reserved names. Test the
+operation you need on the build you ship. For example, v0.7.2 exports
+`createBrotliCompress` as a function but calling it throws
+`ERR_ZLIB_UNSUPPORTED`.
 
 ## Port a fetch listener
 

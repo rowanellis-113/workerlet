@@ -6,7 +6,7 @@
 - [Run an application](run-application.md) — Serve a request, enable strict mode and attach Chrome DevTools
 - [Configure the app and Host](configure-application.md) — Run `workerlet.json` with `host.json`, match permissions and set timeouts, memory and pool limits
 - [Deploy an app](deploy-managed.md) — Use one Host policy on Linux, macOS and Windows. Verify a rollout, rollback and restart.
-- [Use Node.js APIs](use-nodejs-compat.md) — Enable built-ins and legacy fetch listeners
+- [Use Node.js APIs](use-nodejs-compat.md) — Bundle npm dependencies, check API support and stream a Brotli response
 - [Use Binding RPC v2](use-binding-rpc-v2.md) — Build and call Trusted Bindings with streaming and `Request`/`Response` transfer
 - [Use WebSockets](use-websockets.md) — Handle inbound WebSocket upgrades and open outbound WebSocket connections
 

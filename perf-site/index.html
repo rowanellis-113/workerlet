@@ -888,6 +888,23 @@
   .qs-code.is-hidden { display: none; }
   #nodejs .qs-code .tok-s { white-space: nowrap; }
   #nodejs .qs-info code { overflow-wrap: anywhere; }
+  #nodejs [hidden] { display: none; }
+  #nodejs .qs-info .pills { align-self: flex-start; margin-bottom: 6px; }
+  #nodejs .node-check { border-top: 1px solid var(--border); padding-top: 16px; margin-top: 12px; }
+  #nodejs .node-check h3 { font-size: 15px; margin-bottom: 6px; }
+  #nodejs .node-check strong { color: var(--text); }
+  #nodejs .node-notes:not([hidden]) { display: grid; gap: 9px; }
+  #nodejs .node-commands { margin: 6px 0; }
+  @media (max-width: 920px) {
+    #nodejs .qs-row { display: flex; flex-direction: column; align-items: stretch; }
+    #nodejs .qs-info { display: contents; }
+    #nodejs .qs-info > p, #nodejs .node-check { order: 2; }
+    #nodejs .qs-term-stack { order: 1; }
+  }
+  @media (max-width: 480px) {
+    #nodejs .qs-row { padding: 13px; }
+    #nodejs .qs-code { padding: 12px 9px; font-size: clamp(9px, 2.85vw, 12px); }
+  }
   .step-copy {
     border: 1px solid rgba(148, 163, 184, 0.25); background: rgba(255, 255, 255, 0.05); color: #cbd5e1;
     font: 600 11px var(--mono); padding: 3px 10px; border-radius: 6px;
@@ -1293,7 +1310,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
   <section id="overview">
     <div class="eyebrow">Linux benchmarks</div>
     <h2>Cold start, throughput and memory</h2>
-    <p class="lede">Compare runtimes on the same workload. The Node.js series measures standalone Node.js.
+    <p class="lede">The charts compare standalone Node.js with a workerlet app running without <code>nodejs_compat</code>.
       See <a href="#nodejs">Node.js compatibility</a> for the APIs workerlet supports.</p>
 
     <!-- Tabbed Deep-Dive Benchmark Explorer -->
@@ -1632,23 +1649,54 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
     </details>
   </section>
 
-  <!-- ================= Quick Start ================= -->
+  <!-- ================= Node.js compatibility ================= -->
   <section id="nodejs" aria-labelledby="nodejs-heading">
-    <div class="eyebrow">workerlet v0.7.2 &middot; Application guide</div>
-    <h2 id="nodejs-heading">Use Node.js APIs in a worker</h2>
-    <p class="lede">Enable <code>nodejs_compat</code> for Buffer, streams, AsyncLocalStorage
-      and selected APIs across 30 built-in modules. Check for version 0.7.2
-      with <code>workerlet --version</code> before enabling the flag.</p>
+    <div class="eyebrow">Application guide</div>
+    <h2 id="nodejs-heading">Use Node.js APIs</h2>
+    <p class="lede">Enable <code>nodejs_compat</code> for npm packages that use Buffer, streams or async context.
+      QuickJS-Turbo runs the bundle. Your Host still controls file and network access.</p>
     <div class="qs-row">
       <div class="qs-info">
-        <h3>Try a Base64 response</h3>
-        <p>Save both files in an empty directory. With the Host on your path,
-          run <code>workerlet --app-dir . --listen 127.0.0.1:8080</code> there.
-          Open <code>http://127.0.0.1:8080/</code> and expect <code>d29ya2VybGV0</code>.</p>
-        <p>File and network permissions still apply. For a global fetch listener,
-          enable <code>service_worker_syntax</code> independently.</p>
+        <div class="pills" role="group" aria-label="Node.js example">
+          <button type="button" class="pill active" id="node-base64" aria-pressed="true">Base64</button>
+          <button type="button" class="pill" id="node-brotli" aria-pressed="false">Brotli stream</button>
+        </div>
+        <div aria-live="polite">
+          <div class="node-notes" id="node-base64-notes">
+            <h3>Encode text with Buffer</h3>
+            <p>Works with the <a href="https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2">v0.7.2 SDK</a> and source builds.
+              Save both files in an empty directory and start the Host there.</p>
+            <p>Open <a href="http://127.0.0.1:8080/">127.0.0.1:8080</a>. Expect <code>d29ya2VybGV0</code>, the Base64 encoding of <code>workerlet</code>.</p>
+          </div>
+          <div class="node-notes" id="node-brotli-notes" hidden>
+            <h3>Stream a compressed response</h3>
+            <p>Requires a <a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/build-from-source.md">source build after v0.7.2</a>.
+              Save both files together. Restart the Host after switching handlers.</p>
+            <p>Use curl with Brotli support in a second terminal. It decodes the stream and prints <code>hello workerlet</code>.</p>
+          </div>
+        </div>
+        <div class="qs-term node-commands">
+          <div class="qs-term-bar">
+            <span class="qs-term-title"><span class="dot-s"></span>Start the Host</span>
+            <button type="button" class="step-copy" id="copy-node-start" aria-label="Copy Host command">Copy</button>
+          </div>
+          <pre class="qs-code" id="node-start">workerlet --app-dir .</pre>
+        </div>
+        <div class="qs-term" id="node-curl-box" hidden>
+          <div class="qs-term-bar">
+            <span class="qs-term-title"><span class="dot-s"></span>Check the response</span>
+            <button type="button" class="step-copy" id="copy-node-curl" aria-label="Copy curl command">Copy</button>
+          </div>
+          <pre class="qs-code" id="node-curl">curl --compressed http://127.0.0.1:8080/</pre>
+        </div>
         <p><a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/use-nodejs-compat.md#bundle-a-typescript-app">Bundle Hono and TypeScript &rarr;</a></p>
-        <p><a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/use-nodejs-compat.md#check-your-dependencies">Check supported modules and migration steps &rarr;</a></p>
+        <p><a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/use-nodejs-compat.md#check-your-dependencies">Check 30 built-in names and API limits &rarr;</a></p>
+        <div class="node-check">
+          <h3>Node.js v24.14.0 compatibility check</h3>
+          <p>The source build runs <strong>564 selected tests</strong> across 20 groups.
+            <strong>555 pass</strong>, 5 skip at runtime and 4 verify resource limits.</p>
+          <p><a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/reference/web-conformance.md#nodejs-test-coverage">See test selection and results &rarr;</a></p>
+        </div>
       </div>
       <div class="qs-term-stack">
         <div class="qs-term">
@@ -1677,11 +1725,29 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
     <span class="tok-k">return new</span> Response(text);
   },
 };</pre>
+          <pre class="qs-code" id="node-stream-handler" hidden><span class="tok-k">import</span> { Readable } <span class="tok-k">from</span> <span class="tok-s">'node:stream'</span>;
+<span class="tok-k">import</span> * <span class="tok-k">as</span> zlib <span class="tok-k">from</span> <span class="tok-s">'node:zlib'</span>;
+
+<span class="tok-k">export default</span> {
+  <span class="tok-f">fetch</span>() {
+    <span class="tok-k">const</span> parts = [<span class="tok-s">'hello'</span>, <span class="tok-s">' workerlet'</span>];
+    <span class="tok-k">const</span> input = Readable.from(parts);
+    <span class="tok-k">const</span> br = zlib.createBrotliCompress();
+    <span class="tok-k">const</span> body = input.pipe(br);
+    <span class="tok-k">const</span> web = Readable.toWeb(body);
+    <span class="tok-k">const</span> headers = {
+      <span class="tok-s">'Content-Encoding'</span>: <span class="tok-s">'br'</span>,
+    };
+
+    <span class="tok-k">return new</span> Response(web, { headers });
+  },
+};</pre>
         </div>
       </div>
     </div>
   </section>
 
+  <!-- ================= Quick Start ================= -->
   <section id="quickstart">
     <div class="eyebrow">Quick Start &middot; Module Worker</div>
     <h2>Run your first worker</h2>
@@ -2335,7 +2401,27 @@ function initInteractiveChrome() {
   wireCopy("copy-install-btn", "install-cmd", "copy-btn", "Copy");
   wireCopy("copy-config", "config-command", "step-copy", "Copy");
   wireCopy("copy-node-manifest", "node-manifest", "step-copy", "Copy");
-  wireCopy("copy-node-handler", "node-handler", "step-copy", "Copy");
+  wireCopy("copy-node-start", "node-start", "step-copy", "Copy");
+  wireCopy("copy-node-curl", "node-curl", "step-copy", "Copy");
+  function selectNodeExample(brotli) {
+    ["base64", "brotli"].forEach(function (name) {
+      var selected = (name === "brotli") === brotli;
+      var button = $("node-" + name);
+      button.classList.toggle("active", selected);
+      button.setAttribute("aria-pressed", String(selected));
+      $("node-" + name + "-notes").hidden = !selected;
+    });
+    $("node-curl-box").hidden = !brotli;
+    $("node-stream-handler").hidden = !brotli;
+    $("node-handler").hidden = brotli;
+    $("copy-node-handler").textContent = "Copy";
+    $("copy-node-handler").classList.remove("copied");
+    var handler = brotli ? "node-stream-handler" : "node-handler";
+    wireCopy("copy-node-handler", handler, "step-copy", "Copy");
+  }
+  $("node-base64").onclick = function () { selectNodeExample(false); };
+  $("node-brotli").onclick = function () { selectNodeExample(true); };
+  selectNodeExample(false);
 
   var HERO_INST_MODE = "docker";
   var HERO_INST_CMDS = {

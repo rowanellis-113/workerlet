@@ -26,7 +26,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "8c0789cd43124906538cb48c3f25b05afa9610f7"
       }
     },
-    "changeScope": "Achieve 100% upstream nodejs/node v24.14.0 test/parallel compatibility across all 20 isolate-applicable modules (555 pass, 5 runtimeSkip, 4 sandboxLimitSkip, 0 expectedFail, 0 excludedVacuous): port Node.js v24.14.0 MIT streams/webstreams adapters with structuredClone stream transfer and PROTO-ISO-01 own-property guards; align assert, buffer, path, string_decoder, url, util, console, diagnostics_channel, events, os, process, timers, tty, and perf_hooks; implement per-request async_hooks.createHook via quickjs-turbo JS_SetPromiseHook (HOOK-ISO-01) with C-trampoline scoped runners; expand mbedcrypto node:crypto (RSA/EC/Ed25519/Ed448/X25519/X448/HKDF/scrypt/SHAKE); vendor pure-C zlib 1.3.1 (Z_PREFIX), brotli 1.1.0, and single-threaded zstd 1.5.7 routed through QuickJS heap quotas (ZLIB-QUOTA-01); and retain v0.7.2 WebSocket tail and RequestToken reclamation fixes.",
+    "changeScope": "Source builds after v0.7.2 add Node.js stream adapters, request-scoped async hooks, timer handles, key generation, Brotli and Zstandard. The Node.js v24.14.0 check covers selected test/parallel files. This checkout also includes the WebSocket upgrade and request cleanup fixes.",
     "headerSHA256": "b01cecec8841e1c792af4c9643ee7629276dcd12c9c789fa433f2576d3792171",
     "inputManifest": "docs/data/runtime-source-manifest.json",
     "kind": "runtime-feature-successor",
@@ -1370,7 +1370,7 @@ window.WORKERLET_SITE_STATUS = {
     "version": "0.7.2"
   },
   "schema": 1,
-  "sourceChangeScope": "Achieve 100% upstream nodejs/node v24.14.0 test/parallel compatibility across all 20 isolate-applicable modules (555 pass, 5 runtimeSkip, 4 sandboxLimitSkip, 0 expectedFail, 0 excludedVacuous): port Node.js v24.14.0 MIT streams/webstreams adapters with structuredClone stream transfer and PROTO-ISO-01 own-property guards; align assert, buffer, path, string_decoder, url, util, console, diagnostics_channel, events, os, process, timers, tty, and perf_hooks; implement per-request async_hooks.createHook via quickjs-turbo JS_SetPromiseHook (HOOK-ISO-01) with C-trampoline scoped runners; expand mbedcrypto node:crypto (RSA/EC/Ed25519/Ed448/X25519/X448/HKDF/scrypt/SHAKE); vendor pure-C zlib 1.3.1 (Z_PREFIX), brotli 1.1.0, and single-threaded zstd 1.5.7 routed through QuickJS heap quotas (ZLIB-QUOTA-01); and retain v0.7.2 WebSocket tail and RequestToken reclamation fixes.",
+  "sourceChangeScope": "Source builds after v0.7.2 add Node.js stream adapters, request-scoped async hooks, timer handles, key generation, Brotli and Zstandard. The Node.js v24.14.0 check covers selected test/parallel files. This checkout also includes the WebSocket upgrade and request cleanup fixes.",
   "stable": {
     "assets": [
       {

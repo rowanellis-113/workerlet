@@ -6,6 +6,15 @@ events, or [Node.js compatibility](nodejs-compat.md) for opt-in built-ins.
 
 <a id="32-scheduler-abortsignal-bodybytes-blobformdata-user-timing-and-console"></a>
 
+## Transfer a stream
+
+In the source build, `structuredClone(value, { transfer })` can transfer
+a `ReadableStream`, `WritableStream` or `TransformStream` without
+`nodejs_compat`. Pass the stream in the transfer list and use the returned
+stream. Transferring locks the original endpoint. A locked stream or
+duplicate endpoint raises `DataCloneError`. The v0.7.2 release rejects
+stream transfer. See the [qualification results](../../reference/web-conformance.md#nodejs-test-coverage).
+
 ## Timers and request lifetime
 
 Register timers inside a request handler. The User runtime rejects timer
@@ -15,6 +24,10 @@ setup during top-level module evaluation with `WORKERLET_TOP_LEVEL_IO_DENIED`.
 | --- | --- |
 | `setTimeout()`, `setInterval()`, `AbortSignal.timeout()` | Throws `TypeError` |
 | `scheduler.wait()` | Returns a Promise rejected with `TypeError` |
+
+The default Web profile returns numeric timer IDs. A [source build with
+`nodejs_compat`](nodejs-compat.md#timers-and-async-hooks) returns Node
+`Timeout` handles instead. The top-level restriction applies to both.
 
 During a request, `scheduler.wait(delay, { signal })` returns a Promise.
 An already aborted signal rejects it with the signal's reason without

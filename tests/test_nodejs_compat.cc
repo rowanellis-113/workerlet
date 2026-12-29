@@ -153,7 +153,7 @@ struct WorkerSession {
                                               ev.payload.size)
                                 : "request error";
                         if (allow_error) {
-                            return {0, msg};
+                            return {static_cast<uint16_t>(0), msg};
                         }
                         fail("request " + std::to_string(req_id) + " failed: " + msg);
                     }

@@ -2407,15 +2407,16 @@ function initInteractiveChrome() {
     ["base64", "brotli"].forEach(function (name) {
       var selected = (name === "brotli") === brotli;
       var button = $("node-" + name);
-      button.classList.toggle("active", selected);
-      button.setAttribute("aria-pressed", String(selected));
+      if (button.classList) button.classList.toggle("active", selected);
+      if (button.setAttribute) button.setAttribute("aria-pressed", String(selected));
       $("node-" + name + "-notes").hidden = !selected;
     });
     $("node-curl-box").hidden = !brotli;
     $("node-stream-handler").hidden = !brotli;
     $("node-handler").hidden = brotli;
-    $("copy-node-handler").textContent = "Copy";
-    $("copy-node-handler").classList.remove("copied");
+    var copyBtn = $("copy-node-handler");
+    copyBtn.textContent = "Copy";
+    if (copyBtn.classList) copyBtn.classList.remove("copied");
     var handler = brotli ? "node-stream-handler" : "node-handler";
     wireCopy("copy-node-handler", handler, "step-copy", "Copy");
   }

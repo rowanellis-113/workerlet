@@ -173,7 +173,14 @@ try {
       textContent: '',
       innerHTML: '',
       value: '',
+      hidden: false,
       style: {},
+      classList: {
+        add() {},
+        remove() {},
+        toggle() {},
+      },
+      setAttribute() {},
       children: [],
       appendChild(child) {
         this.children.push(child);

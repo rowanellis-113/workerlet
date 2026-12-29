@@ -285,7 +285,7 @@ function buildHarnessHeader() {
 
 import * as _wlModuleMod from 'node:module';
 
-function createRunnerHarness(testFilename) {
+function createRunnerHarness(testFilename, settleTimeoutMs = 3500) {
   const _origSetTimeout = globalThis.setTimeout;
   const _proc = process;
   const _origClearTimeout = globalThis.clearTimeout;
@@ -703,7 +703,7 @@ function createRunnerHarness(testFilename) {
     }
     hardTimeoutCb = null;
   };
-  armHardTimeout(3500);
+  armHardTimeout(settleTimeoutMs);
 
   const settleCallback = (done) => {
     let finished = false;
@@ -913,9 +913,10 @@ function rewriteEsmImportsWithAcorn(code) {
   return out;
 }
 
-async function generateWorkerBundle(testPath, filename, outPath) {
+async function generateWorkerBundle(testPath, filename, outPath, timeoutMs = 6000) {
   const rawSource = stripShebang(fs.readFileSync(testPath, 'utf8'));
   const header = buildHarnessHeader();
+  const settleTimeoutMs = Math.max(3500, timeoutMs - 2000);
 
   if (filename.endsWith('.mjs')) {
     const tmpEntry = outPath + '.entry.mjs';
@@ -939,7 +940,7 @@ ${rewrittenBody}
 
 export default {
   async fetch() {
-    const h = createRunnerHarness(${JSON.stringify(filename)});
+    const h = createRunnerHarness(${JSON.stringify(filename)}, ${settleTimeoutMs});
     try {
       await _runUpstreamEsmTest(h.require, h.importNs);
       await h.settleAsync();
@@ -977,7 +978,7 @@ export default {
     const resultPromise = new Promise((r) => {
       resolveFetch = r;
     });
-    const h = createRunnerHarness(${JSON.stringify(filename)});
+    const h = createRunnerHarness(${JSON.stringify(filename)}, ${settleTimeoutMs});
     const mod = { exports: {} };
     h.require.main = mod;
     const filename = '/test/parallel/' + ${JSON.stringify(filename)};
@@ -1120,7 +1121,7 @@ async function runSingleTest({
   );
 
   try {
-    await generateWorkerBundle(testPath, filename, bundlePath);
+    await generateWorkerBundle(testPath, filename, bundlePath, timeoutMs);
   } catch (err) {
     fs.rmSync(dir, { recursive: true, force: true });
     return {

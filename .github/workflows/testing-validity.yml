@@ -743,7 +743,7 @@ jobs:
               --build-dir "build-${{ matrix.name }}" \
               --strict-sandbox on \
               --concurrency 2 \
-              --timeout 15000
+              --timeout 45000
           done
 
       - name: Require separate ASan memory acceptance

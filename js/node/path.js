@@ -5,7 +5,7 @@
 //   ALWAYS bind to POSIX semantics with virtual cwd "/".
 // - Pure-algorithmic path.posix and path.win32 are both exported.
 
-export function createPathModules(P) {
+export function initNodePathModules(P, _native, _globalsState) {
   const {
     TypeError: TypeErrorCtor,
     stringCharCodeAt,
@@ -1053,5 +1053,10 @@ export function createPathModules(P) {
 
   const posixModule = { ...posix, default: posix };
   const win32Module = { ...win32, default: win32 };
-  return { pathModule: posixModule, posixModule, win32Module };
+  return {
+    __proto__: null,
+    'node:path': posixModule,
+    'node:path/posix': posixModule,
+    'node:path/win32': win32Module,
+  };
 }

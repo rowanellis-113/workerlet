@@ -1,13 +1,10 @@
 // workerlet node:events implementation (PROTO-ISO-01).
 
-export function createEventsModule(
-  P,
-  utilModule,
-  native,
-  processObj,
-  AsyncResourceCtor,
-  reportUncaughtCompatError,
-) {
+export function initNodeEventsModule(P, native, globalsState) {
+  const processObj = globalsState.processModule.default;
+  const reportUncaughtCompatError = globalsState.reportUncaughtCompatError;
+  let cachedUtil = null;
+  let cachedAsyncResourceCtor = null;
   const {
     Symbol: SymbolCtor,
     Promise: PromiseCtor,
@@ -60,9 +57,12 @@ export function createEventsModule(
 
   function formatUnhandledErrorContext(er) {
     if (typeof er === 'string') return `'${er}'`;
-    if (utilModule && typeof utilModule.inspect === 'function') {
+    if (!cachedUtil) {
+      cachedUtil = native.getBuiltinModule('node:util') || null;
+    }
+    if (cachedUtil && typeof cachedUtil.inspect === 'function') {
       try {
-        return utilModule.inspect(er);
+        return cachedUtil.inspect(er);
       } catch {
         // Fall back to Object.prototype.toString when custom inspect throws.
       }
@@ -668,7 +668,10 @@ export function createEventsModule(
       }
       super(opts);
       const typeName = name || (new.target && new.target.name) || 'EventEmitterAsyncResource';
-      const res = new AsyncResourceCtor(typeName, opts);
+      if (!cachedAsyncResourceCtor) {
+        cachedAsyncResourceCtor = native.getBuiltinModule('node:async_hooks').AsyncResource;
+      }
+      const res = new cachedAsyncResourceCtor(typeName, opts);
       res.eventEmitter = this;
       weakMapSet(eeAsyncResourceMap, this, res);
     }
@@ -698,23 +701,30 @@ export function createEventsModule(
   }
   EventEmitter.EventEmitterAsyncResource = EventEmitterAsyncResource;
 
+  if (globalsState.ProcessCtor && EventEmitter) {
+    P.objectSetPrototypeOf(globalsState.ProcessCtor.prototype, EventEmitter.prototype);
+  }
+
   return {
-    default: EventEmitter,
-    EventEmitter,
-    EventEmitterAsyncResource,
-    once: EventEmitter.once,
-    on: EventEmitter.on,
-    errorMonitor,
-    captureRejectionSymbol,
-    listenerCount: EventEmitter.listenerCount,
-    getEventListeners: EventEmitter.getEventListeners,
-    getMaxListeners: EventEmitter.getMaxListeners,
-    setMaxListeners: EventEmitter.setMaxListeners,
-    get defaultMaxListeners() {
-      return EventEmitter.defaultMaxListeners;
-    },
-    set defaultMaxListeners(v) {
-      EventEmitter.defaultMaxListeners = v;
+    __proto__: null,
+    'node:events': {
+      default: EventEmitter,
+      EventEmitter,
+      EventEmitterAsyncResource,
+      once: EventEmitter.once,
+      on: EventEmitter.on,
+      errorMonitor,
+      captureRejectionSymbol,
+      listenerCount: EventEmitter.listenerCount,
+      getEventListeners: EventEmitter.getEventListeners,
+      getMaxListeners: EventEmitter.getMaxListeners,
+      setMaxListeners: EventEmitter.setMaxListeners,
+      get defaultMaxListeners() {
+        return EventEmitter.defaultMaxListeners;
+      },
+      set defaultMaxListeners(v) {
+        EventEmitter.defaultMaxListeners = v;
+      },
     },
   };
 }

@@ -128,10 +128,21 @@ class WorkerNodeCompatState {
     JSValue globals_state_ = JS_UNDEFINED;
     JSValue primordials_ = JS_UNDEFINED;
 
-    bool core_loaded_ = false;
-    bool crypto_loaded_ = false;
-    bool zlib_loaded_ = false;
-    bool stream_loaded_ = false;
+    enum SliceId : size_t {
+        kSlicePath = 0,
+        kSliceUtil,
+        kSliceObservables,
+        kSliceEvents,
+        kSliceUrl,
+        kSliceAssertDecoder,
+        kSlicePerfHooks,
+        kSliceMisc,
+        kSliceCrypto,
+        kSliceZlib,
+        kSliceStream,
+        kSliceCount,
+    };
+    bool slice_loaded_[kSliceCount] = {};
 
     // Canonical "node:<name>" -> module exports JSValue (owned).
     std::unordered_map<std::string, JSValue> module_cache_;

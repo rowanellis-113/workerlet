@@ -23,8 +23,22 @@
 extern "C" {
 extern const uint8_t workerlet__node_compat_globals[];
 extern const uint32_t workerlet__node_compat_globals_size;
-extern const uint8_t workerlet__node_compat_core[];
-extern const uint32_t workerlet__node_compat_core_size;
+extern const uint8_t workerlet__node_compat_path[];
+extern const uint32_t workerlet__node_compat_path_size;
+extern const uint8_t workerlet__node_compat_util[];
+extern const uint32_t workerlet__node_compat_util_size;
+extern const uint8_t workerlet__node_compat_observables[];
+extern const uint32_t workerlet__node_compat_observables_size;
+extern const uint8_t workerlet__node_compat_events[];
+extern const uint32_t workerlet__node_compat_events_size;
+extern const uint8_t workerlet__node_compat_url[];
+extern const uint32_t workerlet__node_compat_url_size;
+extern const uint8_t workerlet__node_compat_assert_decoder[];
+extern const uint32_t workerlet__node_compat_assert_decoder_size;
+extern const uint8_t workerlet__node_compat_perf_hooks[];
+extern const uint32_t workerlet__node_compat_perf_hooks_size;
+extern const uint8_t workerlet__node_compat_misc[];
+extern const uint32_t workerlet__node_compat_misc_size;
 extern const uint8_t workerlet__node_compat_crypto[];
 extern const uint32_t workerlet__node_compat_crypto_size;
 extern const uint8_t workerlet__node_compat_zlib[];
@@ -1415,118 +1429,128 @@ bool WorkerNodeCompatState::ensure_slice_loaded(JSContext* ctx, const std::strin
     if (module_cache_.find(canonical_name) != module_cache_.end()) {
         return true;
     }
-    if (canonical_name == "node:crypto") {
-        if (crypto_loaded_)
-            return false;
-        crypto_loaded_ = true;
-        JSValue init_fn =
-            eval_bytecode_slice_export(ctx, workerlet__node_compat_crypto,
-                                       workerlet__node_compat_crypto_size, "initNodeCryptoModule");
-        if (JS_IsException(init_fn) || !JS_IsFunction(ctx, init_fn)) {
-            JS_FreeValue(ctx, init_fn);
-            return false;
-        }
-        JSValue args[3] = {primordials_, native_bridge_, globals_state_};
-        JSValue mod = JS_Call(ctx, init_fn, JS_UNDEFINED, 3, args);
-        JS_FreeValue(ctx, init_fn);
-        if (JS_IsException(mod) || !JS_IsObject(mod)) {
-            JS_FreeValue(ctx, mod);
-            return false;
-        }
-        module_cache_["node:crypto"] = mod;
-        return true;
+
+    struct SliceDescriptor {
+        SliceId id;
+        const uint8_t* bytes;
+        const uint32_t* size;
+        const char* export_name;
+        // Non-null when the slice factory returns a single module object directly
+        // instead of a { 'node:...': mod } map.
+        const char* single_module_name;
+    };
+
+    static const SliceDescriptor kPathSlice{kSlicePath, workerlet__node_compat_path,
+                                            &workerlet__node_compat_path_size,
+                                            "initNodePathModules", nullptr};
+    static const SliceDescriptor kUtilSlice{kSliceUtil, workerlet__node_compat_util,
+                                            &workerlet__node_compat_util_size,
+                                            "initNodeUtilModules", nullptr};
+    static const SliceDescriptor kObservablesSlice{
+        kSliceObservables, workerlet__node_compat_observables,
+        &workerlet__node_compat_observables_size, "initNodeObservablesModules", nullptr};
+    static const SliceDescriptor kEventsSlice{kSliceEvents, workerlet__node_compat_events,
+                                              &workerlet__node_compat_events_size,
+                                              "initNodeEventsModule", nullptr};
+    static const SliceDescriptor kUrlSlice{kSliceUrl, workerlet__node_compat_url,
+                                           &workerlet__node_compat_url_size, "initNodeUrlModules",
+                                           nullptr};
+    static const SliceDescriptor kAssertDecoderSlice{
+        kSliceAssertDecoder, workerlet__node_compat_assert_decoder,
+        &workerlet__node_compat_assert_decoder_size, "initNodeAssertDecoderModules", nullptr};
+    static const SliceDescriptor kPerfHooksSlice{kSlicePerfHooks, workerlet__node_compat_perf_hooks,
+                                                 &workerlet__node_compat_perf_hooks_size,
+                                                 "initNodePerfHooksModule", nullptr};
+    static const SliceDescriptor kMiscSlice{kSliceMisc, workerlet__node_compat_misc,
+                                            &workerlet__node_compat_misc_size,
+                                            "initNodeMiscModules", nullptr};
+    static const SliceDescriptor kCryptoSlice{kSliceCrypto, workerlet__node_compat_crypto,
+                                              &workerlet__node_compat_crypto_size,
+                                              "initNodeCryptoModule", "node:crypto"};
+    static const SliceDescriptor kZlibSlice{kSliceZlib, workerlet__node_compat_zlib,
+                                            &workerlet__node_compat_zlib_size, "initNodeZlibModule",
+                                            "node:zlib"};
+    static const SliceDescriptor kStreamSlice{kSliceStream, workerlet__node_compat_stream,
+                                              &workerlet__node_compat_stream_size,
+                                              "initNodeStreamModules", nullptr};
+
+    const SliceDescriptor* desc = nullptr;
+    if (canonical_name == "node:path" || canonical_name == "node:path/posix" ||
+        canonical_name == "node:path/win32") {
+        desc = &kPathSlice;
+    } else if (canonical_name == "node:util" || canonical_name == "node:util/types") {
+        desc = &kUtilSlice;
+    } else if (canonical_name == "node:async_hooks" ||
+               canonical_name == "node:diagnostics_channel" || canonical_name == "node:timers" ||
+               canonical_name == "node:timers/promises") {
+        desc = &kObservablesSlice;
+    } else if (canonical_name == "node:events") {
+        desc = &kEventsSlice;
+    } else if (canonical_name == "node:url" || canonical_name == "node:querystring") {
+        desc = &kUrlSlice;
+    } else if (canonical_name == "node:assert" || canonical_name == "node:assert/strict" ||
+               canonical_name == "node:string_decoder") {
+        desc = &kAssertDecoderSlice;
+    } else if (canonical_name == "node:perf_hooks") {
+        desc = &kPerfHooksSlice;
+    } else if (canonical_name == "node:module" || canonical_name == "node:net" ||
+               canonical_name == "node:os" || canonical_name == "node:tty" ||
+               canonical_name == "node:console" || canonical_name == "node:constants") {
+        desc = &kMiscSlice;
+    } else if (canonical_name == "node:crypto") {
+        desc = &kCryptoSlice;
+    } else if (canonical_name == "node:zlib") {
+        desc = &kZlibSlice;
+    } else if (canonical_name == "node:stream" || canonical_name == "node:stream/promises" ||
+               canonical_name == "node:stream/web" || canonical_name == "node:stream/consumers") {
+        desc = &kStreamSlice;
+    } else {
+        return false;
     }
-    if (canonical_name == "node:zlib") {
-        if (zlib_loaded_)
-            return false;
-        zlib_loaded_ = true;
-        JSValue init_fn =
-            eval_bytecode_slice_export(ctx, workerlet__node_compat_zlib,
-                                       workerlet__node_compat_zlib_size, "initNodeZlibModule");
-        if (JS_IsException(init_fn) || !JS_IsFunction(ctx, init_fn)) {
-            JS_FreeValue(ctx, init_fn);
-            return false;
-        }
-        JSValue args[3] = {primordials_, native_bridge_, globals_state_};
-        JSValue mod = JS_Call(ctx, init_fn, JS_UNDEFINED, 3, args);
-        JS_FreeValue(ctx, init_fn);
-        if (JS_IsException(mod) || !JS_IsObject(mod)) {
-            JS_FreeValue(ctx, mod);
-            return false;
-        }
-        module_cache_["node:zlib"] = mod;
-        return true;
-    }
-    if (canonical_name == "node:stream" || canonical_name == "node:stream/promises" ||
-        canonical_name == "node:stream/web" || canonical_name == "node:stream/consumers") {
-        if (stream_loaded_)
-            return false;
-        // node:stream depends on node:events from core slice.
-        if (!ensure_slice_loaded(ctx, "node:events"))
-            return false;
-        stream_loaded_ = true;
-        JSValue init_fn =
-            eval_bytecode_slice_export(ctx, workerlet__node_compat_stream,
-                                       workerlet__node_compat_stream_size, "initNodeStreamModules");
-        if (JS_IsException(init_fn) || !JS_IsFunction(ctx, init_fn)) {
-            JS_FreeValue(ctx, init_fn);
-            return false;
-        }
-        JSValue args[3] = {primordials_, native_bridge_, globals_state_};
-        JSValue map_obj = JS_Call(ctx, init_fn, JS_UNDEFINED, 3, args);
-        JS_FreeValue(ctx, init_fn);
-        if (JS_IsException(map_obj) || !JS_IsObject(map_obj)) {
-            JS_FreeValue(ctx, map_obj);
-            return false;
-        }
-        static constexpr const char* kStreamMods[] = {"node:stream", "node:stream/promises",
-                                                      "node:stream/web", "node:stream/consumers"};
-        for (const char* k : kStreamMods) {
-            JSValue v = JS_GetPropertyStr(ctx, map_obj, k);
-            if (!JS_IsUndefined(v) && !JS_IsException(v)) {
-                module_cache_[k] = v;
-            } else {
-                JS_FreeValue(ctx, v);
-            }
-        }
-        JS_FreeValue(ctx, map_obj);
+
+    if (slice_loaded_[desc->id]) {
         return module_cache_.find(canonical_name) != module_cache_.end();
     }
-    // Otherwise load core modules slice lazily on first access.
-    if (!core_loaded_) {
-        core_loaded_ = true;
-        JSValue init_fn =
-            eval_bytecode_slice_export(ctx, workerlet__node_compat_core,
-                                       workerlet__node_compat_core_size, "initNodeCoreModules");
-        if (JS_IsException(init_fn) || !JS_IsFunction(ctx, init_fn)) {
-            JS_FreeValue(ctx, init_fn);
-            return false;
-        }
-        JSValue args[3] = {primordials_, native_bridge_, globals_state_};
-        JSValue map_obj = JS_Call(ctx, init_fn, JS_UNDEFINED, 3, args);
-        JS_FreeValue(ctx, init_fn);
-        if (JS_IsException(map_obj) || !JS_IsObject(map_obj)) {
-            JS_FreeValue(ctx, map_obj);
-            return false;
-        }
-        JSPropertyEnum* props = nullptr;
-        uint32_t count = 0;
-        if (JS_GetOwnPropertyNames(ctx, &props, &count, map_obj,
-                                   JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
-            for (uint32_t i = 0; i < count; ++i) {
-                const char* key = JS_AtomToCString(ctx, props[i].atom);
-                if (key) {
-                    JSValue val = JS_GetProperty(ctx, map_obj, props[i].atom);
-                    if (!JS_IsException(val)) {
-                        module_cache_[key] = val;
-                    }
-                    JS_FreeCString(ctx, key);
-                }
-            }
-            JS_FreePropertyEnum(ctx, props, count);
-        }
-        JS_FreeValue(ctx, map_obj);
+    if (desc->id == kSliceStream && !ensure_slice_loaded(ctx, "node:events")) {
+        return false;
     }
+    slice_loaded_[desc->id] = true;
+
+    JSValue init_fn = eval_bytecode_slice_export(ctx, desc->bytes, *desc->size, desc->export_name);
+    if (JS_IsException(init_fn) || !JS_IsFunction(ctx, init_fn)) {
+        JS_FreeValue(ctx, init_fn);
+        return false;
+    }
+    JSValue args[3] = {primordials_, native_bridge_, globals_state_};
+    JSValue result = JS_Call(ctx, init_fn, JS_UNDEFINED, 3, args);
+    JS_FreeValue(ctx, init_fn);
+    if (JS_IsException(result) || !JS_IsObject(result)) {
+        JS_FreeValue(ctx, result);
+        return false;
+    }
+
+    if (desc->single_module_name != nullptr) {
+        module_cache_[desc->single_module_name] = result;
+        return module_cache_.find(canonical_name) != module_cache_.end();
+    }
+
+    JSPropertyEnum* props = nullptr;
+    uint32_t count = 0;
+    if (JS_GetOwnPropertyNames(ctx, &props, &count, result,
+                               JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
+        for (uint32_t i = 0; i < count; ++i) {
+            const char* key = JS_AtomToCString(ctx, props[i].atom);
+            if (key) {
+                JSValue val = JS_GetProperty(ctx, result, props[i].atom);
+                if (!JS_IsException(val)) {
+                    module_cache_[key] = val;
+                }
+                JS_FreeCString(ctx, key);
+            }
+        }
+        JS_FreePropertyEnum(ctx, props, count);
+    }
+    JS_FreeValue(ctx, result);
     return module_cache_.find(canonical_name) != module_cache_.end();
 }
 

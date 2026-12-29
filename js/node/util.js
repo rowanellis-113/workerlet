@@ -1,7 +1,9 @@
 // workerlet node:util and node:util/types implementation (PROTO-ISO-01).
 // Concise ~180-line circular-safe inspect + native JS_GetClassID util/types.
 
-export function createUtilModules(P, native, bufferModule, processObj) {
+export function initNodeUtilModules(P, native, globalsState) {
+  const bufferModule = globalsState.bufferModule;
+  const processObj = globalsState.processModule.default;
   const {
     Object: ObjectCtor,
     Error: ErrorCtor,
@@ -1316,5 +1318,9 @@ export function createUtilModules(P, native, bufferModule, processObj) {
   };
   utilModule.default = utilModule;
 
-  return { utilModule, utilTypesModule };
+  return {
+    __proto__: null,
+    'node:util': utilModule,
+    'node:util/types': utilTypesModule,
+  };
 }

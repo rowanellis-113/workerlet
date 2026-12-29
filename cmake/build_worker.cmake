@@ -405,7 +405,14 @@ if(WORKERLET_BUILD_WORKER)
     set(WORKERLET_NODE_COMPAT_BYTECODE_SRCS "")
     foreach(WORKERLET_NODE_SLICE IN ITEMS
         "globals:node_compat_globals:tjs:internal/workerlet-node-globals"
-        "core_modules:node_compat_core:tjs:internal/workerlet-node-core"
+        "path:node_compat_path:tjs:internal/workerlet-node-path"
+        "util:node_compat_util:tjs:internal/workerlet-node-util"
+        "observables:node_compat_observables:tjs:internal/workerlet-node-observables"
+        "events:node_compat_events:tjs:internal/workerlet-node-events"
+        "url_qs:node_compat_url:tjs:internal/workerlet-node-url"
+        "assert_decoder:node_compat_assert_decoder:tjs:internal/workerlet-node-assert-decoder"
+        "perf_hooks:node_compat_perf_hooks:tjs:internal/workerlet-node-perf-hooks"
+        "misc_modules:node_compat_misc:tjs:internal/workerlet-node-misc"
         "crypto:node_compat_crypto:tjs:internal/workerlet-node-crypto"
         "zlib:node_compat_zlib:tjs:internal/workerlet-node-zlib"
         "stream:node_compat_stream:tjs:internal/workerlet-node-stream")

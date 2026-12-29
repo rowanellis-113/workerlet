@@ -1,7 +1,7 @@
 // workerlet node:async_hooks, node:diagnostics_channel, node:timers (+ /promises),
 // and node:perf_hooks implementations (ALS-ISO-01 & PROTO-ISO-01).
 
-export function createObservableModules(P, native, globalTimers) {
+export function initNodeObservablesModules(P, native, globalTimers) {
   const {
     Map: MapCtor,
     Promise: PromiseCtor,
@@ -1080,9 +1080,10 @@ export function createObservableModules(P, native, globalTimers) {
   timersPromisesModule.default = timersPromisesModule;
 
   return {
-    asyncHooksModule,
-    diagnosticsChannelModule,
-    timersModule,
-    timersPromisesModule,
+    __proto__: null,
+    'node:async_hooks': asyncHooksModule,
+    'node:diagnostics_channel': diagnosticsChannelModule,
+    'node:timers': timersModule,
+    'node:timers/promises': timersPromisesModule,
   };
 }

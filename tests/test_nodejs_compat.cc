@@ -2819,6 +2819,133 @@ void test_pr32_r2_adversarial_regressions(const char* worker_path) {
             "PR32 R2 reqB diagnostics_channel isolation failed: " + bodyB);
 }
 
+void test_lazy_slice_isolation_and_zlib_oneshot_fast_path(const char* worker_path) {
+    // Worker 1: One-shot zlib sync/async fast path + { info: true } Transform path.
+    {
+        const std::string src = R"JS(
+            import zlib from 'node:zlib';
+            export default {
+                async fetch() {
+                    const sample = Buffer.from('workerlet-lazy-slice-zlib-oneshot-'.repeat(64));
+                    const gz = zlib.gzipSync(sample);
+                    const gunz = zlib.gunzipSync(gz);
+                    const br = zlib.brotliCompressSync(sample);
+                    const unbr = zlib.brotliDecompressSync(br);
+                    const zs = zlib.zstdCompressSync(sample);
+                    const unzs = zlib.zstdDecompressSync(zs);
+
+                    const asyncGz = await new Promise((resolve, reject) => {
+                        zlib.gzip(sample, (err, buf) => (err ? reject(err) : resolve(buf)));
+                    });
+                    const asyncErr = await new Promise((resolve) => {
+                        zlib.gunzip(Buffer.from([1, 2, 3, 4]), (err) => resolve(Boolean(err)));
+                    });
+
+                    // { info: true } still returns a real Transform-backed engine instance.
+                    const withInfo = zlib.gzipSync(sample, { info: true });
+                    const streamMod = process.getBuiltinModule('node:stream');
+                    const infoOk =
+                        Buffer.isBuffer(withInfo.buffer) &&
+                        withInfo.engine instanceof zlib.Gzip &&
+                        withInfo.engine instanceof streamMod.Transform &&
+                        zlib.gunzipSync(withInfo.buffer).equals(sample);
+
+                    return new Response(JSON.stringify({
+                        gzOk: gunz.equals(sample),
+                        brOk: unbr.equals(sample),
+                        zsOk: unzs.equals(sample),
+                        asyncOk: zlib.gunzipSync(asyncGz).equals(sample) && asyncErr,
+                        infoOk,
+                    }));
+                },
+            };
+        )JS";
+        WorkerSession sess;
+        spawn_worker(worker_path, src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     false, {}, &sess);
+        require(sess.ready, "zlib oneshot worker failed READY: " + sess.error);
+        auto [st, body] = sess.send_request(1, "GET", "http://local/");
+        require(st == 200 &&
+                    body == R"({"gzOk":true,"brOk":true,"zsOk":true,"asyncOk":true,"infoOk":true})",
+                "zlib oneshot fast path mismatch: " + body);
+    }
+
+    // Worker 2: Node-mode WHATWG URL / URLSearchParams / URLPattern globals work
+    // without importing node:url.
+    {
+        const std::string src = R"JS(
+            export default {
+                async fetch() {
+                    const spNull = new URLSearchParams(null).toString() === '';
+                    let invalidThisOk = false;
+                    try { URL.prototype.toString.call({}); } catch (e) {
+                        invalidThisOk = e instanceof TypeError;
+                    }
+                    let missingArgsOk = false;
+                    try { new URLSearchParams().get(); } catch (e) {
+                        missingArgsOk = e.code === 'ERR_MISSING_ARGS';
+                    }
+                    const pat = new URLPattern({ pathname: '/items/:id' });
+                    const patOk = pat.exec('https://example.com/items/99').pathname.groups.id === '99';
+                    return new Response(JSON.stringify({ spNull, invalidThisOk, missingArgsOk, patOk }));
+                },
+            };
+        )JS";
+        WorkerSession sess;
+        spawn_worker(worker_path, src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     false, {}, &sess);
+        require(sess.ready, "standalone whatwg url worker failed READY: " + sess.error);
+        auto [st, body] = sess.send_request(1, "GET", "http://local/");
+        require(st == 200 &&
+                    body ==
+                        R"({"spNull":true,"invalidThisOk":true,"missingArgsOk":true,"patOk":true})",
+                "standalone whatwg url mismatch: " + body);
+    }
+
+    // Worker 3: Split slices load independently and preserve EventEmitter / process / lazy deps.
+    {
+        const std::string src = R"JS(
+            import EventEmitter, { EventEmitterAsyncResource } from 'node:events';
+            import path from 'node:path';
+            import { StringDecoder } from 'node:string_decoder';
+            import qs from 'node:querystring';
+            import os from 'node:os';
+            export default {
+                async fetch() {
+                    const procIsEE = process instanceof EventEmitter;
+                    const ar = new EventEmitterAsyncResource('lazy-test');
+                    let fired = false;
+                    ar.on('ping', () => { fired = true; });
+                    ar.emit('ping');
+                    const sd = new StringDecoder('utf8');
+                    const dec = sd.write(Buffer.from([0xe2, 0x82])) + sd.end(Buffer.from([0xac]));
+                    return new Response(JSON.stringify({
+                        procIsEE,
+                        arOk: fired && typeof ar.asyncId === 'number' && ar.asyncId > 0,
+                        pathOk: path.join('/a', 'b', '..', 'c') === '/a/c',
+                        sdOk: dec === '\u20ac',
+                        qsOk: qs.parse('x=1&y=2').y === '2',
+                        osOk: os.EOL === '\n',
+                    }));
+                },
+            };
+        )JS";
+        WorkerSession sess;
+        spawn_worker(worker_path, src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     false, {}, &sess);
+        require(sess.ready, "split slices worker failed READY: " + sess.error);
+        auto [st, body] = sess.send_request(1, "GET", "http://local/");
+        require(
+            st == 200 &&
+                body ==
+                    R"({"procIsEE":true,"arOk":true,"pathOk":true,"sdOk":true,"qsOk":true,"osOk":true})",
+            "split slices mismatch: " + body);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2842,6 +2969,7 @@ int main(int argc, char** argv) {
     test_pr31_zlib_stream_timers_and_isolation_contracts(worker_path);
     test_pr32_adversarial_security_and_parity_contracts(worker_path);
     test_pr32_r2_adversarial_regressions(worker_path);
+    test_lazy_slice_isolation_and_zlib_oneshot_fast_path(worker_path);
     std::cout << "PASS" << std::endl;
     return 0;
 }

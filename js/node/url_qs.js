@@ -1,9 +1,8 @@
 // workerlet node:url and node:querystring implementations (PROTO-ISO-01).
 
 import { createLegacyUrl } from './url_legacy.js';
-import { installNodeWhatwgUrlSupport } from './url_whatwg_node.js';
 
-export function createUrlAndQsModules(P, utilModule) {
+export function initNodeUrlModules(P, _native, globalsState) {
   const {
     URL: URLCtor,
     URLSearchParams: URLSearchParamsCtor,
@@ -446,11 +445,7 @@ export function createUrlAndQsModules(P, utilModule) {
     return options;
   }
 
-  const {
-    URL: NodeURL,
-    URLSearchParams: NodeURLSearchParams,
-    URLPattern,
-  } = installNodeWhatwgUrlSupport(P, utilModule);
+  const { URL: NodeURL, URLSearchParams: NodeURLSearchParams, URLPattern } = globalsState.whatwgUrl;
 
   const urlModule = {
     Url,
@@ -469,5 +464,9 @@ export function createUrlAndQsModules(P, utilModule) {
   };
   urlModule.default = urlModule;
 
-  return { urlModule, querystringModule };
+  return {
+    __proto__: null,
+    'node:url': urlModule,
+    'node:querystring': querystringModule,
+  };
 }

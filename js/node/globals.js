@@ -15,6 +15,7 @@
 import { captureNodePrimordials } from './primordials.js';
 import { createBufferModule } from './buffer.js';
 import { createConsoleFactory } from './console.js';
+import { installNodeWhatwgUrlSupport } from './url_whatwg_node.js';
 
 export function initNodeCompatGlobals(native) {
   const P = captureNodePrimordials();
@@ -1484,6 +1485,10 @@ export function initNodeCompatGlobals(native) {
   );
   objectDefineProperty(globalThis, 'console', globalDesc(globalConsoleInst));
 
+  // Install Node-mode WHATWG URL / URLSearchParams / URLPattern global support
+  // once at nodejs_compat startup (fetching node:util lazily on inspect only).
+  const whatwgUrl = installNodeWhatwgUrlSupport(P, () => native.getBuiltinModule('node:util'));
+
   return {
     primordials: P,
     bufferModule,
@@ -1491,6 +1496,7 @@ export function initNodeCompatGlobals(native) {
     ProcessCtor: process,
     NodeConsole,
     consoleInstance: globalConsoleInst,
+    whatwgUrl,
     selectPublicBuiltinExport,
     normalizeTimerDelay,
     setTimeout,

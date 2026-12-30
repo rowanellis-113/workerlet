@@ -2708,8 +2708,10 @@ function renderHero() {
   if (ribbon) ribbon.className = "unverified-ribbon" + (VERIFIED ? "" : " is-visible");
 
   var contract = P && P.verification && P.verification.contract;
-  var matrixNote = (contract === "workerlet-perf-lane-v5" || contract === "capsid-perf-lane-v4")
-    ? " (v4 · 7-stack + Dynamic API & Hono API)"
+  var matrixNote = contract === "workerlet-perf-lane-v5"
+    ? " (v5 · 7-stack + Dynamic API & Hono API)"
+    : contract === "capsid-perf-lane-v4"
+      ? " (v4 · 7-stack + Dynamic API & Hono API)"
     : contract === "capsid-perf-lane-v3"
       ? " (v3 · 7-stack + Dynamic API)"
       : contract === "capsid-perf-lane-v2"
@@ -4280,8 +4282,19 @@ function renderMatchedComparison() {
   var card = $("matched-comparison");
   if (!card) return;
   var perf = STATUS && STATUS.performance;
-  var comparison = perf && perf.matchedComparison;
-  var active = VERIFIED && comparison && P.git.commit === perf.sourceCommit;
+  var list = (STATUS && STATUS.matchedComparisons) ||
+    (perf && perf.matchedComparison ? [perf.matchedComparison] : []);
+  var comparison = null;
+  if (VERIFIED && P && P.git) {
+    for (var i = 0; i < list.length; i++) {
+      var runs = list[i] && list[i].runs;
+      if (runs && runs[1] && runs[1].commit === P.git.commit) {
+        comparison = list[i];
+        break;
+      }
+    }
+  }
+  var active = !!comparison;
   card.hidden = !active;
   $("matched-table").innerHTML = "";
   $("matched-sub").textContent = "";
@@ -4584,7 +4597,8 @@ function renderMethod() {
   fpRows.push(["workerlet", P && P.git ? String(P.git.tag || P.git.commit || "") : ""]);
   var perf = STATUS && STATUS.performance;
   if (VERIFIED && perf && P.git.commit === perf.sourceCommit) {
-    fpRows.push(["Application", perf.matchedComparison.application]);
+    var appVersion = (perf.matchedComparison && perf.matchedComparison.application) || "Hono 5.0.5";
+    fpRows.push(["Application", appVersion]);
     fpRows.push(["workerlet build", perf.build.type + (perf.build.lto ? " with LTO" : "") +
       (perf.build.debugger ? ", debugger on" : ", debugger off")]);
     fpRows.push(["workerlet source sizes", SIZES.map(function (size) {

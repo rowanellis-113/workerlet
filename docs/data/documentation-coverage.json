@@ -24,7 +24,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "9e65880b4ce37b8d594db3f31191751175e856102dea16e6423dda5a0b6cf090",
+      "sha256": "cea302a067bd1c234a4485f986c3546b3a120f3b7873e674ff3665127583907c",
       "review": "Start a worker, configure app permissions and Node.js support, manage versions and interpret the Linux charts.",
       "lineCount": 482
     },
@@ -51,16 +51,16 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "63b3a80b2d425144afe2a887700517136baf7ae56a2c1a219f5e0e93a47c04cc",
+      "sha256": "43dffd74f63e8add0ebffb4f6b364fc05d75ce669dadcd35dcc0fe18700f61ab",
       "review": "Local benchmark entry points, including separate commands for independent applications and replicas of one application.",
-      "lineCount": 144
+      "lineCount": 146
     },
     {
       "path": "bench/SPEC.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "64fc0596a1af349dfe1cdee7173e37be33ac8f7ebfa7cea650089c0346d84f27",
+      "sha256": "d8c5e2f34878e39d14a192280e0f10d3e6520b3ea86c2e1a6d94d89aa9cc051a",
       "review": "Measurement conditions, stack configurations, lane protocols, release procedure and limits of density measurements.",
       "lineCount": 388
     },
@@ -69,7 +69,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "751b7004acfcf2d0ae8bec8778802867ee81da6b983796f399352716f926d9b8",
+      "sha256": "722c47371e55315e54eb34cb0016136dd373948e41eeb5183cd45558708fcd17",
       "review": "Linux setup, the four workload families, staged requests and offline replay. Separates fixed-count PSS observations from the 2 GiB linear estimate.",
       "lineCount": 147
     },
@@ -78,9 +78,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "fda4ec7912cb27f5ae18054a07b8427c3ab3890b342403e51c90eefe1dcf647c",
+      "sha256": "66e601fff0d2785de7ec142a685c965644e2064ec66a5b1ba3956aad27c391ab",
       "review": "Required archives, replay checks and the distinction between verified sessions and supplemental observations.",
-      "lineCount": 437
+      "lineCount": 439
     },
     {
       "path": "docs/README.md",
@@ -917,10 +917,10 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "5585fd4d67c49b28c0d09983ab8d902f1089b13844f96c89c2e163be56a10d20",
+      "sha256": "9d40b459829d02331d53f839147c8a4504cd02103a59e4ab926600af0224392e",
       "review": "Seven runtimes, startup, independent app memory, same-application pools, fixed-bundle comparisons, stream tests and replay.",
       "archivedSource": "docs/history/archives/2026-11-17/performance-benchmarks.md.txt",
-      "lineCount": 317
+      "lineCount": 336
     },
     {
       "path": "docs/reference/embedding-api.md",
@@ -1027,7 +1027,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "0bd06a1f5693796907d3293a896f4792eef04a0dcae617aed1b500de14d845d1",
+      "sha256": "88e7ea17d729a5e5c96515be2c88a92d850ea3d1475ab19f3c1a57991073d26f",
       "review": "Identify the v0.7.2 SDK and distinguish it from source builds and Linux benchmark measurements.",
       "lineCount": 72
     },
@@ -1158,7 +1158,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "f8a61f3fcd88d563b2610dc7005bd1eb91dae990d75f0c4ffa1405004bdf6b47",
+      "sha256": "6aef59ac064d53e0167914f7c4acaabe1086a38054bf6b9fc335687769d6fafd",
       "review": "Run the site, distinguish application examples from benchmark evidence and replay archived measurements.",
       "lineCount": 160
     },
@@ -1343,7 +1343,7 @@
       "kind": "release-history",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "ed846820471d8ae32169937fa8f8e0210bbee79fb0588acc3fe2d371d9689111",
+      "sha256": "0bc52e01e27ba95bfbc801ff4c6cee64d98b9bdffe2426c1d825f11e85a6d3d7",
       "review": "Release notes for workerlet v0.7.3 WebSocket/cancellation fixes, Node.js v24.14.0 parity, lazy bytecode slices, and binary size reduction."
     }
   ]

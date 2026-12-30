@@ -304,7 +304,7 @@ at least one cold or 100 warm requests each; a shared total is insufficient.
 
 The density producer has small-pool managed/strict/reference smoke and
 synthetic complete-archive controls, separate from the accepted real
-fill-to-budget/three-lane records (`c7a80b9`, `6d4cc61`, `15156cd`, `e099b36`, `892c1c2`, `62ed82b`, `e753aa3`, `c6ca855`, `9649f8e` and `2a1a5f8`).
+fill-to-budget/three-lane records (`c7a80b9`, `6d4cc61`, `15156cd`, `e099b36`, `892c1c2`, `62ed82b`, `e753aa3`, `c6ca855`, `9649f8e`, `2a1a5f8` and `4ea55c6`).
 Each record belongs strictly to its measured local rebuild.
 Do not promote the smoke or synthetic fixtures into performance conclusions.
 

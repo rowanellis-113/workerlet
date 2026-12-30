@@ -1,144 +1,144 @@
-// Generated from docs/data/app-density-v070.json. Fixed-count observation only.
+// Generated from docs/data/app-density-v073.json. Fixed-count observation only.
 window.WORKERLET_APP_DENSITY = {
   "budgetMiB": 2048,
-  "commit": "2a1a5f8f4d64a0780a78b993ec8a6d4befb52f73",
-  "date": "2026-12-24",
+  "commit": "4ea55c6cbfc5b74bc9f62a61466f31ceb11cfbf5",
+  "date": "2026-12-30",
   "fits": {
-    "capsid": {
-      "activeMiB": {
-        "estimatedApps": 732.233876,
-        "fixedMiB": 16.871094,
-        "lastTwoPointsApps": 732.708495,
-        "maxResidualMiB": 0.229004,
-        "perAppMiB": 2.77388
-      },
-      "firstMiB": {
-        "estimatedApps": 797.821569,
-        "fixedMiB": 16.636811,
-        "lastTwoPointsApps": 798.426012,
-        "maxResidualMiB": 0.23741,
-        "perAppMiB": 2.546137
-      },
-      "highestSampleMiB": {
-        "estimatedApps": 719.892869,
-        "fixedMiB": 16.898121,
-        "lastTwoPointsApps": 720.386181,
-        "maxResidualMiB": 0.248034,
-        "perAppMiB": 2.821395
-      },
-      "warmMiB": {
-        "estimatedApps": 743.525988,
-        "fixedMiB": 16.895976,
-        "lastTwoPointsApps": 744.036712,
-        "maxResidualMiB": 0.237456,
-        "perAppMiB": 2.731719
-      }
-    },
     "workerd": {
       "activeMiB": {
-        "estimatedApps": 362.727015,
-        "fixedMiB": 71.477394,
-        "lastTwoPointsApps": 362.30371,
-        "maxResidualMiB": 1.428249,
-        "perAppMiB": 5.449064
+        "estimatedApps": 366.149817,
+        "fixedMiB": 75.790494,
+        "lastTwoPointsApps": 365.860144,
+        "maxResidualMiB": 0.942944,
+        "perAppMiB": 5.386346
       },
       "firstMiB": {
-        "estimatedApps": 669.295033,
-        "fixedMiB": 69.462693,
-        "lastTwoPointsApps": 669.99984,
-        "maxResidualMiB": 0.41265,
-        "perAppMiB": 2.956151
+        "estimatedApps": 672.451264,
+        "fixedMiB": 67.870559,
+        "lastTwoPointsApps": 672.685729,
+        "maxResidualMiB": 0.135934,
+        "perAppMiB": 2.944644
       },
       "highestSampleMiB": {
-        "estimatedApps": 335.228519,
-        "fixedMiB": 84.093691,
-        "lastTwoPointsApps": 337.588381,
-        "maxResidualMiB": 10.323697,
-        "perAppMiB": 5.858411
+        "estimatedApps": 339.006069,
+        "fixedMiB": 88.209453,
+        "lastTwoPointsApps": 341.453362,
+        "maxResidualMiB": 10.235015,
+        "perAppMiB": 5.78099
       },
       "warmMiB": {
-        "estimatedApps": 395.172988,
-        "fixedMiB": 76.29803,
-        "lastTwoPointsApps": 395.250058,
-        "maxResidualMiB": 0.193947,
-        "perAppMiB": 4.989465
+        "estimatedApps": 397.149999,
+        "fixedMiB": 75.622275,
+        "lastTwoPointsApps": 397.096843,
+        "maxResidualMiB": 0.131777,
+        "perAppMiB": 4.966329
+      }
+    },
+    "workerlet": {
+      "activeMiB": {
+        "estimatedApps": 728.572061,
+        "fixedMiB": 15.452142,
+        "lastTwoPointsApps": 729.060388,
+        "maxResidualMiB": 0.238657,
+        "perAppMiB": 2.789769
+      },
+      "firstMiB": {
+        "estimatedApps": 795.315904,
+        "fixedMiB": 15.192587,
+        "lastTwoPointsApps": 795.898022,
+        "maxResidualMiB": 0.230528,
+        "perAppMiB": 2.555975
+      },
+      "highestSampleMiB": {
+        "estimatedApps": 717.040856,
+        "fixedMiB": 15.455817,
+        "lastTwoPointsApps": 717.570213,
+        "maxResidualMiB": 0.268911,
+        "perAppMiB": 2.834628
+      },
+      "warmMiB": {
+        "estimatedApps": 740.797373,
+        "fixedMiB": 15.444936,
+        "lastTwoPointsApps": 741.336117,
+        "maxResidualMiB": 0.252883,
+        "perAppMiB": 2.74374
       }
     }
   },
   "observed": [
     {
-      "activeMiB": 105.504395,
+      "activeMiB": 104.588379,
       "apps": 32,
-      "firstMiB": 97.977539,
-      "highestSampleMiB": 107.041016,
-      "p95Ms": 1.337538,
-      "p99Ms": 1.632023,
+      "firstMiB": 96.852051,
+      "highestSampleMiB": 106.010254,
+      "p95Ms": 1.15762,
+      "p99Ms": 1.356117,
       "rounds": 4,
-      "stack": "capsid",
-      "warmMiB": 104.175293,
-      "worstAppP95Ms": 1.558549
+      "stack": "workerlet",
+      "warmMiB": 103.100098,
+      "worstAppP95Ms": 1.484037
     },
     {
-      "activeMiB": 372.156738,
+      "activeMiB": 372.78125,
       "apps": 128,
-      "firstMiB": 342.779785,
-      "highestSampleMiB": 378.284668,
-      "p95Ms": 1.248865,
-      "p99Ms": 1.556393,
+      "firstMiB": 342.587891,
+      "highestSampleMiB": 378.557129,
+      "p95Ms": 1.222411,
+      "p99Ms": 1.469549,
       "rounds": 2,
-      "stack": "capsid",
-      "warmMiB": 366.793457,
-      "worstAppP95Ms": 1.519188
+      "stack": "workerlet",
+      "warmMiB": 366.896484,
+      "worstAppP95Ms": 1.433145
     },
     {
-      "activeMiB": 726.88623,
+      "activeMiB": 729.530762,
       "apps": 256,
-      "firstMiB": 668.346191,
-      "highestSampleMiB": 739.068848,
-      "p95Ms": 1.095629,
-      "p99Ms": 1.370209,
+      "firstMiB": 669.42334,
+      "highestSampleMiB": 741.005371,
+      "p95Ms": 1.086072,
+      "p99Ms": 1.431172,
       "rounds": 2,
-      "stack": "capsid",
-      "warmMiB": 716.114258,
-      "worstAppP95Ms": 1.579733
+      "stack": "workerlet",
+      "warmMiB": 717.733887,
+      "worstAppP95Ms": 1.635968
     },
     {
-      "activeMiB": 246.663574,
+      "activeMiB": 248.692383,
       "apps": 32,
-      "firstMiB": 163.82373,
-      "highestSampleMiB": 265.663574,
-      "p95Ms": 1.667288,
-      "p99Ms": 2.316016,
+      "firstMiB": 162.021484,
+      "highestSampleMiB": 267.352539,
+      "p95Ms": 1.326572,
+      "p99Ms": 1.935226,
       "rounds": 4,
       "stack": "workerd",
-      "warmMiB": 235.850098,
-      "worstAppP95Ms": 1.929051
+      "warmMiB": 234.620117,
+      "worstAppP95Ms": 1.750812
     },
     {
-      "activeMiB": 767.529297,
+      "activeMiB": 764.299805,
       "apps": 128,
-      "firstMiB": 448.262695,
-      "highestSampleMiB": 844.293945,
-      "p95Ms": 1.723784,
-      "p99Ms": 2.409471,
+      "firstMiB": 444.920898,
+      "highestSampleMiB": 838.411133,
+      "p95Ms": 1.489727,
+      "p99Ms": 1.981901,
       "rounds": 2,
       "stack": "workerd",
-      "warmMiB": 715.143555,
-      "worstAppP95Ms": 2.258468
+      "warmMiB": 711.180664,
+      "worstAppP95Ms": 1.780213
     },
     {
-      "activeMiB": 1467.049805,
+      "activeMiB": 1455.099121,
       "apps": 256,
-      "firstMiB": 826.060547,
-      "highestSampleMiB": 1579.422363,
-      "p95Ms": 1.574532,
-      "p99Ms": 2.379849,
+      "firstMiB": 821.641113,
+      "highestSampleMiB": 1563.756348,
+      "p95Ms": 1.210689,
+      "p99Ms": 1.788417,
       "rounds": 2,
       "stack": "workerd",
-      "warmMiB": 1353.518066,
-      "worstAppP95Ms": 3.542784
+      "warmMiB": 1347.059082,
+      "worstAppP95Ms": 3.675378
     }
   ],
   "seconds": 60,
-  "version": "0.7.0"
+  "version": "0.7.3"
 };

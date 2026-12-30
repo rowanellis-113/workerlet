@@ -14,13 +14,15 @@ See the [recorded results](../docs/reference/benchmarks.md) for the exact
 build covered by each record.
 
 Keep supplemental comparisons and stream soaks outside the three
-archives. The [session review](../docs/data/performance-review-v070.json)
+archives. The [session review](../docs/data/performance-review-v073.json)
+records the current `v0.7.3` session provenance, while the
+[v0.7.0 review](../docs/data/performance-review-v070.json)
 identifies the two builds used for the fixed-bundle comparison. The
 [stability record](../docs/data/stability-v070.json) keeps the original
 echo timeline and the later throughput samples separate.
 
 The [independent application benchmark](app-density.md) records PSS at
-fixed app counts. Its [trial summaries](../docs/data/app-density-v070.json)
+fixed app counts. Its [trial summaries](../docs/data/app-density-v073.json)
 feed the density chart. The linear estimates stay outside the density lane,
 which measures copies of one application.
 

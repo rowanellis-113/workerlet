@@ -10,7 +10,7 @@ or [build the tag](../guides/build-from-source.md).
 | --- | --- | --- |
 | [Published SDK](../data/release-status.json) | v0.7.2 · `a8e1a341` | Seven native packages, four Linux benchmark tool packages, checksums and installer |
 | [Current configuration](host-configuration.md) | v0.7.3 source | Local and managed operation on Linux, macOS and Windows |
-| [Linux benchmarks](benchmarks.md) | v0.7.0 candidate · `2a1a5f8f` | Startup, density, throughput and stability on the measured build |
+| [Linux benchmarks](benchmarks.md) | v0.7.3 candidate · `4ea55c6c` | Startup, single-app and 256-app density, and throughput on the measured build (`v0.7.0` · `2a1a5f8f` for long-stream stability) |
 
 ## v0.7.3 candidate source
 
@@ -23,8 +23,8 @@ alongside smaller stripped Release binaries and the WebSocket upgrade and
 request cancellation fixes. The [qualification table](web-conformance.md#nodejs-test-coverage)
 compares the published v0.7.2 SDK with this checkout. Check `commit` in
 `share/workerlet/build-info.txt` when identifying an SDK. The
-[Linux performance data](benchmarks.md) predates these changes and uses
-the Web profile.
+[Linux performance data](benchmarks.md) measures this `4ea55c6c` build with
+the Web profile (`nodejs_compat` off).
 
 ## What changed in 0.7.2
 

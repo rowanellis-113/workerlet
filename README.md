@@ -34,7 +34,7 @@ Run user scripts and AI-generated JavaScript on your own servers.
   <img alt="workerlet and workerd measurements alongside the factors that affect container and microVM costs." src="docs/reference/assets/readme-why-light.svg" width="100%" />
 </picture>
 
-<sub>[Linux tests on v0.7.0](docs/reference/benchmarks.md) · Cold start uses bytecode via C ABI for workerlet and HTTP for workerd. Container and microVM costs are illustrative.</sub>
+<sub>[Linux tests on v0.7.3](docs/reference/benchmarks.md) · Cold start uses bytecode via C ABI for workerlet and HTTP for workerd. Container and microVM costs are illustrative.</sub>
 
 ## Quick Start
 
@@ -282,13 +282,13 @@ before using the new APIs.
 
 ## Benchmarks
 
-The charts use a [Linux build of v0.7.0](docs/reference/benchmarks.md)
-at `2a1a5f8f`. No v0.7.2 or v0.7.3 performance measurements are included.
+The primary charts use a [Linux build of v0.7.3](docs/reference/benchmarks.md)
+at `4ea55c6c` (`nodejs_compat` off). Published install packages remain at `v0.7.2` until `v0.7.3` ships.
 
 ### Independent application density
 
-At **256 active apps**, workerlet used **726.89 MiB** of service PSS and workerd
-used **1,467.05 MiB**. Both ran the same mix of Hono, itty-router, orders
+At **256 active apps**, workerlet used **729.53 MiB** of service PSS and workerd
+used **1,455.10 MiB**. Both ran the same mix of Hono, itty-router, orders
 and pricing apps. Each app served one request per second for 60 seconds
 after warmup.
 
@@ -309,14 +309,14 @@ linear estimates at 2 GiB.
 
 ### Cold start and throughput
 
-On Linux, the **1M bundle** reached its first response in **8.10 ms** from
-bytecode and **61.94 ms** from source.
+On Linux, the **1M bundle** reached its first response in **8.68 ms** from
+bytecode and **62.76 ms** from source (**4.32 ms** and **4.23 ms** for 10K).
 
-With 64 keep-alive connections, workerlet served **71,738.6 requests/s** for
-1 KiB JSON. It led workerd on four workloads. On Hono, workerd served
-20,576.4 requests/s to workerlet’s 17,425.4. See the
+With 64 keep-alive connections, workerlet served **68,291.3 requests/s** for
+1 KiB JSON at **26.9 MiB** of service PSS after load (**15.0 MiB** after trickle). It led workerd on four workloads. On Hono, workerd served
+21,264.2 requests/s to workerlet’s 17,853.6. See the
 [version comparison](docs/reference/benchmarks.md#what-changed-between-builds)
-for the results with a fixed Hono bundle.
+for changes across recent builds.
 
 <a href="https://rowanellis-113.github.io/workerlet/#overview">
   <picture>
@@ -363,13 +363,13 @@ The Node.js rows run Node itself. workerlet uses Web APIs with `nodejs_compat` o
 
 | Stack | Execution | JSON 1 KiB | JSON 16 KiB | Stream 1 KiB | Dynamic API | Hono API | After trickle (MiB) | After load (MiB) | JSON 1 KiB QPS/MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **workerlet** | Strict Linux sandbox | 71,738.6 | 28,006.3 | 63,478.5 | 44,501.4 | 17,425.4 | 16.5 | 28.3 | 2,534.9 |
-| workerd | V8 isolate | 36,359.8 | 24,086.8 | 24,802.4 | 25,045.3 | 20,576.4 | 62.9 | 500.6 | 72.6 |
-| Deno | `--allow-net=127.0.0.1` | 137,570.9 | 42,973.4 | 81,629.5 | 53,820.0 | 33,970.0 | 42.2 | 130.7 | 1,052.6 |
-| Node `--jitless` | V8 without JIT | 11,999.4 | 11,951.1 | 10,464.7 | 8,759.3 | 3,241.6 | 63.5 | 138.4 | 86.7 |
-| Bun `--jitless` | JSC without JIT | 132,075.8 | 42,646.1 | 132,065.8 | 47,213.5 | 21,504.0 | 18.6 | 21.5 | 6,143.1 |
-| Node.js | V8 with JIT | 109,940.0 | 40,119.8 | 90,901.9 | 53,616.6 | 21,570.0 | 65.3 | 183.6 | 598.8 |
-| Bun | JSC with JIT | 137,830.1 | 47,139.1 | 143,602.4 | 102,067.7 | 67,409.0 | 19.3 | 39.4 | 3,498.2 |
+| **workerlet** | Strict Linux sandbox | 68,291.3 | 26,892.0 | 61,451.7 | 43,070.1 | 17,853.6 | 15.0 | 26.9 | 2,538.7 |
+| workerd | V8 isolate | 36,612.6 | 25,786.4 | 27,011.5 | 26,338.5 | 21,264.2 | 62.2 | 488.0 | 75.0 |
+| Deno | `--allow-net=127.0.0.1` | 143,858.4 | 46,237.0 | 83,587.5 | 54,838.0 | 35,550.9 | 42.6 | 131.5 | 1,094.0 |
+| Node `--jitless` | V8 without JIT | 12,046.2 | 12,011.0 | 10,551.1 | 8,657.6 | 3,284.8 | 59.6 | 134.5 | 89.6 |
+| Bun `--jitless` | JSC without JIT | 142,722.3 | 45,447.9 | 142,128.5 | 46,782.8 | 21,608.6 | 18.9 | 21.3 | 6,700.6 |
+| Node.js | V8 with JIT | 113,721.1 | 38,194.9 | 87,246.2 | 53,892.8 | 21,422.3 | 64.3 | 176.2 | 645.4 |
+| Bun | JSC with JIT | 132,594.1 | 42,875.8 | 136,556.8 | 93,377.8 | 64,260.6 | 19.5 | 39.1 | 3,391.2 |
 
 **Cold start.** Each cell shows milliseconds to the first validated
 response and PSS in MiB after 50 more requests. workerlet uses the C ABI.
@@ -377,14 +377,14 @@ Other stacks use loopback HTTP.
 
 | Startup | 10K | 100K | 1M |
 | --- | ---: | ---: | ---: |
-| workerlet source | 4.99 / 7.2 | 8.70 / 7.3 | 61.94 / 7.4 |
-| workerlet bytecode | 4.26 / 7.0 | 4.52 / 7.3 | 8.10 / 8.7 |
-| workerd | 24.04 / 62.7 | 28.30 / 64.4 | 43.55 / 77.3 |
-| Deno | 35.97 / 38.5 | 41.03 / 39.1 | 108.21 / 46.0 |
-| Node `--jitless` | 79.28 / 60.6 | 78.45 / 61.1 | 106.47 / 75.8 |
-| Bun `--jitless` | 9.20 / 16.0 | 14.56 / 16.9 | 56.10 / 27.0 |
-| Node.js | 48.52 / 63.5 | 52.98 / 64.0 | 69.35 / 79.3 |
-| Bun | 9.01 / 17.5 | 14.29 / 18.4 | 51.11 / 28.7 |
+| workerlet source | 4.23 / 7.1 | 8.02 / 7.2 | 62.76 / 7.3 |
+| workerlet bytecode | 4.32 / 7.1 | 4.68 / 7.2 | 8.68 / 8.5 |
+| workerd | 22.14 / 62.2 | 23.65 / 63.9 | 42.79 / 76.8 |
+| Deno | 35.05 / 38.1 | 40.30 / 38.7 | 107.94 / 46.3 |
+| Node `--jitless` | 73.10 / 60.6 | 78.77 / 61.2 | 93.91 / 75.8 |
+| Bun `--jitless` | 8.85 / 16.0 | 14.29 / 17.0 | 50.54 / 27.0 |
+| Node.js | 47.90 / 63.7 | 47.73 / 64.1 | 69.00 / 79.1 |
+| Bun | 8.64 / 17.6 | 13.85 / 18.6 | 50.74 / 28.9 |
 
 **Copies of one application.** Each copy handles one request for the
 cold count or 100 for the warm count. After traffic stops, the test
@@ -393,13 +393,13 @@ process per worker. The workerd cells share a process.
 
 | Pool | Phase | 10K | 100K | 1M |
 | --- | --- | ---: | ---: | ---: |
-| **workerlet** workers | cold | 1,137 | 1,123 | 1,031 |
-| **workerlet** workers | warm | 1,106 | 1,094 | 1,007 |
+| **workerlet** workers | cold | 1,132 | 1,127 | 1,030 |
+| **workerlet** workers | warm | 1,103 | 1,097 | 1,006 |
 | workerd cells | cold | 859 | 743 | 340 |
-| workerd cells | warm | 563 | 505 | 267 |
+| workerd cells | warm | 562 | 504 | 267 |
 
 <sub>The measurements use a local Release/LTO build on WSL2 (i5-12400F, CPUs 0–3)
-with the debugger off. [See the measured commit and binary versions](docs/reference/benchmarks.md#latest-accepted-record-capsid-perf-lane-v4).</sub>
+with the debugger off. [See the measured commit and binary versions](docs/reference/benchmarks.md#latest-accepted-record-workerlet-perf-lane-v5).</sub>
 
 </details>
 
@@ -407,7 +407,7 @@ with the debugger off. [See the measured commit and binary versions](docs/refere
 
 ## WebSocket &amp; Streaming Stability
 
-One worker delivered 18,000 SSE events over 30 minutes. Its PSS fell
+In a separate Linux soak run (`0.7.0` at `2a1a5f8f`), one worker delivered 18,000 SSE events over 30 minutes. Its PSS fell
 568 KiB between minutes 1 and 30. With 32 WebSockets open, the Host used
 49 file descriptors and returned to 17 after close. The
 [stability results](docs/reference/benchmarks.md#websocket-and-sse-stability)

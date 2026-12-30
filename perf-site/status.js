@@ -1062,79 +1062,16 @@ window.WORKERLET_SITE_STATUS = {
       "release": "v0.6.1",
       "status": "verified",
       "version": "0.6.1"
+    },
+    {
+      "date": "2026-12-23",
+      "release": "v0.7.0",
+      "status": "verified",
+      "version": "0.7.0"
     }
   ],
-  "performance": {
-    "archiveReleaseLabel": "v0.7.0",
-    "build": {
-      "cmakeGenerator": "Ninja",
-      "cmakeVersion": "3.31.7",
-      "compiler": "GCC 13.3.0",
-      "debugger": false,
-      "lto": true,
-      "mimalloc": false,
-      "sandboxProfile": "production",
-      "type": "Release"
-    },
-    "contract": "capsid-perf-lane-v4",
-    "cpuSet": "0-3",
-    "date": "2026-12-23",
-    "density": {
-      "cold@100k": {
-        "count": 1123,
-        "limit": "budget",
-        "pssMb": 2045.9,
-        "unit": "workers"
-      },
-      "cold@10k": {
-        "count": 1137,
-        "limit": "budget",
-        "pssMb": 2047.7,
-        "unit": "workers"
-      },
-      "cold@1m": {
-        "count": 1031,
-        "limit": "budget",
-        "pssMb": 2047.5,
-        "unit": "workers"
-      },
-      "warm@100k": {
-        "count": 1094,
-        "limit": "budget",
-        "pssMb": 2045.6,
-        "unit": "workers"
-      },
-      "warm@10k": {
-        "count": 1106,
-        "limit": "budget",
-        "pssMb": 2045.1,
-        "unit": "workers"
-      },
-      "warm@1m": {
-        "count": 1007,
-        "limit": "budget",
-        "pssMb": 2046.0,
-        "unit": "workers"
-      }
-    },
-    "displayLabel": "v0.7.0 local rebuild · 2a1a5f8",
-    "evidenceFiles": 2097,
-    "independentReview": "docs/data/performance-review-v070.json",
-    "lowLoadPssMiB": 16.5,
-    "machine": {
-      "architecture": "x86_64",
-      "bun": "1.5.0",
-      "cpu": "12th Gen Intel(R) Core(TM) i5-12400F",
-      "deno": "2.9.10",
-      "hostId": "f0385d0aeb8b4fc7e7f699e5a5dfc535e1a6aabf262f2c0ba5b773204ea2c51b",
-      "kernel": "6.18.40.1-microsoft-standard-WSL2",
-      "logicalCpus": 12,
-      "node": "26.15.1",
-      "nproc": 12,
-      "uname": "6.18.40.1-microsoft-standard-WSL2",
-      "workerd_version": "workerd 2026-12-17"
-    },
-    "matchedComparison": {
+  "matchedComparisons": [
+    {
       "application": "Hono 5.0.5",
       "bundleSHA256": "62d05667e2036bf52d67f884fdf4c28ffccffb44787c9434e9e9a3584c819090",
       "loadgenSHA256": "38474b6aade55834b5e1b7e86b01b0f496c0dd0c91c73f1cdedfecd1389a0906",
@@ -1312,31 +1249,103 @@ window.WORKERLET_SITE_STATUS = {
           }
         }
       ]
+    }
+  ],
+  "performance": {
+    "archiveReleaseLabel": "v0.7.3",
+    "build": {
+      "cmakeGenerator": "Ninja",
+      "cmakeVersion": "4.4.2",
+      "compiler": "GCC 13.3.0",
+      "debugger": false,
+      "lto": true,
+      "mimalloc": false,
+      "sandboxProfile": "production",
+      "type": "Release"
     },
+    "contract": "workerlet-perf-lane-v5",
+    "cpuSet": "0-3",
+    "date": "2026-12-30",
+    "density": {
+      "cold@100k": {
+        "count": 1127,
+        "limit": "budget",
+        "pssMb": 2047.9,
+        "unit": "workers"
+      },
+      "cold@10k": {
+        "count": 1132,
+        "limit": "budget",
+        "pssMb": 2045.9,
+        "unit": "workers"
+      },
+      "cold@1m": {
+        "count": 1030,
+        "limit": "budget",
+        "pssMb": 2047.3,
+        "unit": "workers"
+      },
+      "warm@100k": {
+        "count": 1097,
+        "limit": "budget",
+        "pssMb": 2046.5,
+        "unit": "workers"
+      },
+      "warm@10k": {
+        "count": 1103,
+        "limit": "budget",
+        "pssMb": 2047.8,
+        "unit": "workers"
+      },
+      "warm@1m": {
+        "count": 1006,
+        "limit": "budget",
+        "pssMb": 2047.9,
+        "unit": "workers"
+      }
+    },
+    "displayLabel": "v0.7.3 local rebuild · 4ea55c6",
+    "evidenceFiles": 2153,
+    "independentReview": "docs/data/performance-review-v073.json",
+    "lowLoadPssMiB": 15.0,
+    "machine": {
+      "architecture": "x86_64",
+      "bun": "1.5.0",
+      "cpu": "12th Gen Intel(R) Core(TM) i5-12400F",
+      "deno": "2.9.10",
+      "hostId": "f0385d0aeb8b4fc7e7f699e5a5dfc535e1a6aabf262f2c0ba5b773204ea2c51b",
+      "kernel": "6.18.40.1-microsoft-standard-WSL2",
+      "logicalCpus": 12,
+      "node": "26.15.1",
+      "nproc": 12,
+      "uname": "6.18.40.1-microsoft-standard-WSL2",
+      "workerd_version": "workerd 2026-12-17"
+    },
+    "matchedComparison": null,
     "matchesPublishedReleaseSource": false,
-    "measuredSourceManifest": "docs/data/performance-source-manifest-v070.json",
+    "measuredSourceManifest": "docs/data/performance-source-manifest-v073.json",
     "measurementBuild": "local-rebuild",
     "physicalHostExclusivityClaimed": false,
     "publishedReleasePerformanceMeasured": false,
     "qps": {
-      "dynamic-api": 44501.4,
-      "hono-api": 17425.4,
-      "matrix-json-16k": 28006.3,
-      "matrix-json-1k": 71738.6,
-      "stream": 63478.5
+      "dynamic-api": 43070.1,
+      "hono-api": 17853.6,
+      "matrix-json-16k": 26892.0,
+      "matrix-json-1k": 68291.3,
+      "stream": 61451.7
     },
     "representsPublishedRelease": false,
-    "servingPssMiB": 28.3,
-    "servingResponsesChecked": 145443544,
-    "session": "local-wsl-v070-v4-20261223T155630Z-2a1a5f8",
+    "servingPssMiB": 26.9,
+    "servingResponsesChecked": 145685126,
+    "session": "local-wsl-v073-v5-20261230T060335Z-4ea55c6",
     "sourceBytes": {
       "100k": 100488,
       "10k": 10432,
       "1m": 1000632
     },
-    "sourceCommit": "2a1a5f8f4d64a0780a78b993ec8a6d4befb52f73",
+    "sourceCommit": "4ea55c6cbfc5b74bc9f62a61466f31ceb11cfbf5",
     "sourceTag": "",
-    "sourceTree": "603211656538fbb65309a1155156e72648a440f5"
+    "sourceTree": "ebf725e7205e3f4df0a2533fd3e11dca5ec36b12"
   },
   "prerelease": null,
   "qualification": {

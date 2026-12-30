@@ -35,6 +35,14 @@ try {
     assert.ok(await page.locator('#code-panel-binding').isVisible());
     await page.locator('#btab-throughput').click();
     assert.equal(await cold.getAttribute('aria-selected'), 'false');
+    assert.ok(await page.locator('#qps-eff-chart svg').isVisible());
+    const recordSelect = page.locator('#record-select');
+    const defaultRecord = await recordSelect.inputValue();
+    const v070Option = await recordSelect
+      .locator('option', { hasText: '0.7.0 (2a1a5f8)' })
+      .getAttribute('value');
+    assert.ok(v070Option !== null, 'expected verified 0.7.0 option in #record-select');
+    await recordSelect.selectOption(v070Option);
     const comparison = page.locator('#matched-table');
     await comparison.waitFor({ state: 'visible' });
     assert.equal(
@@ -42,6 +50,7 @@ try {
       0,
       `fixed-bundle results overflow at ${width}px`,
     );
+    await recordSelect.selectOption(defaultRecord);
     for (const tab of ['js', 'binding', 'ws', 'cpp']) {
       await page.locator(`#code-tab-${tab}`).click();
       const panel = page.locator(`#code-panel-${tab}`);

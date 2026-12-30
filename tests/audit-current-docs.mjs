@@ -735,15 +735,17 @@ assert.equal(currentStatus.qualification.ordinarySuitePassed, true);
 assert.equal(currentStatus.qualification.standardsConformanceClaimed, false);
 assert.equal(currentStatus.performance.measurementBuild, 'local-rebuild');
 assert.equal(currentStatus.performance.matchesPublishedReleaseSource, false);
-assert.equal(currentStatus.performance.sourceCommit, '2a1a5f8f4d64a0780a78b993ec8a6d4befb52f73');
-assert.equal(currentStatus.performance.evidenceFiles, 2097);
-assert.equal(currentStatus.performance.servingResponsesChecked, 145443544);
-assert.equal(currentStatus.performance.matchedComparison.publicationEligible, false);
+assert.equal(currentStatus.performance.sourceCommit, '4ea55c6cbfc5b74bc9f62a61466f31ceb11cfbf5');
+assert.equal(currentStatus.performance.evidenceFiles, 2153);
+assert.equal(currentStatus.performance.servingResponsesChecked, 145685126);
+assert.equal(currentStatus.performance.matchedComparison, null);
+assert.equal(Array.isArray(currentStatus.matchedComparisons), true);
+assert.equal(currentStatus.matchedComparisons[0].publicationEligible, false);
 assert.equal(
-  currentStatus.performance.matchedComparison.runs[1].commit,
-  currentStatus.performance.sourceCommit,
+  currentStatus.matchedComparisons[0].runs[1].commit,
+  '2a1a5f8f4d64a0780a78b993ec8a6d4befb52f73',
 );
-assert.equal(currentStatus.performance.density['warm@1m'].count, 1007);
+assert.equal(currentStatus.performance.density['warm@1m'].count, 1006);
 assert.equal(currentStatus.performance.sourceTag, '');
 assert.equal(currentStatus.performance.representsPublishedRelease, false);
 assert.equal(

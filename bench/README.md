@@ -128,8 +128,10 @@ For a runtime comparison, keep the application bundle, load generator,
 CPU set and request schedule fixed. Record the order of the builds.
 The [v0.7.0 comparison](../docs/reference/benchmarks.md#what-changed-between-builds)
 shows why results taken on different days can tell a different story.
-The [session review](../docs/data/performance-review-v070.json) records
-the bundle checksum, per-round QPS and last-round latency.
+The [v0.7.3 session review](../docs/data/performance-review-v073.json) records
+lane checksums and verified response counts, while the
+[v0.7.0 review](../docs/data/performance-review-v070.json) retains the
+fixed-bundle comparison rounds and last-round latency.
 
 ## Review a result
 

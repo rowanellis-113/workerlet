@@ -25,7 +25,7 @@ reports readiness before the first deployment.
   and steady traffic change memory use. Solid lines connect measured PSS.
   Dashed lines project to 2 GiB. This chart uses a fixed build. The bars
   below it count copies of one app from the selected record.
-- **Check the platform.** The charts measure Linux. The 0.7.2
+- **Check the platform.** The charts measure Linux. The 0.7.3
   [platform table](../docs/reference/platform-support.md) describes supported
   features independently of the selected benchmark.
 - **Check which runtime ran the code.** The charts compare standalone

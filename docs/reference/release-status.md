@@ -9,18 +9,22 @@ or [build the tag](../guides/build-from-source.md).
 | Record | Version and source | What it covers |
 | --- | --- | --- |
 | [Published SDK](../data/release-status.json) | v0.7.2 · `a8e1a341` | Seven native packages, four Linux benchmark tool packages, checksums and installer |
-| [Current configuration](host-configuration.md) | v0.7.2 | Local and managed operation on Linux, macOS and Windows |
+| [Current configuration](host-configuration.md) | v0.7.3 source | Local and managed operation on Linux, macOS and Windows |
 | [Linux benchmarks](benchmarks.md) | v0.7.0 candidate · `2a1a5f8f` | Startup, density, throughput and stability on the measured build |
 
-## Source builds after v0.7.2
+## v0.7.3 candidate source
 
-The [Node.js compatibility update](../guides/use-nodejs-compat.md#what-changes-in-a-source-build)
+Source builds from this checkout report `0.7.3` while published packages
+remain at `0.7.2` until the `v0.7.3` tag ships. The
+[Node.js compatibility update](../guides/use-nodejs-compat.md#what-changes-in-a-source-build)
 adds timer handles, request-scoped hooks, stream adapters, compression
-formats and key generation. The [qualification table](web-conformance.md#nodejs-test-coverage)
-compares the published SDK with this checkout. The source build still
-reports `0.7.2`. Check `commit` in `share/workerlet/build-info.txt` when
-identifying an SDK. The [Linux performance data](benchmarks.md) predates
-these changes and uses the Web profile.
+formats and key generation, split into on-demand `.rodata` bytecode slices,
+alongside smaller stripped Release binaries and the WebSocket upgrade and
+request cancellation fixes. The [qualification table](web-conformance.md#nodejs-test-coverage)
+compares the published v0.7.2 SDK with this checkout. Check `commit` in
+`share/workerlet/build-info.txt` when identifying an SDK. The
+[Linux performance data](benchmarks.md) predates these changes and uses
+the Web profile.
 
 ## What changed in 0.7.2
 
@@ -42,13 +46,14 @@ for environment injection and both compatibility flags. Use `workerlet/app-v4`.
 The [corrected manifest](../data/capability-manifest.json) has a different
 SHA-256 digest. Keep the Host, worker and compiler from the same build.
 
-## Known issue
+## Known issue in published v0.7.2 packages
 
-In the published Linux and Windows x86_64 packages, registering an
+In the published v0.7.2 Linux and Windows x86_64 packages, registering an
 immediately resolved promise with `ctx.waitUntil()` during a WebSocket
-upgrade can interrupt the connection.
-Use the [inbound echo example](../guides/use-websockets.md#important-inbound-behaviors)
-without a background task. This case has not been checked on macOS.
+upgrade can interrupt the connection. Source builds from `0.7.3` fix this
+lifecycle. On v0.7.2 binaries, use the
+[inbound echo example](../guides/use-websockets.md#important-inbound-behaviors)
+without a background task. This case has not been checked on macOS v0.7.2 binaries.
 
 ## Verify the published build
 
@@ -64,4 +69,4 @@ container image digests. The release was built from
 | Packages | [Release workflow](https://github.com/rowanellis-113/workerlet/actions/runs/52004691846) |
 | Web API coverage | [Selected tests and known differences](web-conformance.md) |
 
-[Release notes](../../release-notes/v0.7.2.md) · [Source manifest](../data/runtime-source-manifest.json) · [Machine-readable status](../data/current-status.json) · [History](../history/README.md)
+[Release notes](../../release-notes/v0.7.3.md) · [Source manifest](../data/runtime-source-manifest.json) · [Machine-readable status](../data/current-status.json) · [History](../history/README.md)

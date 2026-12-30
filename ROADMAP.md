@@ -1,10 +1,10 @@
 # workerlet roadmap
 
-workerlet 0.7.2 runs Fetch apps in separate processes on Linux, macOS and
+workerlet 0.7.3 runs Fetch apps in separate processes on Linux, macOS and
 Windows. The managed Host deploys and recovers app versions. Operators can
 use one policy across systems and supply local paths at startup.
 
-[Install v0.7.2](docs/guides/install-packages.md) · [Release notes](release-notes/v0.7.2.md) · [Published builds](docs/reference/release-status.md)
+[Install v0.7.2](docs/guides/install-packages.md) · [Release notes](release-notes/v0.7.3.md) · [Published builds](docs/reference/release-status.md)
 
 ## What works in v0.7
 

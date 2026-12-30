@@ -643,7 +643,7 @@ assert.ok(
 );
 assert.equal(currentStatus.runtime.sourceCommit, currentStatus.stable.sourceCommit);
 assert.equal(currentStatus.runtime.sourceTree, currentStatus.stable.sourceTree);
-assert.equal(currentStatus.runtime.version, '0.7.2');
+assert.equal(currentStatus.runtime.version, '0.7.3');
 const notesPath = `release-notes/v${currentStatus.runtime.version}.md`;
 assert.ok(readme.includes(`(${notesPath})`), 'README must link the checkout release notes');
 const notes = await readFile(path.join(root, notesPath), 'utf8');
@@ -719,7 +719,7 @@ assert.ok(
   'vendorPatchChanges must be limited to vendored compression libraries (zlib/brotli/zstd)',
 );
 assert.equal(currentStatus.checkout.releaseQualificationInherited, false);
-assert.equal(currentStatus.runtime.version, targetVersion);
+assert.equal(currentStatus.runtime.version, '0.7.3');
 assert.equal(
   currentStatus.runtime.sourceScope,
   `qualified stable interface baseline (${targetTag}); current checkout has declared engine, build, and runtime changes`,

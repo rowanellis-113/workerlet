@@ -361,11 +361,13 @@ require explicit [Module Worker negotiation](embedding-api.md).
 | Private storage | Verify ownership and file identities. Use `sha256-<hex>` on disk and `sha256:<hex>` in the API and active record. | `host_managed_fs` and `host_managed_cross_platform` |
 | Service lifecycle | Signal readiness after recovery, authenticate local clients, deploy and roll back, drain on stop and preserve retirement on restart. | `host_managed_cross_platform` |
 
-**Observed 0.7.2 deviation.** In the Linux and Windows x86_64 packages,
-adding `ctx.waitUntil(Promise.resolve())` to the inbound 101 echo handler
-caused `terminal continuation leak`. The same handler without that call
-echoed data and closed with code 1000. This manual comparison does not
-establish macOS behavior. See the [WebSocket example](../guides/use-websockets.md#important-inbound-behaviors).
+**Observed 0.7.2 deviation (repaired in 0.7.3 source).** In the published
+0.7.2 Linux and Windows x86_64 packages, adding `ctx.waitUntil(Promise.resolve())`
+to the inbound 101 echo handler caused `terminal continuation leak`. The same
+handler without that call echoed data and closed with code 1000. `0.7.3`
+defers published tail termination until HTTP settlement and locks the behavior
+in `worker_module_tail_lifecycle` (Subcases D–F). See the
+[WebSocket example](../guides/use-websockets.md#important-inbound-behaviors).
 
 [Run the Host checks](../guides/run-tests.md#managed-host) ·
 [Platform requirements](platform-support.md) ·

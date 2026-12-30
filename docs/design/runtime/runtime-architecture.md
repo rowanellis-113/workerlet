@@ -1,6 +1,6 @@
 # Architecture and Product Boundary
 
-workerlet 0.7.2 uses C ABI v8, FetchRPC v4 and Binding RPC v2. The
+workerlet 0.7.3 uses C ABI v8, FetchRPC v4 and Binding RPC v2. The
 [Host](../../reference/host-configuration.md) accepts `workerlet/app-v4`
 and always starts Module Workers. [C embedders](../../reference/embedding-api.md)
 select the Module Worker capability explicitly.
@@ -61,7 +61,7 @@ See [HTTP/2 stream cancellation](engine-foundation-upgrade.md#http2-stream-cance
 
 Platform support splits into two independent commitments: native development and production isolation.
 
-workerlet 0.7.2 supports strict workers and both Host modes on Linux, macOS
+workerlet 0.7.3 supports strict workers and both Host modes on Linux, macOS
 and Windows. All three platforms load source and trusted bytecode and share
 the same request, streaming, cancellation and replacement lifecycle.
 

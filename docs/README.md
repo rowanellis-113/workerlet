@@ -11,7 +11,7 @@
 | Give an app a trusted operation | Install a [Binding](guides/use-binding-rpc-v2.md) with a `workerlet/binding-v2` manifest and grant it to the app. |
 | Check a deployment | Compare [platform controls](reference/platform-support.md), [release artifacts](reference/release-status.md) and [benchmark inputs](reference/benchmarks.md). |
 
-[Release notes](../release-notes/v0.7.2.md) · [Build from source](guides/build-from-source.md)
+[Release notes](../release-notes/v0.7.3.md) · [Build from source](guides/build-from-source.md)
 
 ## Build an application
 

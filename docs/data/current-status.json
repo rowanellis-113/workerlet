@@ -5,7 +5,7 @@
     "branch": "main",
     "buildInputChanges": {
       "CMakeLists.txt": {
-        "currentGitObject": "8f7951e8dc512a28417cb02f3b0fa36255b32795",
+        "currentGitObject": "99efbce0ab3f3a4b620a5a5c9d63a33315e170a7",
         "qualifiedGitObject": "5c6bc3e8fdfd18e68bb4d4c25e37ec8a43374ece"
       },
       "cmake/GeneratePackageArtifacts.cmake": {
@@ -37,7 +37,7 @@
         "qualifiedGitObject": "8c0789cd43124906538cb48c3f25b05afa9610f7"
       }
     },
-    "changeScope": "Source builds after v0.7.2 add Node.js stream adapters, request-scoped async hooks, timer handles, key generation, Brotli and Zstandard. The Node.js v24.14.0 check covers selected test/parallel files. This checkout also includes the WebSocket upgrade and request cleanup fixes.",
+    "changeScope": "v0.7.3 candidate over the v0.7.2 baseline: fixes inbound 101 WebSocket upgrades with pre-settled ctx.waitUntil() tails and 5-branch cancel/timeout RequestToken reclamation, adds Node.js v24.14.0 test/parallel parity across 20 isolate-safe built-in groups (stateful zlib/Brotli/Zstandard, Web/Node stream adapters and structuredClone transfer, request-scoped async_hooks, expanded node:crypto, timer handles, and CVE-2025-27210 path hardening), splits node_compat_core into 8 lazy .rodata bytecode slices, and shrinks shipped binaries via Release section GC, cold -Os, CPack strip, and lightweight qjs+mbedcrypto workerlet-compile.",
     "headerSHA256": "b01cecec8841e1c792af4c9643ee7629276dcd12c9c789fa433f2576d3792171",
     "inputManifest": "docs/data/runtime-source-manifest.json",
     "kind": "runtime-feature-successor",
@@ -1378,10 +1378,10 @@
       "workerlet:utils",
       "workerlet:uuid"
     ],
-    "version": "0.7.2"
+    "version": "0.7.3"
   },
   "schema": 1,
-  "sourceChangeScope": "Source builds after v0.7.2 add Node.js stream adapters, request-scoped async hooks, timer handles, key generation, Brotli and Zstandard. The Node.js v24.14.0 check covers selected test/parallel files. This checkout also includes the WebSocket upgrade and request cleanup fixes.",
+  "sourceChangeScope": "v0.7.3 candidate over the v0.7.2 baseline: fixes inbound 101 WebSocket upgrades with pre-settled ctx.waitUntil() tails and 5-branch cancel/timeout RequestToken reclamation, adds Node.js v24.14.0 test/parallel parity across 20 isolate-safe built-in groups (stateful zlib/Brotli/Zstandard, Web/Node stream adapters and structuredClone transfer, request-scoped async_hooks, expanded node:crypto, timer handles, and CVE-2025-27210 path hardening), splits node_compat_core into 8 lazy .rodata bytecode slices, and shrinks shipped binaries via Release section GC, cold -Os, CPack strip, and lightweight qjs+mbedcrypto workerlet-compile.",
   "stable": {
     "assets": [
       {

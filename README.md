@@ -6,7 +6,7 @@
 
 [![Testing](https://github.com/rowanellis-113/workerlet/actions/workflows/testing-validity.yml/badge.svg)](https://github.com/rowanellis-113/workerlet/actions/workflows/testing-validity.yml)
 [![Formatting](https://github.com/rowanellis-113/workerlet/actions/workflows/format.yml/badge.svg)](https://github.com/rowanellis-113/workerlet/actions/workflows/format.yml)
-[![workerlet v0.7.2](https://img.shields.io/badge/workerlet-v0.7.2-2563eb)](release-notes/v0.7.2.md)
+[![workerlet v0.7.3](https://img.shields.io/badge/workerlet-v0.7.3-2563eb)](release-notes/v0.7.3.md)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-perf--site-10b981)](https://rowanellis-113.github.io/workerlet/)
 [![C ABI](https://img.shields.io/badge/C_ABI-v8-0f766e)](docs/reference/embedding-api.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -145,7 +145,7 @@ Then add `-DCMAKE_PREFIX_PATH="$HOME/.local/workerlet-deps"` to CMake.
 
 ## Configuration
 
-Each file has one owner. In v0.7.2, use these exact `apiVersion` values.
+Each file has one owner. In v0.7.3, use these exact `apiVersion` values.
 
 | File | `apiVersion` | Who controls it |
 | --- | --- | --- |
@@ -273,7 +273,7 @@ workerlet --app-dir . --listen 127.0.0.1:8080 \
 
 In another terminal, run `curl -fsS http://127.0.0.1:8080/`. Expect `d29ya2VybGV0`.
 
-**Building from source?** This checkout adds Node `Timeout` handles,
+**Building from source?** The v0.7.3 checkout adds Node `Timeout` handles,
 request-scoped async hooks, and Brotli and Zstandard streams. The published
 v0.7.2 SDK runs the example above. Check the [porting notes](docs/guides/use-nodejs-compat.md#what-changes-in-a-source-build)
 before using the new APIs.
@@ -283,7 +283,7 @@ before using the new APIs.
 ## Benchmarks
 
 The charts use a [Linux build of v0.7.0](docs/reference/benchmarks.md)
-at `2a1a5f8f`. No v0.7.2 performance measurements are included.
+at `2a1a5f8f`. No v0.7.2 or v0.7.3 performance measurements are included.
 
 ### Independent application density
 
@@ -441,7 +441,7 @@ flowchart LR
     Router <-->|"FetchRPC v4"| AppHeap
 ```
 
-The v0.7.2 SDK uses C ABI v8. Link `libworkerlet_runtime` and include
+The v0.7.3 SDK uses C ABI v8. Link `libworkerlet_runtime` and include
 `<workerlet/runtime.h>` for C or `<workerlet/runtime.hpp>` for C++.
 Use this example inside your [server startup function](docs/reference/embedding-api.md).
 
@@ -464,7 +464,7 @@ workerlet::Worker worker(config);
 <details>
 <summary>Security defaults &amp; 12 built-in <code>workerlet:*</code> modules</summary>
 
-- **Strict mode.** `strict_sandbox` is off by default in the C API. Check that `WORKERLET_EVENT_READY.flags` contains the sandbox features required by the deployment. Use `WORKERLET_SANDBOX_FEATURE_PLATFORM_STRICT_BASE` with v0.7.2 headers.
+- **Strict mode.** `strict_sandbox` is off by default in the C API. Check that `WORKERLET_EVENT_READY.flags` contains the sandbox features required by the deployment. Use `WORKERLET_SANDBOX_FEATURE_PLATFORM_STRICT_BASE` with v0.7.3 headers.
 - **Deny-by-default:** When `egress_policy == NULL` and `capability_policy->net_policy == NULL`, all egress Fetch requests are denied. `tjs:*` modules cannot be enabled through configuration. Load only trusted bytecode built for the matching worker.
 - **Resource &amp; policy modules:** `workerlet:env`, `workerlet:fs`, `workerlet:stdio`, `workerlet:storage`, `workerlet:system`, `workerlet:permissions`
 - **Utility modules:** `workerlet:assert`, `workerlet:getopts`, `workerlet:hashing`, `workerlet:ipaddr`, `workerlet:utils`, `workerlet:uuid`
@@ -475,7 +475,7 @@ workerlet::Worker worker(config);
 
 [Guides](docs/README.md) · [Frameworks](docs/reference/frameworks/README.md) · [Host configuration](docs/reference/host-configuration.md) · [C/C++ API](docs/reference/embedding-api.md) · [Platform support](docs/reference/platform-support.md)
 
-[Architecture](docs/design/README.md) · [Web conformance](docs/reference/web-conformance.md) · [Release notes](release-notes/v0.7.2.md) · [Roadmap](ROADMAP.md)
+[Architecture](docs/design/README.md) · [Web conformance](docs/reference/web-conformance.md) · [Release notes](release-notes/v0.7.3.md) · [Roadmap](ROADMAP.md)
 
 ---
 

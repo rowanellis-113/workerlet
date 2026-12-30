@@ -154,10 +154,10 @@ cannot reuse that native I/O origin, even when the object remains reachable
 or closed.
 
 The design gives an inbound 101 connection and the HTTP tail separate
-lifetimes. The 0.7.2 Linux and Windows x86_64 packages failed the
-[upgrade with an immediately settled tail](../../guides/use-websockets.md#important-inbound-behaviors).
-The plain echo handler worked on both. Do not rely on that combined
-lifecycle in this release.
+lifetimes. The published 0.7.2 Linux and Windows x86_64 packages failed the
+[upgrade with an immediately settled tail](../../guides/use-websockets.md#important-inbound-behaviors);
+the 0.7.3 source build repairs that lifecycle (`worker_module_tail_lifecycle`
+Subcases D–F). Do not rely on that combined lifecycle on 0.7.2 binaries.
 
 Retained local incoming owners after transport EOF use the optional v4 lifetime
 extension. Physical network reservations and local async liveness are separate,

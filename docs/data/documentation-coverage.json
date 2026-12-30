@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "reviewedDate": "2026-12-29",
+  "reviewedDate": "2026-12-30",
   "sourceBaseline": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
   "meaning": "The review covers maintained claims and the status of historical material. It does not repeat each command or requalify historical measurements.",
   "counts": {
@@ -8,7 +8,7 @@
     "historical-plan-or-journal": 20,
     "historical-translation": 38,
     "immutable-evidence": 1,
-    "release-history": 22
+    "release-history": 23
   },
   "documents": [
     {
@@ -24,7 +24,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "12c6fc9f1714a9325188caca8eba33c095629e316c39150bdcfc509ae216157d",
+      "sha256": "9e65880b4ce37b8d594db3f31191751175e856102dea16e6423dda5a0b6cf090",
       "review": "Start a worker, configure app permissions and Node.js support, manage versions and interpret the Linux charts.",
       "lineCount": 482
     },
@@ -33,7 +33,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "c1204136d6669a7546c3948e89b1ee12167f68cc6ee2f557b1e0eef9d435766d",
+      "sha256": "4e541fdd1fe378ba111fb7b5316af51845c3b8b422c374451e74886ec3d003c8",
       "review": "Current v0.7 capabilities, proposed v0.8\u2013v1.0 milestones, acceptance criteria and exclusions.",
       "lineCount": 113
     },
@@ -87,7 +87,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "b4800b19c93938959d7e4c2a7007f1a7d0fa86875b117f4d3fc9cdf2467de79b",
+      "sha256": "713221d970b24f1ae9331021c4c3f7799304bd364be00a34990bebb51360e5e6",
       "review": "Find the app, operator and Binding setup paths for workerlet 0.7.2."
     },
     {
@@ -230,7 +230,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "f0799776938010b6c99bdc86ce214ad0676689341f8d85ce8ae4216f5dac8abb",
+      "sha256": "f425b72ca4a65d48f3192e0262be89e540024443376dcd0c36a02f335180961f",
       "review": "Worker startup, QBC v2 loading, runtime ownership and platform controls."
     },
     {
@@ -654,7 +654,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "e0e1c1fccf771c6557a299a775a6eac5642df1c2200d85c9547f31d7597e52b7",
+      "sha256": "c9c3539cc6c3e8710caa87d326a4559e6cec199efaa34ffe18cbb15db1f928d2",
       "review": "Run Base64 and Brotli examples, select flags, bundle npm dependencies and check API availability on each build."
     },
     {
@@ -662,9 +662,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "1eada3ab2bb21fbeb5d055f56eb62136f7e6f33586427ff9be87f58cbd798534",
+      "sha256": "4f9164f7060619fc4dff742267fd92eb05388f68639c057e8fc333ab4d756ee2",
       "review": "How to accept, send and close WebSocket connections and grant outbound access.",
-      "lineCount": 154
+      "lineCount": 155
     },
     {
       "path": "docs/history/README.md",
@@ -927,7 +927,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "6a8d54c7f2f83d97668ad5fdca1fb35017c4c8ba7dfc6fb0151b9affc5702757",
+      "sha256": "f1b0f07a7778d1c72e4c46c6bba531e7331a7be8f1d89fe189fe9c3ddd0364aa",
       "review": "C ABI v8 startup, request and event lifetimes, cancellation, resource limits and self-spawn options.",
       "lineCount": 539
     },
@@ -984,7 +984,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "a1588eb527402043a4f173ff3b135f4235918bb23955543416ea7aad61f5d7c9",
+      "sha256": "3e722a96db46c352cad0f7ddf168140ca4319b15a697cf5c6cfdcf0c222a6ff6",
       "review": "Compare managed deployment, strict controls and resource accounting across Linux, macOS and Windows."
     },
     {
@@ -1017,7 +1017,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "89f1e419681a2ad7da4bf02257497764ed2f32ec18d25e88c57efca4795748bc",
+      "sha256": "49da1fc2492c2c45b62950f89b8db89be9116fb3ac00af8084bac1f7dbd1bf13",
       "review": "WebSocket state, message ownership, outbound connections and close behavior.",
       "archivedSource": "docs/history/archives/2026-11-17/workerd-websocket-semantics.md.txt",
       "lineCount": 230
@@ -1027,9 +1027,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "f056f82a05eb905fdc8132e3213989169e7292ee6c584fe427e45292ddf265ac",
+      "sha256": "0bd06a1f5693796907d3293a896f4792eef04a0dcae617aed1b500de14d845d1",
       "review": "Identify the v0.7.2 SDK and distinguish it from source builds and Linux benchmark measurements.",
-      "lineCount": 67
+      "lineCount": 72
     },
     {
       "path": "docs/reference/runtime-behavior.md",
@@ -1085,9 +1085,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "2fe924804560f9cf1cae001b5360b54ee5c53385b730c28b3bb39effcc63c17c",
+      "sha256": "ba058b3e9f563c4a4a27abff2918f1b8d15a11923a27934b74b58949e498028e",
       "review": "Web API reference profiles, exceptions and Node.js qualification results for source and release builds.",
-      "lineCount": 463
+      "lineCount": 465
     },
     {
       "path": "examples/README.md",
@@ -1158,7 +1158,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "500f3fe7135a225b52004828df9e0d31dd46201f852c9b7dd2a15d969a7046bf",
+      "sha256": "f8a61f3fcd88d563b2610dc7005bd1eb91dae990d75f0c4ffa1405004bdf6b47",
       "review": "Run the site, distinguish application examples from benchmark evidence and replay archived measurements.",
       "lineCount": 160
     },
@@ -1337,6 +1337,14 @@
       "hashMode": "canonical-lf-text",
       "sha256": "a64de8f22bccce0650b6d0a7a9e3aca3c2da6b5109ddcd955e728114926defe4",
       "review": "Release notes for workerlet v0.7.2 cross-platform --mode managed."
+    },
+    {
+      "path": "release-notes/v0.7.3.md",
+      "kind": "release-history",
+      "reviewed": true,
+      "hashMode": "canonical-lf-text",
+      "sha256": "cc6cae7a4a77a5fef0b19c368e6b30de5c568a45892f706f694e1498195b8bd3",
+      "review": "Release notes for workerlet v0.7.3 WebSocket/cancellation fixes, Node.js v24.14.0 parity, lazy bytecode slices, and binary size reduction."
     }
   ]
 }

@@ -8,8 +8,9 @@ bundle inside the worker process.
 The [v0.7.2 SDK](install-packages.md) runs the Base64 example. For the
 [new stream, timer and crypto APIs](#what-changes-in-a-source-build),
 [build the Host and worker](build-from-source.md) from this checkout.
-Both builds report `0.7.2`. Keep the executables together and check the
-build's source revision when comparing behavior.
+Published packages report `0.7.2`; source builds from this checkout report
+`0.7.3`. Keep the executables together and check the build's source
+revision when comparing behavior.
 
 ## Run a Worker
 

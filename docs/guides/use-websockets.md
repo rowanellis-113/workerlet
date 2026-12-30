@@ -47,11 +47,12 @@ JS
 
 ### Important inbound behaviors
 
-**Known issue in 0.7.2.** Keep `ctx.waitUntil()` out of this upgrade
-handler. With `ctx.waitUntil(Promise.resolve())` immediately before the
-101 response, the Linux and Windows x86_64 release builds logged
-`terminal continuation leak` and the echo failed. The handler above
-needs no background task to keep the connection open.
+**Known issue in published 0.7.2 packages (fixed in 0.7.3 source).** Keep
+`ctx.waitUntil()` out of this upgrade handler when running the published
+0.7.2 Linux or Windows x86_64 builds, which logged
+`terminal continuation leak` when `ctx.waitUntil(Promise.resolve())` ran
+immediately before the 101 response. The handler above needs no background
+task to keep the connection open.
 
 | Task | Behavior |
 | --- | --- |

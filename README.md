@@ -6,7 +6,7 @@
 
 [![Testing](https://github.com/rowanellis-113/workerlet/actions/workflows/testing-validity.yml/badge.svg)](https://github.com/rowanellis-113/workerlet/actions/workflows/testing-validity.yml)
 [![Formatting](https://github.com/rowanellis-113/workerlet/actions/workflows/format.yml/badge.svg)](https://github.com/rowanellis-113/workerlet/actions/workflows/format.yml)
-[![workerlet v0.7.3](https://img.shields.io/badge/workerlet-v0.7.3-2563eb)](release-notes/v0.7.3.md)
+[![workerlet v0.7.3 candidate](https://img.shields.io/badge/workerlet-v0.7.3_candidate-2563eb)](release-notes/v0.7.3.md)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-perf--site-10b981)](https://rowanellis-113.github.io/workerlet/)
 [![C ABI](https://img.shields.io/badge/C_ABI-v8-0f766e)](docs/reference/embedding-api.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -38,8 +38,10 @@ Run user scripts and AI-generated JavaScript on your own servers.
 
 ## Quick Start
 
-Run this local example in an empty directory with Docker on Linux, macOS or WSL.
-For a native install, use the [v0.7.2 packages](docs/guides/install-packages.md).
+Start in an empty directory on Linux, macOS or WSL. This Docker example
+uses the [published v0.7.2 image](docs/guides/install-packages.md).
+To try [v0.7.3](release-notes/v0.7.3.md), [build the candidate](docs/guides/build-from-source.md#build-the-v073-candidate)
+and run the same files with the native Host below.
 
 ```sh
 cat > workerlet.json <<'JSON'
@@ -273,24 +275,24 @@ workerlet --app-dir . --listen 127.0.0.1:8080 \
 
 In another terminal, run `curl -fsS http://127.0.0.1:8080/`. Expect `d29ya2VybGV0`.
 
-**Building from source?** The v0.7.3 checkout adds Node `Timeout` handles,
-request-scoped async hooks, and Brotli and Zstandard streams. The published
-v0.7.2 SDK runs the example above. Check the [porting notes](docs/guides/use-nodejs-compat.md#what-changes-in-a-source-build)
-before using the new APIs.
+**New in v0.7.3.** Use [Brotli or Zstandard](docs/guides/use-nodejs-compat.md#stream-a-brotli-response)
+to compress a response. Global timers now return Node `Timeout` handles
+when the flag is on. Check the [porting notes](docs/guides/use-nodejs-compat.md#what-changes-in-a-source-build)
+for stream defaults, async hooks and key generation.
 
 [Bundle TypeScript](docs/guides/use-nodejs-compat.md#bundle-a-typescript-app) · [Port a fetch listener](docs/guides/use-nodejs-compat.md#port-a-fetch-listener) · [Check Node.js test coverage](docs/guides/run-tests.md#nodejs-compatibility)
 
 ## Benchmarks
 
-The primary charts use a [Linux build of v0.7.3](docs/reference/benchmarks.md)
-at `4ea55c6c` (`nodejs_compat` off). Published install packages remain at `v0.7.2` until `v0.7.3` ships.
+We measured the [v0.7.3 candidate](docs/reference/benchmarks.md) at `4ea55c6c`
+on WSL2 Linux with the strict sandbox on and `nodejs_compat` off.
 
 ### Independent application density
 
-At **256 active apps**, workerlet used **729.53 MiB** of service PSS and workerd
-used **1,455.10 MiB**. Both ran the same mix of Hono, itty-router, orders
-and pricing apps. Each app served one request per second for 60 seconds
-after warmup.
+At **256 active apps**, workerlet used **729.53 MiB** of service PSS,
+about half of workerd’s **1,455.10 MiB**. Both served the same mix of Hono,
+itty-router, orders and pricing apps. After warmup each app handled one
+request per second for 60 seconds.
 
 <a href="https://rowanellis-113.github.io/workerlet/#economics">
   <picture>
@@ -302,21 +304,21 @@ after warmup.
   </picture>
 </a>
 
-Solid lines show measured service PSS through 256 apps. Dashed lines show
-linear estimates at 2 GiB.
+We tested up to 256 apps. The dashed lines estimate **729 apps** for
+workerlet and **366** for workerd at 2 GiB if memory grows at the same rate.
 
 [Switch sampling phases](https://rowanellis-113.github.io/workerlet/#economics) · [Read the method](docs/reference/benchmarks.md#independent-application-density) · [Run the app benchmark](bench/app-density.md)
 
 ### Cold start and throughput
 
-On Linux, the **1M bundle** reached its first response in **8.68 ms** from
-bytecode and **62.76 ms** from source (**4.32 ms** and **4.23 ms** for 10K).
+For a **1M bundle**, precompiling cut time to first response from
+**62.76 ms** to **8.68 ms**. For 10K, source and bytecode were close
+at 4.23 ms and 4.32 ms. Compilation time is excluded.
 
-With 64 keep-alive connections, workerlet served **68,291.3 requests/s** for
-1 KiB JSON at **26.9 MiB** of service PSS after load (**15.0 MiB** after trickle). It led workerd on four workloads. On Hono, workerd served
-21,264.2 requests/s to workerlet’s 17,853.6. See the
-[version comparison](docs/reference/benchmarks.md#what-changed-between-builds)
-for changes across recent builds.
+With 64 keep-alive connections, workerlet served **68,291.3 requests/s**
+for 1 KiB JSON. It led workerd on four of five workloads. On Hono,
+workerd served 21,264.2 requests/s to workerlet’s 17,853.6.
+[Compare with the previous run](docs/reference/benchmarks.md#what-changed-between-builds).
 
 <a href="https://rowanellis-113.github.io/workerlet/#overview">
   <picture>
@@ -331,9 +333,10 @@ when running potentially malicious code. Its managed service adds other isolatio
 
 ### Run the standard benchmarks
 
-For a quick throughput check from a Linux checkout, run the native CLI.
-The CLI uses a local installation or downloads the latest release into
-`bench/.cache/`.
+For a quick throughput check on Linux, run the native CLI. It uses a
+local installation or downloads the published release into `bench/.cache/`.
+To test v0.7.3, point it at your [local build](docs/guides/build-from-source.md)
+with `--build-dir ./build-release`.
 
 ```sh
 python3 bench/bench.py
@@ -407,7 +410,12 @@ with the debugger off. [See the measured commit and binary versions](docs/refere
 
 ## WebSocket &amp; Streaming Stability
 
-In a separate Linux soak run (`0.7.0` at `2a1a5f8f`), one worker delivered 18,000 SSE events over 30 minutes. Its PSS fell
+In v0.7.3 a WebSocket stays open when a `ctx.waitUntil()` task finishes
+before the upgrade response. See the [echo handler](docs/guides/use-websockets.md#important-inbound-behaviors)
+for the lifetime rules.
+
+The last long-running Linux test used **v0.7.0** at `2a1a5f8f`.
+One worker delivered 18,000 SSE events over 30 minutes. Its PSS fell
 568 KiB between minutes 1 and 30. With 32 WebSockets open, the Host used
 49 file descriptors and returned to 17 after close. The
 [stability results](docs/reference/benchmarks.md#websocket-and-sse-stability)

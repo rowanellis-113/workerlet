@@ -12,12 +12,11 @@ DevTools, use the [debugger image](run-application.md#debug-with-chrome-devtools
 | --- | --- | --- |
 | Official release (`Latest`) | [v0.7.2](https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2) | `a8e1a341ac04fa0d041d0148126c7d144096d9e2` |
 
-Pin the tag in automation. See [release status](../reference/release-status.md#release-and-development-channels)
-for package verification and the tested source.
-
-The v0.7.2 packages support `nodejs_compat`. For [Brotli streams, Node
-timer handles and request-scoped hooks](use-nodejs-compat.md#what-changes-in-a-source-build),
-[build from source](build-from-source.md).
+Pin the published tag in automation. The commands below install v0.7.2.
+For the v0.7.3 candidate, [build the measured revision](build-from-source.md#build-the-v073-candidate).
+Use that build for [Brotli streams and Node timer handles](use-nodejs-compat.md#what-changes-in-a-source-build).
+Check [release status](../reference/release-status.md#release-and-development-channels)
+for the source and verification record of each build.
 
 ## Install on Linux or macOS
 

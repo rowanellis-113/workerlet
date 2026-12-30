@@ -4,7 +4,7 @@ workerlet 0.7.3 runs Fetch apps in separate processes on Linux, macOS and
 Windows. The managed Host deploys and recovers app versions. Operators can
 use one policy across systems and supply local paths at startup.
 
-[Install v0.7.2](docs/guides/install-packages.md) · [Release notes](release-notes/v0.7.3.md) · [Published builds](docs/reference/release-status.md)
+[Build v0.7.3](docs/guides/build-from-source.md#build-the-v073-candidate) · [Release notes](release-notes/v0.7.3.md) · [Published builds](docs/reference/release-status.md)
 
 ## What works in v0.7
 
@@ -18,16 +18,16 @@ use one policy across systems and supply local paths at startup.
 | Embed a worker and verify its sandbox | [C/C++ API](docs/reference/embedding-api.md) and [platform guarantees](docs/reference/platform-support.md) |
 | Plan Linux capacity | [Memory for independent apps under traffic](docs/reference/benchmarks.md#independent-application-density) and [copies of a single app after warmup](docs/reference/benchmarks.md#copies-of-one-application-in-2-gib) |
 
-## In the source build
+## v0.7.3 candidate
 
-The [Node.js compatibility update](docs/guides/use-nodejs-compat.md#what-changes-in-a-source-build)
-adds Node timer handles, request-scoped async hooks, Web Streams adapters,
-Brotli, Zstandard and more `node:crypto` operations. The published v0.7.2
-packages predate these changes.
-
-We check [npm bundles and upstream Node.js tests](docs/guides/run-tests.md#nodejs-compatibility)
-separately. A working import does not imply access to the filesystem,
-sockets or the Host environment.
+- **Request lifetime.** A settled `waitUntil()` task can finish before a
+  [WebSocket upgrade](docs/guides/use-websockets.md#important-inbound-behaviors).
+  Cancellation and timeouts release request slots for reuse.
+- **npm apps.** [Node timer handles, async hooks, stream adapters and compression](docs/guides/use-nodejs-compat.md#what-changes-in-a-source-build)
+  use the existing flag. We test [npm bundles and upstream APIs](docs/guides/run-tests.md#nodejs-compatibility) separately.
+- **Deployment.** [On-demand modules](docs/design/runtime/nodejs-compat.md#startup-and-memory)
+  reduce the code loaded by individual workers. The [build comparison](docs/reference/benchmarks.md#what-changed-between-builds)
+  separates binary size, memory under traffic and startup time.
 
 ## Planned milestones
 

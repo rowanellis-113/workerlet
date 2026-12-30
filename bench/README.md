@@ -3,7 +3,9 @@
 Run these commands from the repository root on Linux. Start with a short
 throughput test. The runner uses workerlet on your path or downloads and
 verifies the latest Linux release in `bench/.cache/`. It also tests
-reference runtimes it finds locally.
+reference runtimes it finds locally. For v0.7.3, [build the measured
+revision](../docs/guides/build-from-source.md#build-the-v073-candidate)
+and add `--build-dir ./build-release` to the command.
 
 ```sh
 python3 bench/bench.py
@@ -126,8 +128,10 @@ use `run-ab.sh` and fake components to check how the harness handles errors.
 
 For a runtime comparison, keep the application bundle, load generator,
 CPU set and request schedule fixed. Record the order of the builds.
-The [v0.7.0 comparison](../docs/reference/benchmarks.md#what-changed-between-builds)
-shows why results taken on different days can tell a different story.
+The [v0.7.3 comparison](../docs/reference/benchmarks.md#what-changed-between-builds)
+shows the differences between two dated runs. Use the [fixed-bundle
+comparison](../docs/reference/benchmarks.md#throughput-with-a-fixed-bundle-v061--v070)
+for the earlier builds measured in one session.
 The [v0.7.3 session review](../docs/data/performance-review-v073.json) records
 lane checksums and verified response counts, while the
 [v0.7.0 review](../docs/data/performance-review-v070.json) retains the

@@ -37,7 +37,7 @@
         "qualifiedGitObject": "8c0789cd43124906538cb48c3f25b05afa9610f7"
       }
     },
-    "changeScope": "v0.7.3 candidate over the v0.7.2 baseline: fixes inbound 101 WebSocket upgrades with pre-settled ctx.waitUntil() tails and 5-branch cancel/timeout RequestToken reclamation, adds Node.js v24.14.0 test/parallel parity across 20 isolate-safe built-in groups (stateful zlib/Brotli/Zstandard, Web/Node stream adapters and structuredClone transfer, request-scoped async_hooks, expanded node:crypto, timer handles, and CVE-2025-27210 path hardening), splits node_compat_core into 8 lazy .rodata bytecode slices, propagates WORKERLET_RUNTIME_VERSION to Host CDP metadata, and shrinks shipped binaries via Release section GC, cold -Os, CPack strip, and lightweight qjs+mbedcrypto workerlet-compile.",
+    "changeScope": "The v0.7.3 candidate fixes WebSocket upgrades and releases request slots after cancellation or timeout. It adds Node timer handles, request-scoped hooks, stream adapters, stream transfer, key generation, Brotli and Zstandard. Tests cover selected Node.js v24.14.0 APIs in 20 groups. Workers load built-ins on demand. Release builds reduce executable size and the debugger reports the runtime version.",
     "headerSHA256": "b01cecec8841e1c792af4c9643ee7629276dcd12c9c789fa433f2576d3792171",
     "inputManifest": "docs/data/runtime-source-manifest.json",
     "kind": "runtime-feature-successor",
@@ -1398,7 +1398,7 @@
     "version": "0.7.3"
   },
   "schema": 1,
-  "sourceChangeScope": "v0.7.3 candidate over the v0.7.2 baseline: fixes inbound 101 WebSocket upgrades with pre-settled ctx.waitUntil() tails and 5-branch cancel/timeout RequestToken reclamation, adds Node.js v24.14.0 test/parallel parity across 20 isolate-safe built-in groups (stateful zlib/Brotli/Zstandard, Web/Node stream adapters and structuredClone transfer, request-scoped async_hooks, expanded node:crypto, timer handles, and CVE-2025-27210 path hardening), splits node_compat_core into 8 lazy .rodata bytecode slices, propagates WORKERLET_RUNTIME_VERSION to Host CDP metadata, and shrinks shipped binaries via Release section GC, cold -Os, CPack strip, and lightweight qjs+mbedcrypto workerlet-compile.",
+  "sourceChangeScope": "The v0.7.3 candidate fixes WebSocket upgrades and releases request slots after cancellation or timeout. It adds Node timer handles, request-scoped hooks, stream adapters, stream transfer, key generation, Brotli and Zstandard. Tests cover selected Node.js v24.14.0 APIs in 20 groups. Workers load built-ins on demand. Release builds reduce executable size and the debugger reports the runtime version.",
   "stable": {
     "assets": [
       {

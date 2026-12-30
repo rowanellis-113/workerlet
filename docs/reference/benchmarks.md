@@ -1,15 +1,18 @@
 # workerlet benchmarks
 
-The v0.7.3 candidate reached its first response in **8.68 ms** with a
-precompiled 1M bundle (**4.32 ms** for 10K). The 1M application took **62.76 ms** from source (**4.23 ms** for 10K).
-After warmup, **1,006 copies** of the 1M app (**1,103 copies** of 10K) fit within 2 GiB of service PSS.
-A separate test measured **729.53 MiB** while **256 different apps** served traffic (**1,455.10 MiB** on workerd).
+We measured the [v0.7.3 candidate](../guides/build-from-source.md#build-the-v073-candidate)
+at `4ea55c6c` on WSL2 Linux. Choose the test that matches your deployment.
 
-The primary measurements below use the Linux build of `v0.7.3` at `4ea55c6c`. They do
-not measure the [distributed release archives](release-status.md) or macOS and Windows,
-and the [30-minute SSE and WebSocket soak record](#websocket-and-sse-stability) remains on `v0.7.0` at `2a1a5f8f`.
-Use the [managed deployment guide](../guides/deploy-managed.md) for the
-current startup commands.
+| Question | Observed result |
+| --- | --- |
+| How much memory do different apps use under traffic? | At 256 active apps, service PSS was 729.53 MiB for workerlet and 1,455.10 MiB for workerd. |
+| How many copies of one app fit after warmup? | Within 2 GiB of service PSS, workerlet kept 1,103 copies of 10K or 1,006 copies of 1M after traffic stopped. |
+| When does precompiling help? | For 1M, the first response took 8.68 ms from bytecode and 62.76 ms from source. For 10K the difference was 0.09 ms. |
+| How fast does a Host serve requests? | At 64 connections, workerlet served 68,291.3 requests/s for 1 KiB JSON and 17,853.6 for Hono. |
+
+The results cover local Linux builds. The [stability tests](#websocket-and-sse-stability)
+use an earlier build. See [release status](release-status.md) for the
+published SDK and platform checks.
 
 - [Compare runtimes](#serving-and-memory) on five HTTP workloads.
 - [Compare independent apps](#independent-application-density) under steady traffic.
@@ -31,9 +34,8 @@ worker. These charts cannot estimate the cost of enabling the flag.
 
 ## Latest Accepted Record (`workerlet-perf-lane-v5`)
 
-The latest published benchmark point below was captured on the `v0.7.3`
-candidate under the `schema: 5` (`workerlet-perf-lane-v5`) contract;
-earlier `v0.7.0` and older records (`schema: 1..4`) remain replayable without modification.
+The v0.7.3 run uses schema 5. The [archive reader](../../bench/perf-evidence.md)
+also accepts the original schemas of earlier runs.
 
 | Field | Recorded value |
 | --- | --- |
@@ -139,6 +141,16 @@ HTTP listener per runtime. Each set contained equal numbers of Hono,
 itty-router, orders and pricing apps. Within each family the apps share
 a template, with distinct fee rules and private module state.
 
+| Active apps | workerlet PSS | workerd PSS | workerlet p99 | workerd p99 |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 104.59 MiB | 248.69 MiB | 1.36 ms | 1.94 ms |
+| 128 | 372.78 MiB | 764.30 MiB | 1.47 ms | 1.98 ms |
+| 256 | 729.53 MiB | 1,455.10 MiB | 1.43 ms | 1.79 ms |
+
+Each latency is the median of the runs’ 99th percentiles. These requests
+arrived at a fixed rate. Use the [throughput test](#serving-and-memory)
+to compare performance under heavier load.
+
 <a href="https://rowanellis-113.github.io/workerlet/#economics">
   <picture>
     <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="assets/readme-density-mobile-dark.svg" />
@@ -170,8 +182,7 @@ also gives 729 and 366 respectively.
 We stopped at 256 apps without imposing a 2 GiB limit. Bursts, larger working
 sets and brief peaks between samples can all reduce capacity.
 
-This WSL2 run on December 30 used the same binaries as the
-December 30 v0.7.3 density lane. The service used CPUs 0–3 and the
+This separate WSL2 run used the same binaries as the v0.7.3 pool test. The service used CPUs 0–3 and the
 client and sampler used CPUs 4–7.
 The [16 trial summaries](../data/app-density-v073.json) sit outside the
 release archives. [Run the benchmark](../../bench/app-density.md) to
@@ -197,27 +208,58 @@ establish a maximum under an enforced cgroup limit.
 
 ## What changed between builds
 
-Comparing `v0.7.0` (`2a1a5f8f`, December 23) with `v0.7.3` (`4ea55c6c`,
-December 30) on the same machine, reference binaries and Hono `5.0.5`
-bundle (`nodejs_compat` off):
+The two sessions used the same machine, reference runtimes and Hono 5.0.5
+bundle with `nodejs_compat` off. They ran a week apart. They show how the
+builds performed on those dates. They cannot isolate the cost of a single
+change.
 
-- **Service PSS and density.** Service PSS fell from `16.5` to `15.0 MiB`
-  after trickle (`-9.1%`) and from `28.3` to `26.9 MiB` after the
-  64-connection serving run (`-4.9%`), following the `-48.5%` Release binary
-  size pruning and lazy `.rodata` slicing of `node_compat_core`. Warm 2 GiB
-  single-app pool counts stayed virtually identical (`1,106 → 1,103` at 10K,
-  `1,094 → 1,097` at 100K, `1,007 → 1,006` at 1M), and 256-app active PSS
-  changed by `+0.36%` (`726.89 → 729.53 MiB`) despite adding vendored zlib,
-  Brotli, Zstandard and full Node.js v24.14.0 stream/hook compatibility.
-- **Cold start and serving QPS.** 10K source startup fell from `4.99` to
-  `4.23 ms` (`-15.2%`) and 100K source from `8.70` to `8.02 ms` (`-7.8%`);
-  Hono API throughput rose from `17,425.4` to `17,853.6` requests/s (`+2.5%`)
-  and 1 KiB JSON memory efficiency stayed at `2,538.7` requests/s per MiB
-  (`2,534.9` on `v0.7.0`).
+| Measurement | v0.7.0 · `2a1a5f8f` | v0.7.3 · `4ea55c6c` |
+| --- | ---: | ---: |
+| Service PSS after trickle / load | 16.5 / 28.3 MiB | 15.0 / 26.9 MiB |
+| Service PSS with 256 active apps | 726.89 MiB | 729.53 MiB |
+| Warm copies in 2 GiB, 10K / 100K / 1M | 1,106 / 1,094 / 1,007 | 1,103 / 1,097 / 1,006 |
+| First response from source, 10K / 1M | 4.99 / 61.94 ms | 4.23 / 62.76 ms |
+| First response from bytecode, 10K / 1M | 4.26 / 8.10 ms | 4.32 / 8.68 ms |
+| JSON 1 KiB, requests/s | 71,738.6 | 68,291.3 |
+| Hono API, requests/s | 17,425.4 | 17,853.6 |
 
-Earlier, from `v0.6.1` (`9649f8e1`, December 15) to `v0.7.0`
+Memory after load fell 4.9%. At 256 active apps it rose 0.4%. The warm
+pools differed by at most three workers. JSON throughput fell 4.8% and
+Hono throughput rose 2.5%.
+
+### Node.js module loading
+
+[PR #33](https://github.com/rowanellis-113/workerlet/pull/33) compared
+private memory per worker across 16 live Linux processes before and after
+[on-demand loading](../design/runtime/nodejs-compat.md#startup-and-memory).
+The difference depends on the modules the app uses.
+
+| App with `nodejs_compat` | Before (KiB) | After (KiB) |
+| --- | ---: | ---: |
+| `Buffer` only | 2,146.0 | 2,192.5 |
+| `node:path` | 2,594.8 | 2,215.5 |
+| `node:stream` | 3,146.5 | 2,849.0 |
+| `gzipSync()` | 3,554.8 | 2,459.5 |
+| `createGzip()` | 3,704.2 | 3,218.5 |
+
+One-shot gzip saved about 1.07 MiB per worker. The Buffer-only case
+used 46.5 KiB more. Private memory excludes shared pages. Use the
+[service PSS test](#independent-application-density) to size a deployment.
+
+### Executable size
+
+[PR #34](https://github.com/rowanellis-113/workerlet/pull/34) measured
+packaged executables in a separate Linux Release build with LTO off and
+system OpenSSL. Their combined size fell **48.5%**, from 37.51 MiB to
+19.32 MiB. The compiler alone fell from 8.35 to 2.37 MiB. These figures
+describe disk space. Runtime memory and compressed archive sizes vary
+independently.
+
+### Earlier startup and density results
+
+From `v0.6.1` (`9649f8e1`, December 15) to `v0.7.0`
 (`2a1a5f8f`, December 23), lazy QBC v2 loading increased 1M warm copies in
-2 GiB from 285 to 1,007 (**3.53×**) and reduced 1M bytecode startup by 45.2%:
+2 GiB from 285 to 1,007 (**3.53×**) and reduced 1M bytecode startup by 45.2%.
 
 | Bundle (`v0.6.1 → v0.7.0`) | Source ms | Bytecode ms | Warm copies in 2 GiB |
 | --- | ---: | ---: | ---: |
@@ -313,7 +355,8 @@ per warm copy, use `--full`. To test the current checkout, select its build dire
 python3 bench/bench.py --build-dir ./build-release --lanes all --full
 ```
 
-The benchmark container includes the reference runtimes. It requires a
+The published v0.7.2 benchmark image includes its own binaries. Use
+`--build-dir` above for the v0.7.3 candidate. The image requires a
 privileged Linux container with a private cgroup namespace. Use a dedicated
 benchmark machine. The ordinary application image has different requirements.
 

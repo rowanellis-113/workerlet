@@ -5,12 +5,10 @@ If an npm dependency imports `node:buffer`, `node:stream` or another
 that app. Bundle the package before deployment. QuickJS-Turbo runs the
 bundle inside the worker process.
 
-The [v0.7.2 SDK](install-packages.md) runs the Base64 example. For the
-[new stream, timer and crypto APIs](#what-changes-in-a-source-build),
-[build the Host and worker](build-from-source.md) from this checkout.
-Published packages report `0.7.2`; source builds from this checkout report
-`0.7.3`. Keep the executables together and check the build's source
-revision when comparing behavior.
+The Base64 and Hono examples work with the [published SDK](install-packages.md)
+and the [v0.7.3 candidate](build-from-source.md#build-the-v073-candidate).
+For Brotli, Zstandard or Node timer handles, run `workerlet --version`
+and `workerlet-core --version` first. Both should report `0.7.3`.
 
 ## Run a Worker
 
@@ -155,8 +153,8 @@ APIs inside the worker.
 
 ## What changes in a source build
 
-The changes below apply to this checkout after v0.7.2. They use the same
-`nodejs_compat` flag. No new compatibility date is required.
+v0.7.3 uses the same `nodejs_compat` flag. Keep your compatibility date.
+Check these behaviors when updating an app from v0.7.2.
 
 | API | What to check |
 | --- | --- |

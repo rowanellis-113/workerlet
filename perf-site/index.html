@@ -304,7 +304,12 @@
     font: 600 10.5px var(--mono); color: #7dd3fc; white-space: nowrap; flex-shrink: 0;
   }
   .install-rel-link:hover { color: #00d4ff; text-decoration: underline; }
-  @media (max-width: 480px) { .install-rel-link { display: none; } }
+  @media (max-width: 480px) {
+    .install-head { flex-wrap: wrap; gap: 4px; }
+    .install-tabs { flex: 1 0 100%; justify-content: space-between; }
+    .install-tab { padding-inline: 4px; }
+    .install-rel-link { padding: 2px 4px; }
+  }
   .install-bar {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 9px 10px 9px 14px; min-width: 0;
@@ -313,7 +318,12 @@
     font: 500 11.2px var(--mono); color: #cbd5e1;
     overflow-x: auto; white-space: nowrap; scrollbar-width: none; min-width: 0; flex: 1;
   }
-  #install-cmd { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #install-cmd { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+  @media (max-width: 480px) {
+    .install-bar { flex-direction: column; align-items: stretch; gap: 4px; }
+    .install-bar code { width: 100%; flex: none; font-size: clamp(10px, 3.1vw, 11.2px); }
+    .install-bar .copy-btn { align-self: flex-end; }
+  }
   .install-bar code .prompt { color: #00d4ff; user-select: none; margin-right: 6px; }
   .copy-btn {
     flex-shrink: 0; border: 1px solid rgba(148, 163, 184, 0.24);
@@ -324,7 +334,8 @@
   .copy-btn:hover { background: rgba(0, 212, 255, 0.14); border-color: rgba(0, 212, 255, 0.45); color: #00d4ff; }
   .copy-btn.copied { border-color: #34d399; color: #34d399; background: rgba(52, 211, 153, 0.12); }
 
-  .hero-tags { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 16px; }
+  .build-choice { display: flex; flex-wrap: wrap; gap: 4px 9px; margin-top: 12px; font-size: 13px; color: var(--text-3); }
+  .hero-tags { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 10px; }
   .tag {
     font: 500 11px var(--mono); padding: 3px 9px; border-radius: 99px;
     background: var(--surface); border: 1px solid var(--border); color: var(--text-3);
@@ -1126,6 +1137,11 @@
         </div>
       </div>
 
+      <p class="build-choice">
+        <a href="https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2">Stable v0.7.2</a>
+        <span aria-hidden="true">&middot;</span>
+        <a href="https://github.com/rowanellis-113/workerlet/blob/main/release-notes/v0.7.3.md">What’s new in v0.7.3 &rarr;</a>
+      </p>
       <div class="hero-tags" id="hero-tags"></div>
     </div>
 
@@ -1253,7 +1269,9 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
   <section id="economics">
     <div class="eyebrow">Linux &middot; Independent apps</div>
     <h2>How much memory do 256 active apps use?</h2>
-    <p class="lede">Both runtimes served the same mix of Hono, itty-router, orders and pricing apps. Each app handled one request per second for 60 seconds after warmup. <b id="app-density-summary"></b></p>
+    <p class="lede"><b id="app-density-summary"></b>
+      We ran the same mix of Hono, itty-router, orders and pricing apps.
+      After warmup, each app served one request per second for 60 seconds.</p>
 
     <div class="card featured" id="app-density-card">
       <div class="card-head">
@@ -1310,8 +1328,9 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
   <section id="overview">
     <div class="eyebrow">Linux benchmarks</div>
     <h2>Cold start, throughput and memory</h2>
-    <p class="lede">The charts compare standalone Node.js with a workerlet app running without <code>nodejs_compat</code>.
-      See <a href="#nodejs">Node.js compatibility</a> for the APIs workerlet supports.</p>
+    <p class="lede">The default record measures a local Linux build of the v0.7.3 candidate.
+      The Node.js rows run standalone processes. The workerlet app uses Web APIs with
+      <a href="#nodejs"><code>nodejs_compat</code></a> off.</p>
 
     <!-- Tabbed Deep-Dive Benchmark Explorer -->
     <div class="bench-nav" aria-label="Benchmark detail tabs">
@@ -1664,13 +1683,14 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
         <div aria-live="polite">
           <div class="node-notes" id="node-base64-notes">
             <h3>Encode text with Buffer</h3>
-            <p>Works with the <a href="https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2">v0.7.2 SDK</a> and source builds.
+            <p>Works with the <a href="https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2">v0.7.2 SDK</a> and v0.7.3.
               Save both files in an empty directory and start the Host there.</p>
             <p>Open <a href="http://127.0.0.1:8080/">127.0.0.1:8080</a>. Expect <code>d29ya2VybGV0</code>, the Base64 encoding of <code>workerlet</code>.</p>
           </div>
           <div class="node-notes" id="node-brotli-notes" hidden>
             <h3>Stream a compressed response</h3>
-            <p>Requires a <a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/build-from-source.md">source build after v0.7.2</a>.
+            <p>Use the <a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/build-from-source.md#build-the-v073-candidate">v0.7.3 candidate</a>.
+              Check that <code>workerlet --version</code> reports <code>0.7.3</code>.
               Save both files together. Restart the Host after switching handlers.</p>
             <p>Use curl with Brotli support in a second terminal. It decodes the stream and prints <code>hello workerlet</code>.</p>
           </div>
@@ -1693,7 +1713,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
         <p><a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/use-nodejs-compat.md#check-your-dependencies">Check 30 built-in names and API limits &rarr;</a></p>
         <div class="node-check">
           <h3>Node.js v24.14.0 compatibility check</h3>
-          <p>The source build runs <strong>564 selected tests</strong> across 20 groups.
+          <p>On Linux, v0.7.3 runs <strong>564 selected tests</strong> across 20 groups.
             <strong>555 pass</strong>, 5 skip at runtime and 4 verify resource limits.</p>
           <p><a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/reference/web-conformance.md#nodejs-test-coverage">See test selection and results &rarr;</a></p>
         </div>
@@ -1894,7 +1914,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
 
     <div class="qs-row" id="managed" style="margin-top:16px">
       <div class="qs-info">
-        <div class="qs-badge">Managed Host &middot; v0.7.2</div>
+        <div class="qs-badge">Managed Host &middot; host-v3</div>
         <h3>Deploy multiple apps</h3>
         <p>Keep the same <code>host.json</code> on every platform. Pass <code>--data-dir</code> to select local app storage, state and the Admin socket.</p>
         <p>First <a id="managed-setup" href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/deploy-managed.md#linux-and-macos">prepare the sample directories</a> using the
@@ -2440,7 +2460,15 @@ function initInteractiveChrome() {
     },
     manual: {
       prompt: "$",
-      cmd: "git clone --branch v0.7.2 --recurse-submodules https://github.com/rowanellis-113/workerlet.git"
+      cmd: [
+        "git init workerlet",
+        "cd workerlet",
+        "git remote add origin https://github.com/rowanellis-113/workerlet.git",
+        "git fetch origin 4ea55c6cbfc5b74bc9f62a61466f31ceb11cfbf5",
+        "git checkout --detach FETCH_HEAD",
+        "git submodule update --init --recursive",
+        "git rev-parse HEAD"
+      ].join("\n")
     }
   };
   function syncHeroInstall() {
@@ -2462,7 +2490,7 @@ function initInteractiveChrome() {
         relLink.textContent = "GHCR \u2192";
       } else if (HERO_INST_MODE === "manual") {
         relLink.href = "https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/build-from-source.md";
-        relLink.textContent = "Build guide";
+        relLink.textContent = "Build v0.7.3";
       } else {
         relLink.href = "https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/install-packages.md";
         relLink.textContent = "Install \u2192";
@@ -2511,7 +2539,7 @@ function initInteractiveChrome() {
     if ($("qs-s1-desc")) {
       $("qs-s1-desc").innerHTML = isDocker
         ? 'Use a Linux, macOS or WSL shell with Docker running. The image supports amd64 and arm64.'
-        : 'Install the 0.7.2 SDK. Put the Host and worker on your PATH, then check that both report 0.7.2.';
+        : 'Use the published SDK or build v0.7.3. Put the Host and worker on your PATH and verify that their versions match.';
     }
     if ($("qs-s3-title")) $("qs-s3-title").textContent = isDocker ? "Start the container" : "Launch & test";
     if ($("qs-s3-desc")) {
@@ -2888,9 +2916,13 @@ function renderAppDensity() {
   var lastIndex = series[0].rows.length - 1;
   var workerlet = series[0].rows[lastIndex], workerd = series[1].rows[lastIndex];
   $("app-density-summary").textContent = "At " + workerlet.apps + " apps, workerlet used " +
-    fmt(100 * workerlet[phase] / workerd[phase], 1) + "% as much memory as workerd " +
+    fmt(workerlet[phase], 2) + " MiB and workerd used " + fmt(workerd[phase], 2) + " MiB " +
     ({ activeMiB: "during traffic", firstMiB: "after one request per app", warmMiB: "after warmup",
        highestSampleMiB: "at each runtime’s highest sample" })[phase] + ".";
+  if (phase === "activeMiB") {
+    $("app-density-summary").textContent += " Median p99 latency was " +
+      fmt(workerlet.p99Ms, 2) + " ms and " + fmt(workerd.p99Ms, 2) + " ms, respectively.";
+  }
   var width = Math.max(265, plot.clientWidth || 620), small = width < 440;
   var top = 44, bottom = small ? 189 : 220, left = 48, right = width - 16;
   var limit = Math.max(series[0].fit.estimatedApps, series[1].fit.estimatedApps) * 1.08;

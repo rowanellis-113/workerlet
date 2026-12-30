@@ -1,5 +1,7 @@
 # Guides
 
+[Build v0.7.3](build-from-source.md#build-the-v073-candidate) · [Check Node.js changes](use-nodejs-compat.md#what-changes-in-a-source-build) · [WebSocket upgrades](use-websockets.md#important-inbound-behaviors)
+
 ## Running and Deploying Applications
 
 - [Install packages](install-packages.md) — Download, verify SHA-256 checksums, and install prebuilt Linux, macOS, and Windows releases

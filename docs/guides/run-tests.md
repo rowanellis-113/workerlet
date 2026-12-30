@@ -43,7 +43,7 @@ The offline `benchmark_app_density` test checks the runner with fixtures.
 
 ## Node.js compatibility
 
-Use the [source build](build-from-source.md) with tests enabled. The
+Use the [v0.7.3 checkout](build-from-source.md#build-the-v073-candidate) with `BUILD_TESTING=ON`. The
 commands below assume `build-release` and the repository's locked npm
 dependencies. Use Node.js 24.14.0 to match CI.
 
@@ -89,7 +89,7 @@ outcome of each selected file.
 | `expectedRuntimeSkip` | 5 | The test must report a skip at runtime. |
 | `expectedSandboxLimitSkip` | 4 | The worker must reject an oversized buffer or deep call stack with a recognized error. A crash fails the check. |
 
-For this revision the summary reads `executed=564 pass=555 runtimeSkip=5 fail=4`.
+On Linux at `4ea55c6c` the summary reads `executed=564 pass=555 runtimeSkip=5 fail=4`.
 The four limit checks appear under `fail`. Check the final exit code and
 the individual outcomes. A new failure cannot replace an expected one.
 The full run rejects new candidates without expectations, missing tests
@@ -190,6 +190,15 @@ when regenerating or re-verifying the live differential ledger against locked
 `workerd v1.20261010.1`.
 
 ## WebSocket and Independent Clients
+
+For a focused v0.7.3 check, run the lifecycle and local Host tests.
+They cover early `waitUntil()` completion, request slot reuse after
+cancellation and local directory policy.
+
+```sh
+ctest --test-dir build-release --no-tests=error --output-on-failure \
+  -R '^(module_worker_tail_lifecycle|host_local_workerlet_policy)$'
+```
 
 The reference gate uses locked workerd, Node and Python/client identities.
 For a Linux development environment with Node 24.14.0 and full Python 3.12.3:

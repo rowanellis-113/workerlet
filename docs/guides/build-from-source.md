@@ -1,14 +1,17 @@
 # Build workerlet from source
 
-Build this checkout to try the [Node.js compatibility changes](use-nodejs-compat.md#what-changes-in-a-source-build).
-To reproduce the [published SDK](install-packages.md), use the `v0.7.2`
-tag. Published packages report `0.7.2`; source builds from this checkout
-report `0.7.3`. Record `git rev-parse HEAD` before comparing
-builds. On Windows, follow the [MSVC instructions](build-on-windows.md).
+Build v0.7.3 to use the [new Node.js APIs](use-nodejs-compat.md#what-changes-in-a-source-build)
+and the [WebSocket upgrade fix](use-websockets.md#important-inbound-behaviors).
+The commands below pin the revision used for the Linux benchmarks.
+For ready-to-run binaries, [install the published SDK](install-packages.md).
+Windows users can follow the [MSVC instructions](build-on-windows.md)
+after selecting a revision.
 
 CMake builds zlib, Brotli and Zstandard from `vendor/` for `node:zlib`.
 No system codecs are required. The Host still needs the networking
-dependencies listed below.
+dependencies listed below. The bytecode compiler links QuickJS and
+mbedcrypto directly. Package sizes depend on the build options and
+platform. See the [Linux size comparison](../reference/benchmarks.md#executable-size).
 
 ## Requirements
 
@@ -59,8 +62,25 @@ See [testing](run-tests.md) and the
 
 ## 1. Prepare a Checkout
 
-Clone both engine submodules. This example pins the release described
-here. For a different version use `--branch <tag>` with a published tag.
+### Build the v0.7.3 candidate
+
+Use a new directory. Fetch the measured revision, then check out the
+engine versions it records. Both the Host and worker should report `0.7.3`.
+
+```sh
+git init workerlet
+cd workerlet
+git remote add origin https://github.com/rowanellis-113/workerlet.git
+git fetch origin 4ea55c6cbfc5b74bc9f62a61466f31ceb11cfbf5
+git checkout --detach FETCH_HEAD
+git submodule update --init --recursive
+git rev-parse HEAD
+```
+
+### Build a published tag
+
+To reproduce the source of a published SDK, use `--branch <tag>` in a
+fresh directory. This example selects the current [official release](install-packages.md).
 
 ```sh
 git clone --recurse-submodules --branch v0.7.2 \
@@ -68,11 +88,7 @@ git clone --recurse-submodules --branch v0.7.2 \
 cd workerlet
 ```
 
-For an existing checkout, select your revision and update the dependencies.
-
-```sh
-git submodule update --init --recursive
-```
+### Prepare the dependencies
 
 Use the pinned [QuickJS-Turbo v0.18.0-turbo.4](https://github.com/rowanellis-113/quickjs-turbo/releases/tag/v0.18.0-turbo.4)
 and the bytecode compiler from the matching build.
@@ -192,6 +208,9 @@ and `--inspect-wait`. Managed mode and multi-worker pools cannot enable CDP.
 For a prebuilt debugger, see [Chrome DevTools in Docker](run-application.md#debug-with-chrome-devtools-ghcriorowanellis-113workerlet).
 
 ### Release Build
+
+For a local build with [regression tests](run-tests.md), change
+`-DBUILD_TESTING=OFF` to `-DBUILD_TESTING=ON` in the command below.
 
 Release configuration requires resolvable Git provenance and a **clean source
 worktree**. Release packaging rejects development provenance. Use a separate

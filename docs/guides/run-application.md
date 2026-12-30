@@ -1,9 +1,9 @@
 # Getting started
 
-Start one app on `127.0.0.1:8080`. You need two files and matching
-`workerlet` and `workerlet-core` binaries. [Install 0.7.2](install-packages.md)
-or [build from source](build-from-source.md). Run `workerlet --version`
-and `workerlet-core --version` to verify the pair.
+Run one app at `127.0.0.1:8080` with the [v0.7.3 candidate](build-from-source.md#build-the-v073-candidate)
+or [published SDK](install-packages.md). The example needs two files.
+Check `workerlet --version` and `workerlet-core --version` before starting.
+Use executables from the same build.
 
 For several apps on one listener, use [managed mode](deploy-managed.md).
 For local debugging, use the [Docker image](#debug-with-chrome-devtools-ghcriorowanellis-113workerlet).
@@ -81,7 +81,7 @@ check the platform prerequisites and the Host and worker versions.
 For a bundle that imports `node:buffer` or `node:stream`, add
 `--compat-flag nodejs_compat` or set the [app flag](use-nodejs-compat.md#choose-the-flags).
 The same sandbox and permission rules apply. For Brotli or Zstandard,
-use a [source build](use-nodejs-compat.md#stream-a-brotli-response).
+use [v0.7.3 with `nodejs_compat`](use-nodejs-compat.md#stream-a-brotli-response).
 
 The managed Host always runs strict workers on Linux, macOS and Windows.
 For untrusted multi-tenant production workloads, use
@@ -90,9 +90,10 @@ The Docker debugger below disables strict mode. Use it only with trusted code.
 
 ## Debug with Chrome DevTools (`ghcr.io/rowanellis-113/workerlet`)
 
-The SDK archives ship with the inspector disabled. For a local debugging
-session, stop the previous Host and start the Docker image from your app
-directory. Keep the bridge private and publish both ports on loopback.
+The published SDK has the inspector disabled. To debug v0.7.3, [build
+with CDP](build-from-source.md#optional-single-worker-cdp-debugger).
+The commands below use the published v0.7.2 image. Stop the previous Host
+and start Docker from your app directory. Publish both ports on loopback.
 
 Create the dedicated `workerlet-dev` network once. Skip the first command
 if you already created it.

@@ -4,6 +4,16 @@ A response can finish while JavaScript still holds a stream reader.
 The runtime tracks the lifetime of the network connection separately
 from the state visible to that reader.
 
+## Request completion
+
+In v0.7.3, cancellation and timeout both return the request slot to the
+worker. A callback still carries its original request identity. It cannot
+take over a later request that reuses the slot.
+
+An inbound WebSocket has its own lifetime. A settled `ctx.waitUntil()`
+promise cannot end the connection while the [upgrade response](protocol/websocket-semantics.md#close-and-lifetime)
+is still pending. Closing the socket does not cancel a running tail task.
+
 ## Stream observation
 
 When the owning response ends, the worker retires the upstream connection.

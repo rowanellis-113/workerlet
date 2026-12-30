@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -13,6 +14,16 @@ function measureCodeOverflow(el) {
 
 const [index, executablePath] = process.argv.slice(2);
 assert.ok(index && executablePath, 'usage: node test_perf_site_layout.mjs INDEX CHROME');
+const status = JSON.parse(
+  readFileSync(new URL('../docs/data/current-status.json', import.meta.url), 'utf8'),
+);
+const guide = readFileSync(
+  new URL('../docs/guides/build-from-source.md', import.meta.url),
+  'utf8',
+).replaceAll('\r\n', '\n');
+const checkout = guide.match(/```sh\n(git init workerlet\n[\s\S]*?)\n```/);
+assert.ok(checkout, 'The build guide must include the candidate checkout commands');
+assert.ok(checkout[1].includes('git fetch origin ' + status.performance.sourceCommit));
 const browser = await chromium.launch({ executablePath, headless: true });
 try {
   for (const width of [320, 375, 390, 431, 1280]) {
@@ -29,6 +40,15 @@ try {
       });
     });
     await page.goto(pathToFileURL(resolve(index)).href);
+    for (const [tab, command] of [
+      ['manual', checkout[1]],
+      ['docker', 'docker pull ghcr.io/rowanellis-113/workerlet:' + status.stable.tag],
+    ]) {
+      await page.locator('#hero-inst-' + tab).click();
+      assert.equal(await page.locator('#install-cmd').textContent(), command);
+      await page.locator('#copy-install-btn').click();
+      assert.equal(await page.evaluate(() => window.copiedCommand), command);
+    }
     const cold = page.locator('#btab-cold');
     assert.equal(await cold.getAttribute('aria-selected'), 'true');
     assert.ok(await page.locator('#cold-chart svg').isVisible());
@@ -43,6 +63,12 @@ try {
       .getAttribute('value');
     assert.ok(v070Option !== null, 'expected verified 0.7.0 option in #record-select');
     await recordSelect.selectOption(v070Option);
+    assert.ok(
+      (await page.locator('#app-density-source').textContent()).includes(
+        status.performance.sourceCommit.slice(0, 8),
+      ),
+      'The independent app measurements keep their own source when the record changes',
+    );
     const comparison = page.locator('#matched-table');
     await comparison.waitFor({ state: 'visible' });
     assert.equal(

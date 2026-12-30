@@ -119,7 +119,7 @@ The second flag without Module Worker support returns `WORKERLET_INVALID_ARGUMEN
 Authorized environment entries supply `process.env`. Writes last for the
 current request. Bit 11 grants no file or socket access.
 
-In the [source build](web-conformance.md#changes-since-v072), bit 11 also
+In [v0.7.3](web-conformance.md#changes-since-v072), bit 11 also
 makes global timers return Node `Timeout` handles. The wire bit is unchanged.
 If you embed a worker, test the bundle with the exact worker binary you
 ship. See [request isolation](../design/runtime/nodejs-compat.md#request-isolation).

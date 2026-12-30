@@ -29,6 +29,12 @@ The Host accepts `127.0.0.1`, `[::1]` and `localhost`. Inspector readiness
 and worker READY are separate. The Host suspends startup timing while it
 waits for the debugger.
 
+To confirm which Host is listening, query `GET /json/version`. With a
+v0.7.3 debugger build, `Browser` reads `workerlet/0.7.3` and
+`Protocol-Version` reads `1.3`. These identify the Host and CDP version.
+Check the [engine revision](../runtime/runtime-architecture.md#bytecode-and-first-use)
+separately.
+
 ## Choose the input
 
 Use a source bundle to set breakpoints by URL and inspect lexical variables.

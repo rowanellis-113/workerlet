@@ -2,29 +2,34 @@
 
 ## Release and Development Channels
 
-[workerlet v0.7.2](https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2)
-shipped on December 26, 2026 UTC. [Install an SDK](../guides/install-packages.md)
-or [build the tag](../guides/build-from-source.md).
+Use the **v0.7.3 candidate** to test the new APIs. The [published
+release](https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2)
+is v0.7.2, released December 26, 2026 UTC.
 
-| Record | Version and source | What it covers |
+| Goal | Build | Where to start |
 | --- | --- | --- |
-| [Published SDK](../data/release-status.json) | v0.7.2 · `a8e1a341` | Seven native packages, four Linux benchmark tool packages, checksums and installer |
-| [Current configuration](host-configuration.md) | v0.7.3 source | Local and managed operation on Linux, macOS and Windows |
-| [Linux benchmarks](benchmarks.md) | v0.7.3 candidate · `4ea55c6c` | Startup, single-app and 256-app density, and throughput on the measured build (`v0.7.0` · `2a1a5f8f` for long-stream stability) |
+| Test v0.7.3 | Candidate at `4ea55c6c` | [Build from source](../guides/build-from-source.md#build-the-v073-candidate) |
+| Install a verified SDK or Docker image | v0.7.2 at `a8e1a341` | [Download and verify](../guides/install-packages.md) |
+| Compare startup, memory and throughput | Linux Release with LTO at `4ea55c6c` | [Linux results](benchmarks.md) |
+| Check the last extended SSE and WebSocket run | v0.7.0 at `2a1a5f8f` | [Stability measurements](benchmarks.md#websocket-and-sse-stability) |
+
+Run `workerlet --version` and `workerlet-core --version`. For a packaged
+SDK, check `commit` in `share/workerlet/build-info.txt`. Use the Host,
+worker and bytecode compiler from the same build.
 
 ## v0.7.3 candidate source
 
-Source builds from this checkout report `0.7.3` while published packages
-remain at `0.7.2` until the `v0.7.3` tag ships. The
-[Node.js compatibility update](../guides/use-nodejs-compat.md#what-changes-in-a-source-build)
-adds timer handles, request-scoped hooks, stream adapters, compression
-formats and key generation, split into on-demand `.rodata` bytecode slices,
-alongside smaller stripped Release binaries and the WebSocket upgrade and
-request cancellation fixes. The [qualification table](web-conformance.md#nodejs-test-coverage)
-compares the published v0.7.2 SDK with this checkout. Check `commit` in
-`share/workerlet/build-info.txt` when identifying an SDK. The
-[Linux performance data](benchmarks.md) measures this `4ea55c6c` build with
-the Web profile (`nodejs_compat` off).
+- [WebSocket upgrades](../guides/use-websockets.md#important-inbound-behaviors)
+  handle background work that finishes before the 101 response.
+  Cancellations and timeouts release request slots.
+- [Web Stream transfer](../design/runtime/web-platform-core.md#transfer-a-stream)
+  works with the default Web profile.
+- [Node.js applications](../guides/use-nodejs-compat.md#what-changes-in-a-source-build)
+  gain timer handles, request hooks, stream adapters, compression codecs
+  and key generation. See the [selected upstream tests](web-conformance.md#nodejs-test-coverage).
+- [Module loading and packaging](benchmarks.md#nodejs-module-loading)
+  affect worker memory and executable sizes. The main Linux benchmarks
+  use the Web profile.
 
 ## What changed in 0.7.2
 
@@ -50,8 +55,7 @@ SHA-256 digest. Keep the Host, worker and compiler from the same build.
 
 In the published v0.7.2 Linux and Windows x86_64 packages, registering an
 immediately resolved promise with `ctx.waitUntil()` during a WebSocket
-upgrade can interrupt the connection. Source builds from `0.7.3` fix this
-lifecycle. On v0.7.2 binaries, use the
+upgrade can interrupt the connection. v0.7.3 fixes this issue. On v0.7.2 binaries, use the
 [inbound echo example](../guides/use-websockets.md#important-inbound-behaviors)
 without a background task. This case has not been checked on macOS v0.7.2 binaries.
 

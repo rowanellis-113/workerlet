@@ -153,11 +153,15 @@ the root invocation's `request.tailTimeout` deadline. A different request
 cannot reuse that native I/O origin, even when the object remains reachable
 or closed.
 
-The design gives an inbound 101 connection and the HTTP tail separate
-lifetimes. The published 0.7.2 Linux and Windows x86_64 packages failed the
-[upgrade with an immediately settled tail](../../guides/use-websockets.md#important-inbound-behaviors);
-the 0.7.3 source build repairs that lifecycle (`module_worker_tail_lifecycle`
-Subcases D–F). Do not rely on that combined lifecycle on 0.7.2 binaries.
+In v0.7.3 the HTTP response settles before the worker publishes tail
+completion, even if the promise has already resolved. The socket remains
+open after the tail ends. Closing the socket also leaves an active tail
+free to finish within its own deadline. `module_worker_tail_lifecycle`
+checks these orderings in cases D–F.
+
+The [inbound example](../../guides/use-websockets.md#important-inbound-behaviors)
+omits `waitUntil()` so it also works on v0.7.2 Linux and Windows x86_64
+packages affected by the earlier upgrade failure.
 
 Retained local incoming owners after transport EOF use the optional v4 lifetime
 extension. Physical network reservations and local async liveness are separate,

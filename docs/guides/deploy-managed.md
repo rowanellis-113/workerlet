@@ -9,11 +9,11 @@ The `--data-dir` argument tells the Host where to find this machine's files.
 
 ## Prepare two versions
 
-[Install workerlet 0.7.2](install-packages.md). Add the directory containing
-both binaries to `PATH`. In a local checkout of the
-[repository](https://github.com/rowanellis-113/workerlet/tree/v0.7.2/examples/configuration),
-change to `examples/configuration`. Use a short, private home path and a
-free port 8080. Run both terminals as the same user.
+Use the [v0.7.3 candidate](build-from-source.md#build-the-v073-candidate)
+or [published SDK](install-packages.md). Put the matching Host and worker
+on `PATH`. In your checkout, switch to [`examples/configuration`](../../examples/configuration).
+Choose a short, private path for the data directory. Run both terminals
+as the same user and leave port 8080 free.
 
 The sample app returns its `APP_ENV` value and request path. Version `v1`
 returns `demo`. The only change in `v2` is the value of `APP_ENV`.

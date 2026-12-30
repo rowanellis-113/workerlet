@@ -1,6 +1,6 @@
 # workerlet documentation
 
-[Install workerlet 0.7.2](guides/install-packages.md) · [Run one app](guides/run-application.md) · [Deploy multiple versions](guides/deploy-managed.md)
+[Build v0.7.3](guides/build-from-source.md#build-the-v073-candidate) · [Install the SDK](guides/install-packages.md) · [Run one app](guides/run-application.md) · [Deploy multiple versions](guides/deploy-managed.md)
 
 ## Choose your starting point
 
@@ -11,7 +11,15 @@
 | Give an app a trusted operation | Install a [Binding](guides/use-binding-rpc-v2.md) with a `workerlet/binding-v2` manifest and grant it to the app. |
 | Check a deployment | Compare [platform controls](reference/platform-support.md), [release artifacts](reference/release-status.md) and [benchmark inputs](reference/benchmarks.md). |
 
-[Release notes](../release-notes/v0.7.3.md) · [Build from source](guides/build-from-source.md)
+## Updating to v0.7.3
+
+- **Web applications.** [Transfer streams](design/runtime/web-platform-core.md#transfer-a-stream)
+  with `structuredClone()` and [use `waitUntil()` during a WebSocket upgrade](guides/use-websockets.md#important-inbound-behaviors).
+- **npm applications.** Check [timer handles, stream defaults and compression](guides/use-nodejs-compat.md#what-changes-in-a-source-build).
+- **Operators.** Compare [Linux measurements](reference/benchmarks.md#what-changed-between-builds)
+  and check the [build behind each result](reference/release-status.md).
+
+[Release notes](../release-notes/v0.7.3.md)
 
 ## Build an application
 

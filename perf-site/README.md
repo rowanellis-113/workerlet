@@ -30,8 +30,8 @@ reports readiness before the first deployment.
   features independently of the selected benchmark.
 - **Check which runtime ran the code.** The charts compare standalone
   Node.js v26.15.1 with a Web-only worker. The Node.js examples run inside
-  workerlet. The Base64 handler works with v0.7.2. The Brotli handler
-  needs a source build. The [v24.14.0 test selection](../docs/reference/web-conformance.md#nodejs-test-coverage)
+  workerlet. v0.7.2 and v0.7.3 both run the Base64 handler. For Brotli, use the
+  [v0.7.3 candidate](../docs/guides/build-from-source.md#build-the-v073-candidate). The [v24.14.0 test selection](../docs/reference/web-conformance.md#nodejs-test-coverage)
   measures API behavior and reports skips and limit checks separately.
 
 ## What the default record measures
@@ -49,12 +49,17 @@ The [benchmark reference](../docs/reference/benchmarks.md) identifies the
 measured build. [Release packages](../docs/reference/release-status.md)
 have separate qualification records.
 
-**Throughput** includes a separate comparison of two workerlet builds on
-the same bundle. It appears only when you select the matching candidate.
-The independent app chart and **Stability** each show their own dated run.
-[Refresh the app chart](../bench/app-density.md#refresh-the-charts) from
-a full run with matching binaries. The stability chart shows the first
-WebSocket echo run alongside the median of five additional runs.
+The record selector changes startup, throughput and copies of one app.
+Three panels have their own scope.
+
+| Panel | Source |
+| --- | --- |
+| Independent apps | Fixed v0.7.3 run at `4ea55c6c`. The [16 trials](../docs/data/app-density-v073.json) measure 32, 128 and 256 apps. The dashed lines are estimates. |
+| Fixed-bundle throughput | Select v0.7.0 at `2a1a5f8f` to compare two builds using the same Hono bundle. |
+| Stability | The v0.7.0 SSE and WebSocket runs stay visible for all records. The chart separates the first echo run and five repeats. |
+
+[Refresh the app chart](../bench/app-density.md#refresh-the-charts) with
+a full run using the same binaries as the density test.
 
 ## Where the site gets its data
 

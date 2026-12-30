@@ -1,7 +1,7 @@
 // workerlet node:module, node:net (pure IP), node:os, node:tty, node:console,
 // and node:constants implementations (PROTO-ISO-01).
 
-export function createMiscModules(P, native, globalsState, utilModule) {
+export function initNodeMiscModules(P, native, globalsState) {
   const {
     TypeError: TypeErrorCtor,
     objectFreeze,
@@ -315,11 +315,12 @@ export function createMiscModules(P, native, globalsState, utilModule) {
   const constantsExport = { ...constantsModule, default: constantsModule };
 
   return {
-    moduleModule,
-    netModule,
-    osModule,
-    ttyModule,
-    consoleModule,
-    constantsModule: constantsExport,
+    __proto__: null,
+    'node:module': moduleModule,
+    'node:net': netModule,
+    'node:os': osModule,
+    'node:tty': ttyModule,
+    'node:console': consoleModule,
+    'node:constants': constantsExport,
   };
 }

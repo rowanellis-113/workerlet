@@ -1,7 +1,12 @@
 // Node.js-mode WHATWG URL, URLSearchParams, and URLPattern helpers (PROTO-ISO-01).
 // Installed only when nodejs_compat is active; leaves Web WPT runtime untouched.
 
-export function installNodeWhatwgUrlSupport(P, utilModule) {
+export function installNodeWhatwgUrlSupport(P, getUtil) {
+  let cachedUtil = null;
+  function inspectValue(val, opts) {
+    if (!cachedUtil) cachedUtil = getUtil();
+    return cachedUtil.inspect(val, opts);
+  }
   const {
     URL: URLCtor,
     URLSearchParams: URLSearchParamsCtor,
@@ -138,7 +143,7 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
     m(depth, options) {
       assertUrlReceiver(this, 'class');
       if (depth < 0) return '[Object]';
-      return `URL {\n  href: ${utilModule.inspect(this.href, options)},\n  origin: ${utilModule.inspect(this.origin, options)},\n  protocol: ${utilModule.inspect(this.protocol, options)},\n  username: ${utilModule.inspect(this.username, options)},\n  password: ${utilModule.inspect(this.password, options)},\n  host: ${utilModule.inspect(this.host, options)},\n  hostname: ${utilModule.inspect(this.hostname, options)},\n  port: ${utilModule.inspect(this.port, options)},\n  pathname: ${utilModule.inspect(this.pathname, options)},\n  search: ${utilModule.inspect(this.search, options)},\n  searchParams: ${utilModule.inspect(this.searchParams, options)},\n  hash: ${utilModule.inspect(this.hash, options)}\n}`;
+      return `URL {\n  href: ${inspectValue(this.href, options)},\n  origin: ${inspectValue(this.origin, options)},\n  protocol: ${inspectValue(this.protocol, options)},\n  username: ${inspectValue(this.username, options)},\n  password: ${inspectValue(this.password, options)},\n  host: ${inspectValue(this.host, options)},\n  hostname: ${inspectValue(this.hostname, options)},\n  port: ${inspectValue(this.port, options)},\n  pathname: ${inspectValue(this.pathname, options)},\n  search: ${inspectValue(this.search, options)},\n  searchParams: ${inspectValue(this.searchParams, options)},\n  hash: ${inspectValue(this.hash, options)}\n}`;
     },
   }.m;
   setFuncName(urlInspect, `[${symCustomInspect.description}]`);
@@ -240,7 +245,7 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
       for (let i = idx; i < entries.length; i++) {
         const pair = entries[i];
         const v = kind === 'key' ? pair[0] : kind === 'value' ? pair[1] : pair;
-        arrayPush(items, utilModule.inspect(v, options));
+        arrayPush(items, inspectValue(v, options));
       }
       if (items.length === 0) return 'URLSearchParams Iterator {  }';
       const single = `URLSearchParams Iterator { ${arrayJoin(items, ', ')} }`;
@@ -427,8 +432,8 @@ export function installNodeWhatwgUrlSupport(P, utilModule) {
       if (entries.length === 0) return 'URLSearchParams {}';
       const parts = [];
       for (let i = 0; i < entries.length; i++) {
-        const k = utilModule.inspect(entries[i][0], options);
-        const v = utilModule.inspect(entries[i][1], options);
+        const k = inspectValue(entries[i][0], options);
+        const v = inspectValue(entries[i][1], options);
         arrayPush(parts, `${k} => ${v}`);
       }
       const single = `URLSearchParams { ${arrayJoin(parts, ', ')} }`;

@@ -15,6 +15,7 @@
 import { captureNodePrimordials } from './primordials.js';
 import { createBufferModule } from './buffer.js';
 import { createConsoleFactory } from './console.js';
+import { installNodeWhatwgUrlSupport } from './url_whatwg_node.js';
 
 export function initNodeCompatGlobals(native) {
   const P = captureNodePrimordials();
@@ -114,6 +115,12 @@ export function initNodeCompatGlobals(native) {
   });
 
   let asyncHookNotifier = null;
+  // PR33-P1-2: Zero-allocation active timer/nextTick stack pointer so
+  // dynamically lazy-loaded async_hooks.executionAsyncResource() resolves
+  // the enclosing Timeout / Immediate / TickObject handle.
+  let currentTimerResource = null;
+  let currentTickCb = null;
+  let currentTickArgs = null;
 
   function reportUncaughtCompatError(err) {
     const bag = native.getRequestBag(false);
@@ -140,16 +147,26 @@ export function initNodeCompatGlobals(native) {
     const asyncId = initInfo ? initInfo.id : 0;
     const triggerId = initInfo ? initInfo.triggerId : 0;
     native.enqueueNextTick(() => {
-      if (asyncHookNotifier) {
-        asyncHookNotifier.before(asyncId, triggerId, tickResource);
+      const notifier = asyncHookNotifier;
+      const prevTimer = currentTimerResource;
+      const prevTickCb = currentTickCb;
+      const prevTickArgs = currentTickArgs;
+      currentTimerResource = tickResource;
+      currentTickCb = tickResource ? null : callback;
+      currentTickArgs = tickResource ? null : args;
+      if (notifier) {
+        notifier.before(asyncId, triggerId, tickResource);
       }
       try {
         reflectApply(callback, undefined, args);
       } catch (err) {
         reportUncaughtCompatError(err);
       } finally {
-        if (asyncHookNotifier) {
-          asyncHookNotifier.after(asyncId);
+        currentTimerResource = prevTimer;
+        currentTickCb = prevTickCb;
+        currentTickArgs = prevTickArgs;
+        if (notifier) {
+          notifier.after(asyncId);
         }
       }
     });
@@ -256,13 +273,23 @@ export function initNodeCompatGlobals(native) {
     }
     const aid = this._asyncId;
     const tid = this._triggerAsyncId;
-    if (asyncHookNotifier) asyncHookNotifier.before(aid, tid, this);
+    const notifier = asyncHookNotifier;
+    const prevTimer = currentTimerResource;
+    const prevTickCb = currentTickCb;
+    const prevTickArgs = currentTickArgs;
+    currentTimerResource = this;
+    currentTickCb = null;
+    currentTickArgs = null;
+    if (notifier) notifier.before(aid, tid, this);
     try {
       reflectApply(this._onTimeout, this, this._args);
     } catch (err) {
       reportUncaughtCompatError(err);
     } finally {
-      if (asyncHookNotifier) asyncHookNotifier.after(aid);
+      currentTimerResource = prevTimer;
+      currentTickCb = prevTickCb;
+      currentTickArgs = prevTickArgs;
+      if (notifier) notifier.after(aid);
       if (this._destroyed || this._idleTimeout === -1 || typeof this._onTimeout !== 'function') {
         this._destroyed = true;
         this._cancelNative();
@@ -459,13 +486,23 @@ export function initNodeCompatGlobals(native) {
             const prevAls = native.alsSwapSnapshot(imm._als);
             const aid = imm._asyncId;
             const tid = imm._triggerAsyncId;
-            if (asyncHookNotifier) asyncHookNotifier.before(aid, tid, imm);
+            const notifier = asyncHookNotifier;
+            const prevTimer = currentTimerResource;
+            const prevTickCb = currentTickCb;
+            const prevTickArgs = currentTickArgs;
+            currentTimerResource = imm;
+            currentTickCb = null;
+            currentTickArgs = null;
+            if (notifier) notifier.before(aid, tid, imm);
             try {
               reflectApply(imm._callback, imm, imm._args);
             } catch (err) {
               reportUncaughtCompatError(err);
             } finally {
-              if (asyncHookNotifier) asyncHookNotifier.after(aid);
+              currentTimerResource = prevTimer;
+              currentTickCb = prevTickCb;
+              currentTickArgs = prevTickArgs;
+              if (notifier) notifier.after(aid);
               native.alsSwapSnapshot(prevAls);
             }
           }
@@ -1484,6 +1521,10 @@ export function initNodeCompatGlobals(native) {
   );
   objectDefineProperty(globalThis, 'console', globalDesc(globalConsoleInst));
 
+  // Install Node-mode WHATWG URL / URLSearchParams / URLPattern global support
+  // once at nodejs_compat startup (fetching node:util lazily on inspect only).
+  const whatwgUrl = installNodeWhatwgUrlSupport(P, () => native.getBuiltinModule('node:util'));
+
   return {
     primordials: P,
     bufferModule,
@@ -1491,6 +1532,7 @@ export function initNodeCompatGlobals(native) {
     ProcessCtor: process,
     NodeConsole,
     consoleInstance: globalConsoleInst,
+    whatwgUrl,
     selectPublicBuiltinExport,
     normalizeTimerDelay,
     setTimeout,
@@ -1506,6 +1548,13 @@ export function initNodeCompatGlobals(native) {
     },
     setAsyncHookNotifier(notifier) {
       asyncHookNotifier = notifier;
+    },
+    getCurrentTimerResource() {
+      if (currentTimerResource !== null) return currentTimerResource;
+      if (currentTickCb !== null) {
+        return { callback: currentTickCb, args: currentTickArgs };
+      }
+      return null;
     },
   };
 }

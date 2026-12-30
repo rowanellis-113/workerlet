@@ -332,6 +332,18 @@ export function initNodeZlibModule(P, native, globalsState) {
     if (chunkSizeOpt !== undefined) {
       chunkSize = checkFiniteRange(chunkSizeOpt, 'options.chunkSize', 64, undefined);
     }
+    for (const hwmKey of ['highWaterMark', 'readableHighWaterMark', 'writableHighWaterMark']) {
+      const hwm = own(hwmKey);
+      if (hwm !== undefined && hwm !== null) {
+        if (!numberIsInteger(hwm) || hwm < 0) {
+          throw createNodeError(
+            'ERR_INVALID_ARG_VALUE',
+            `The argument 'options.${hwmKey}' is invalid. Received ${hwm}`,
+            TypeErrorCtor,
+          );
+        }
+      }
+    }
     const flushOpt = own('flush');
     if (flushOpt !== undefined) {
       flush = validateFlushArg(flushOpt, 'options.flush', mode);
@@ -825,6 +837,17 @@ export function initNodeZlibModule(P, native, globalsState) {
   function runOneShotSync(mode, input, options) {
     const bytes = toBufferSource(input, 'buffer', true);
     const parsed = parseCodecOptions(options, mode);
+    if (!parsed.info) {
+      // Fast path: execute one-shot compression/decompression directly through
+      // the native handle without instantiating ZlibBase / loading node:stream.
+      const handle = native.zlibStreamCreate(mode, parsed);
+      try {
+        const res = native.zlibStreamProcess(handle, bytes, parsed.finishFlush);
+        return wrapArrayBuffer(res.buf);
+      } finally {
+        native.zlibStreamClose(handle);
+      }
+    }
     const Ctor = modeToClass[mode];
     const engine = new Ctor(options);
     try {
@@ -832,7 +855,7 @@ export function initNodeZlibModule(P, native, globalsState) {
       engine._bytesWritten = res.bytesWritten;
       engine._releaseZlibHandle();
       const buffer = wrapArrayBuffer(res.buf);
-      return parsed.info ? { buffer, engine } : buffer;
+      return { buffer, engine };
     } catch (err) {
       engine._releaseZlibHandle();
       throw err;
@@ -849,20 +872,44 @@ export function initNodeZlibModule(P, native, globalsState) {
     }
     const bytes = toBufferSource(input, 'buffer', true);
     const parsed = parseCodecOptions(options, mode);
+    if (!parsed.info) {
+      const handle = native.zlibStreamCreate(mode, parsed);
+      invokeAsyncCallback(
+        () => {
+          let buf;
+          try {
+            const res = native.zlibStreamProcess(handle, bytes, parsed.finishFlush);
+            native.zlibStreamClose(handle);
+            buf = wrapArrayBuffer(res.buf);
+          } catch (err) {
+            native.zlibStreamClose(handle);
+            callback(err);
+            return;
+          }
+          callback(null, buf);
+        },
+        undefined,
+        undefined,
+        1,
+      );
+      return;
+    }
     const Ctor = modeToClass[mode];
     const engine = new Ctor(options);
     invokeAsyncCallback(
       () => {
+        let out;
         try {
           const res = native.zlibStreamProcess(engine._handle, bytes, parsed.finishFlush);
           engine._bytesWritten = res.bytesWritten;
           engine._releaseZlibHandle();
-          const buffer = wrapArrayBuffer(res.buf);
-          callback(null, parsed.info ? { buffer, engine } : buffer);
+          out = { buffer: wrapArrayBuffer(res.buf), engine };
         } catch (err) {
           engine._releaseZlibHandle();
           callback(err);
+          return;
         }
+        callback(null, out);
       },
       undefined,
       undefined,

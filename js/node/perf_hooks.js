@@ -1,6 +1,7 @@
 // workerlet node:perf_hooks implementation (PROTO-ISO-01).
 
-export function createPerfHooksModule(P, native, utilModule) {
+export function initNodePerfHooksModule(P, native, _globalsState) {
+  let cachedUtil = null;
   const {
     Map: MapCtor,
     Set: SetCtor,
@@ -954,7 +955,10 @@ export function createPerfHooksModule(P, native, utilModule) {
         count: this.count,
         percentiles: this.percentiles,
       };
-      const body = utilModule && utilModule.inspect ? utilModule.inspect(obj, opts) : '{}';
+      if (!cachedUtil) {
+        cachedUtil = native.getBuiltinModule('node:util') || null;
+      }
+      const body = cachedUtil && cachedUtil.inspect ? cachedUtil.inspect(obj, opts) : '{}';
       return `Histogram ${body}`;
     }
   }

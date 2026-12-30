@@ -1,6 +1,14 @@
 // workerlet node:assert, node:assert/strict, and node:string_decoder (PROTO-ISO-01).
 
-export function createAssertAndDecoderModules(P, utilModule, bufferModule, globalsState) {
+export function initNodeAssertDecoderModules(P, native, globalsState) {
+  const bufferModule = globalsState.bufferModule;
+  let cachedUtil = null;
+  function getUtil() {
+    if (!cachedUtil) {
+      cachedUtil = native.getBuiltinModule('node:util');
+    }
+    return cachedUtil;
+  }
   const {
     Error: ErrorCtor,
     TypeError: TypeErrorCtor,
@@ -35,7 +43,7 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule, globa
           ? message instanceof ErrorCtor
             ? message.message
             : P.String(message)
-          : `${utilModule.inspect(actual)} ${operator || '=='} ${utilModule.inspect(expected)}`;
+          : `${getUtil().inspect(actual)} ${operator || '=='} ${getUtil().inspect(expected)}`;
       super(generated);
       this.name = 'AssertionError';
       this.code = 'ERR_ASSERTION';
@@ -74,25 +82,25 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule, globa
   }
 
   function deepEqual(actual, expected, message) {
-    if (!utilModule._deepEqual(actual, expected, false)) {
+    if (!getUtil()._deepEqual(actual, expected, false)) {
       failAssert(actual, expected, message, 'deepEqual');
     }
   }
 
   function notDeepEqual(actual, expected, message) {
-    if (utilModule._deepEqual(actual, expected, false)) {
+    if (getUtil()._deepEqual(actual, expected, false)) {
       failAssert(actual, expected, message, 'notDeepEqual');
     }
   }
 
   function deepStrictEqual(actual, expected, message) {
-    if (!utilModule.isDeepStrictEqual(actual, expected)) {
+    if (!getUtil().isDeepStrictEqual(actual, expected)) {
       failAssert(actual, expected, message, 'deepStrictEqual');
     }
   }
 
   function notDeepStrictEqual(actual, expected, message) {
-    if (utilModule.isDeepStrictEqual(actual, expected)) {
+    if (getUtil().isDeepStrictEqual(actual, expected)) {
       failAssert(actual, expected, message, 'notDeepStrictEqual');
     }
   }
@@ -123,7 +131,7 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule, globa
         const exp = error[k];
         if (exp instanceof RegExpCtor) {
           if (!regexpTest(exp, P.String(err[k]))) return false;
-        } else if (!utilModule.isDeepStrictEqual(err[k], exp)) {
+        } else if (!getUtil().isDeepStrictEqual(err[k], exp)) {
           return false;
         }
       }
@@ -202,10 +210,10 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule, globa
         const caughtStr =
           caught instanceof ErrorCtor
             ? `${caught.name || 'Error'}: ${caught.message || ''}`
-            : utilModule.inspect(caught);
+            : getUtil().inspect(caught);
         const msg =
           `The ${fnName}validation function is expected to return "true". ` +
-          `Received ${utilModule.inspect(res)}\n\nCaught error:\n\n${caughtStr}`;
+          `Received ${getUtil().inspect(res)}\n\nCaught error:\n\n${caughtStr}`;
         throw new AssertionError({ actual: caught, expected: error, message: msg, operator });
       }
       return;
@@ -813,5 +821,10 @@ export function createAssertAndDecoderModules(P, utilModule, bufferModule, globa
     default: { StringDecoder },
   };
 
-  return { assertModule, assertStrictModule, stringDecoderModule };
+  return {
+    __proto__: null,
+    'node:assert': assertModule,
+    'node:assert/strict': assertStrictModule,
+    'node:string_decoder': stringDecoderModule,
+  };
 }

@@ -95,7 +95,8 @@ struct WorkerSession {
     }
 
     std::pair<uint16_t, std::string> send_request(uint64_t req_id, const char* method,
-                                                  const char* url, const std::string& body = {}) {
+                                                  const char* url, const std::string& body = {},
+                                                  bool allow_error = false) {
         bool body_sent = body.empty();
         if (body.empty()) {
             require(workerlet_worker_begin_bodyless_request(worker, req_id, method, url, nullptr,
@@ -151,6 +152,9 @@ struct WorkerSession {
                                 ? std::string(reinterpret_cast<const char*>(ev.payload.data),
                                               ev.payload.size)
                                 : "request error";
+                        if (allow_error) {
+                            return {static_cast<uint16_t>(0), msg};
+                        }
                         fail("request " + std::to_string(req_id) + " failed: " + msg);
                     }
                 } else if (ev.type == WORKERLET_EVENT_EXIT) {
@@ -2819,6 +2823,270 @@ void test_pr32_r2_adversarial_regressions(const char* worker_path) {
             "PR32 R2 reqB diagnostics_channel isolation failed: " + bodyB);
 }
 
+void test_lazy_slice_isolation_and_zlib_oneshot_fast_path(const char* worker_path) {
+    // Worker 1: One-shot zlib sync/async fast path + { info: true } Transform path.
+    {
+        const std::string src = R"JS(
+            import zlib from 'node:zlib';
+            export default {
+                async fetch() {
+                    const sample = Buffer.from('workerlet-lazy-slice-zlib-oneshot-'.repeat(64));
+                    const gz = zlib.gzipSync(sample);
+                    const gunz = zlib.gunzipSync(gz);
+                    const br = zlib.brotliCompressSync(sample);
+                    const unbr = zlib.brotliDecompressSync(br);
+                    const zs = zlib.zstdCompressSync(sample);
+                    const unzs = zlib.zstdDecompressSync(zs);
+
+                    const asyncGz = await new Promise((resolve, reject) => {
+                        zlib.gzip(sample, (err, buf) => (err ? reject(err) : resolve(buf)));
+                    });
+                    const asyncErr = await new Promise((resolve) => {
+                        zlib.gunzip(Buffer.from([1, 2, 3, 4]), (err) => resolve(Boolean(err)));
+                    });
+
+                    // { info: true } still returns a real Transform-backed engine instance.
+                    const withInfo = zlib.gzipSync(sample, { info: true });
+                    const streamMod = process.getBuiltinModule('node:stream');
+                    const infoOk =
+                        Buffer.isBuffer(withInfo.buffer) &&
+                        withInfo.engine instanceof zlib.Gzip &&
+                        withInfo.engine instanceof streamMod.Transform &&
+                        zlib.gunzipSync(withInfo.buffer).equals(sample);
+
+                    // PR33-P2-1: one-shot fast path still validates highWaterMark.
+                    let hwmErrOk = false;
+                    try {
+                        zlib.gzipSync(sample, { highWaterMark: -1 });
+                    } catch (e) {
+                        hwmErrOk = e && e.code === 'ERR_INVALID_ARG_VALUE';
+                    }
+
+                    return new Response(JSON.stringify({
+                        gzOk: gunz.equals(sample),
+                        brOk: unbr.equals(sample),
+                        zsOk: unzs.equals(sample),
+                        asyncOk: zlib.gunzipSync(asyncGz).equals(sample) && asyncErr,
+                        infoOk,
+                        hwmErrOk,
+                    }));
+                },
+            };
+        )JS";
+        WorkerSession sess;
+        spawn_worker(worker_path, src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     false, {}, &sess);
+        require(sess.ready, "zlib oneshot worker failed READY: " + sess.error);
+        auto [st, body] = sess.send_request(1, "GET", "http://local/");
+        require(
+            st == 200 &&
+                body ==
+                    R"({"gzOk":true,"brOk":true,"zsOk":true,"asyncOk":true,"infoOk":true,"hwmErrOk":true})",
+            "zlib oneshot fast path mismatch: " + body);
+    }
+
+    // Worker 2: Node-mode WHATWG URL / URLSearchParams / URLPattern globals work
+    // without importing node:url.
+    {
+        const std::string src = R"JS(
+            export default {
+                async fetch() {
+                    const spNull = new URLSearchParams(null).toString() === '';
+                    let invalidThisOk = false;
+                    try { URL.prototype.toString.call({}); } catch (e) {
+                        invalidThisOk = e instanceof TypeError;
+                    }
+                    let missingArgsOk = false;
+                    try { new URLSearchParams().get(); } catch (e) {
+                        missingArgsOk = e.code === 'ERR_MISSING_ARGS';
+                    }
+                    const pat = new URLPattern({ pathname: '/items/:id' });
+                    const patOk = pat.exec('https://example.com/items/99').pathname.groups.id === '99';
+                    return new Response(JSON.stringify({ spNull, invalidThisOk, missingArgsOk, patOk }));
+                },
+            };
+        )JS";
+        WorkerSession sess;
+        spawn_worker(worker_path, src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     false, {}, &sess);
+        require(sess.ready, "standalone whatwg url worker failed READY: " + sess.error);
+        auto [st, body] = sess.send_request(1, "GET", "http://local/");
+        require(st == 200 &&
+                    body ==
+                        R"({"spNull":true,"invalidThisOk":true,"missingArgsOk":true,"patOk":true})",
+                "standalone whatwg url mismatch: " + body);
+    }
+
+    // Worker 3: Split slices load independently and preserve EventEmitter / process / lazy deps.
+    {
+        const std::string src = R"JS(
+            import EventEmitter, { EventEmitterAsyncResource } from 'node:events';
+            import path from 'node:path';
+            import { StringDecoder } from 'node:string_decoder';
+            import qs from 'node:querystring';
+            import os from 'node:os';
+            export default {
+                async fetch() {
+                    const procIsEE = process instanceof EventEmitter;
+                    const ar = new EventEmitterAsyncResource('lazy-test');
+                    let fired = false;
+                    ar.on('ping', () => { fired = true; });
+                    ar.emit('ping');
+                    const sd = new StringDecoder('utf8');
+                    const dec = sd.write(Buffer.from([0xe2, 0x82])) + sd.end(Buffer.from([0xac]));
+                    return new Response(JSON.stringify({
+                        procIsEE,
+                        arOk: fired && typeof ar.asyncId === 'number' && ar.asyncId > 0,
+                        pathOk: path.join('/a', 'b', '..', 'c') === '/a/c',
+                        sdOk: dec === '\u20ac',
+                        qsOk: qs.parse('x=1&y=2').y === '2',
+                        osOk: os.EOL === '\n',
+                    }));
+                },
+            };
+        )JS";
+        WorkerSession sess;
+        spawn_worker(worker_path, src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     false, {}, &sess);
+        require(sess.ready, "split slices worker failed READY: " + sess.error);
+        auto [st, body] = sess.send_request(1, "GET", "http://local/");
+        require(
+            st == 200 &&
+                body ==
+                    R"({"procIsEE":true,"arOk":true,"pathOk":true,"sdOk":true,"qsOk":true,"osOk":true})",
+            "split slices mismatch: " + body);
+    }
+
+    // Worker 4 (PR33-P0-1): OOM during first lazy slice load MUST propagate an error
+    // (never silently return undefined / 200 OK) and MUST NOT poison subsequent requests
+    // on the same Worker.
+    {
+        const std::string src = R"JS(
+            export default {
+                async fetch(req) {
+                    const url = new URL(req.url);
+                    if (url.pathname === '/oom') {
+                        // Reserve most of the 8 MiB JS heap so node:stream deserialization OOMs
+                        // while leaving enough headroom for the ArrayBuffer allocation itself.
+                        const hog = new Uint8Array(6 * 1024 * 1024 + 512 * 1024);
+                        const streamMod = process.getBuiltinModule('node:stream');
+                        return new Response(
+                            JSON.stringify({ hogLen: hog.length, sType: typeof streamMod }),
+                        );
+                    }
+                    const streamMod = process.getBuiltinModule('node:stream');
+                    const chunks = [];
+                    for await (const c of streamMod.Readable.from(['recovered'])) {
+                        chunks.push(c);
+                    }
+                    return new Response(JSON.stringify({ ok: chunks.join('') === 'recovered' }));
+                },
+            };
+        )JS";
+        WorkerSession sess;
+        spawn_worker(worker_path, src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     false, {}, &sess, 10000, 8u * 1024u * 1024u);
+        require(sess.ready, "PR33-P0-1 oom worker failed READY: " + sess.error);
+        auto [stA, bodyA] = sess.send_request(1, "GET", "http://local/oom", {}, true);
+        require(stA == 0 && (bodyA.find("out of memory") != std::string::npos || bodyA == "null"),
+                "PR33-P0-1 OOM must propagate error instead of returning 200/undefined: status=" +
+                    std::to_string(stA) + " body=" + bodyA);
+        auto [stB, bodyB] = sess.send_request(2, "GET", "http://local/recover");
+        require(stB == 200 && bodyB == R"({"ok":true})",
+                "PR33-P0-1 subsequent request must load node:stream cleanly: " + bodyB);
+    }
+
+    // Worker 5 (PR33-P1-1): Synchronous lazy slice loads inside an active async_hooks
+    // hook MUST NOT emit spurious PROMISE init / promiseResolve callbacks.
+    {
+        const std::string src = R"JS(
+            import async_hooks from 'node:async_hooks';
+            export default {
+                async fetch() {
+                    const events = [];
+                    const hook = async_hooks.createHook({
+                        init(id, type) { events.push({ kind: 'init', type }); },
+                        promiseResolve() { events.push({ kind: 'promiseResolve' }); },
+                    });
+                    hook.enable();
+                    const z = process.getBuiltinModule('node:zlib');
+                    const crc = z.crc32(Buffer.from('abc'));
+                    const p = process.getBuiltinModule('node:path');
+                    const joined = p.join('/a', 'b');
+                    const a = process.getBuiltinModule('node:assert');
+                    a.strictEqual(joined, '/a/b');
+                    console.log('%s', 'lazy-util');
+                    hook.disable();
+                    return new Response(JSON.stringify({ crc, eventCount: events.length }));
+                },
+            };
+        )JS";
+        WorkerSession sess;
+        spawn_worker(worker_path, src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     false, {}, &sess);
+        require(sess.ready, "PR33-P1-1 worker failed READY: " + sess.error);
+        auto [st, body] = sess.send_request(1, "GET", "http://local/");
+        require(st == 200 && body == R"({"crc":891568578,"eventCount":0})",
+                "PR33-P1-1 leaked internal module promise events: " + body);
+    }
+
+    // Worker 6 (PR33-P1-2): Lazy-loading node:async_hooks inside Timeout / Immediate
+    // callbacks MUST preserve executionAsyncResource() and MUST NOT emit unmatched after().
+    {
+        const std::string src = R"JS(
+            export default {
+                async fetch() {
+                    let unmatchedAfter = 0;
+                    let timeoutResOk = false;
+                    let immResOk = false;
+
+                    await new Promise((resolve) => {
+                        let t;
+                        t = setTimeout(() => {
+                            const ah = process.getBuiltinModule('node:async_hooks');
+                            timeoutResOk = ah.executionAsyncResource() === t;
+                            let beforeSeen = 0;
+                            const h = ah.createHook({
+                                before() { beforeSeen++; },
+                                after() {
+                                    if (beforeSeen === 0) unmatchedAfter++;
+                                    else beforeSeen--;
+                                },
+                            });
+                            h.enable();
+                            resolve();
+                        }, 1);
+                    });
+
+                    await new Promise((resolve) => {
+                        let imm;
+                        imm = setImmediate(() => {
+                            const ah = process.getBuiltinModule('node:async_hooks');
+                            immResOk = ah.executionAsyncResource() === imm;
+                            resolve();
+                        });
+                    });
+
+                    return new Response(JSON.stringify({ timeoutResOk, immResOk, unmatchedAfter }));
+                },
+            };
+        )JS";
+        WorkerSession sess;
+        spawn_worker(worker_path, src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     false, {}, &sess);
+        require(sess.ready, "PR33-P1-2 worker failed READY: " + sess.error);
+        auto [st, body] = sess.send_request(1, "GET", "http://local/");
+        require(st == 200 && body == R"({"timeoutResOk":true,"immResOk":true,"unmatchedAfter":0})",
+                "PR33-P1-2 timer lazy async_hooks regression: " + body);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2842,6 +3110,7 @@ int main(int argc, char** argv) {
     test_pr31_zlib_stream_timers_and_isolation_contracts(worker_path);
     test_pr32_adversarial_security_and_parity_contracts(worker_path);
     test_pr32_r2_adversarial_regressions(worker_path);
+    test_lazy_slice_isolation_and_zlib_oneshot_fast_path(worker_path);
     std::cout << "PASS" << std::endl;
     return 0;
 }

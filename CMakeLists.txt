@@ -358,6 +358,54 @@ endif()
 
 target_link_libraries(workerlet_runtime PRIVATE $<BUILD_INTERFACE:workerlet_warnings>)
 
+# Release binary-size optimization helper (zero runtime memory/density impact):
+# - Enables per-function/per-data sections + linker dead-code GC on Release builds
+#   when sanitizers are disabled.
+# - COLD: compiles cold third-party / control-plane targets with -Os (/O1 on MSVC)
+#   while keeping QuickJS-Turbo (qjs) and WAMR (vmlib) at -O3.
+# - NO_UNWIND: omits .eh_frame unwind tables on pure-C third-party libraries that
+#   never propagate C++ exceptions.
+# - LINK_GC: attaches linker dead-stripping flags to executables.
+function(workerlet_apply_release_size_opts target)
+    if(WORKERLET_ENABLE_ASAN OR WORKERLET_ENABLE_UBSAN OR WORKERLET_ENABLE_TSAN)
+        return()
+    endif()
+    if(NOT TARGET "${target}")
+        return()
+    endif()
+    cmake_parse_arguments(OPT "COLD;NO_UNWIND;LINK_GC" "" "" ${ARGN})
+    if(MSVC)
+        target_compile_options("${target}" PRIVATE "$<$<CONFIG:Release>:/Gy;/Gw>")
+        if(OPT_COLD)
+            target_compile_options("${target}" PRIVATE "$<$<CONFIG:Release>:/O1>")
+        endif()
+        if(OPT_LINK_GC)
+            target_link_options("${target}" PRIVATE "$<$<CONFIG:Release>:/OPT:REF;/OPT:ICF>")
+        endif()
+    elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang" OR
+           CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        target_compile_options("${target}" PRIVATE
+            "$<$<CONFIG:Release>:-ffunction-sections;-fdata-sections>")
+        if(OPT_COLD)
+            target_compile_options("${target}" PRIVATE "$<$<CONFIG:Release>:-Os>")
+        endif()
+        if(OPT_NO_UNWIND)
+            target_compile_options("${target}" PRIVATE
+                "$<$<CONFIG:Release>:-fno-asynchronous-unwind-tables;-fno-unwind-tables>")
+        endif()
+        if(OPT_LINK_GC)
+            if(APPLE)
+                target_link_options("${target}" PRIVATE "$<$<CONFIG:Release>:-Wl,-dead_strip>")
+            else()
+                target_link_options("${target}" PRIVATE "$<$<CONFIG:Release>:-Wl,--gc-sections>")
+            endif()
+        endif()
+    endif()
+endfunction()
+
+workerlet_apply_release_size_opts(workerlet_common)
+workerlet_apply_release_size_opts(workerlet_runtime)
+
 
 # --- Sub-sections ---
 # OpenSSL is the digest/signature provider for the shipped binaries

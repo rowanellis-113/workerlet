@@ -4366,6 +4366,7 @@ function renderStability() {
   var wsChurn = ws.churn || {};
   var wsBp = ws.backpressure || {};
   var echoRuns = ws.echoRepeats[st.version];
+  var fmtSignedKiB = function (v) { return (v > 0 ? "+" : "") + v; };
   var kpiEl = $("stability-kpis");
   if (kpiEl) {
     var kpis = [
@@ -4379,7 +4380,7 @@ function renderStability() {
       {
         label: "30-Min SSE Open PSS Delta",
         badge: "Worker · 1–30 min",
-        val: String(sse.workerPssDeltaOpen1mTo30mKiB || 0),
+        val: fmtSignedKiB(sse.workerPssDeltaOpen1mTo30mKiB || 0),
         unit: "KiB",
         sub: "<b>" + fmt(sse.totalEvents || 0, 0) + "</b> events · Worker " + fmt((sse.workerPssOpen30mKiB || 0) / 1024, 2) + " MiB · Host " + fmt((sse.hostPssOpen30mKiB || 0) / 1024, 2) + " MiB"
       },
@@ -4461,8 +4462,8 @@ function renderStability() {
     var endH = pts[pts.length - 2].hostPssKiB / 1024;
     var hostLabelDy = endH >= endW ? -6 : 14;
     var workerLabelDy = endW >= endH ? -6 : 14;
-    var hostDeltaSse = sse.hostPssDeltaOpen1mTo30mKiB || 0;
-    var workerDeltaSse = sse.workerPssDeltaOpen1mTo30mKiB || 0;
+    var hostDeltaSse = fmtSignedKiB(sse.hostPssDeltaOpen1mTo30mKiB || 0);
+    var workerDeltaSse = fmtSignedKiB(sse.workerPssDeltaOpen1mTo30mKiB || 0);
     sseChart.innerHTML =
       '<svg viewBox="0 0 ' + W + " " + H + '" width="100%" style="display:block">' +
       grid +
@@ -4533,7 +4534,6 @@ function renderStability() {
     var sseHDelta = sse.hostPssDeltaOpen1mTo30mKiB || 0;
     var wsEchoDelta = wsEcho.workerPssDelta40kTo80kKiB || 0;
     var wsChurnPssDelta = wsChurn.hostPssDeltaKiB;
-    var fmtSignedKiB = function (v) { return (v > 0 ? "+" : "") + v; };
     var sseDeltaStr = (sseWDelta === 0 && sseHDelta === 0)
       ? "0 KiB Worker & Host PSS"
       : fmtSignedKiB(sseWDelta) + " / " + fmtSignedKiB(sseHDelta) + " KiB (1m\u219230m)";
@@ -4567,7 +4567,7 @@ function renderStability() {
       esc((st.commit || "").slice(0, 7)) + "</span>, " + esc(st.measuredDateUTC || "") +
       "). Host SHA-256 <span class=\"mono\">" + esc((ws.hostSha256 || "").slice(0, 12)) +
       "</span> · Worker SHA-256 <span class=\"mono\">" + esc((ws.workerSha256 || "").slice(0, 12)) +
-      "</span>. The v0.7.0 SSE test used workerlet/app-v3, a " + fmt(sse.requestTimeoutSeconds) +
+      "</span>. The SSE test used " + esc(sse.appSchema || "workerlet/app-v4") + ", a " + fmt(sse.requestTimeoutSeconds) +
       " s timeout and a " + fmt(sse.preEofHoldSeconds) + " s hold before closing.";
   }
 }

@@ -413,9 +413,9 @@ In v0.7.3 a WebSocket stays open when a `ctx.waitUntil()` task finishes
 before the upgrade response. See the [echo handler](docs/guides/use-websockets.md#important-inbound-behaviors)
 for the lifetime rules.
 
-The last long-running Linux test used **v0.7.0** at `2a1a5f8f`.
-One worker delivered 18,000 SSE events over 30 minutes. Its PSS fell
-568 KiB between minutes 1 and 30. With 32 WebSockets open, the Host used
+On the **v0.7.3** (`4ea55c6c`) Linux build, one worker delivered 18,000 SSE
+events over 30 minutes. Its PSS rose 1 KiB between minutes 1 and 30
+(7,648 to 7,649 KiB). With 32 WebSockets open, the Host used
 49 file descriptors and returned to 17 after close. The
 [stability results](docs/reference/benchmarks.md#websocket-and-sse-stability)
 include the first echo run and all five repeats.
@@ -428,7 +428,7 @@ include the first echo run and all five repeats.
   </picture>
 </a>
 
-[Raw receipt](docs/data/stability-v070.json) · [SSE soak test](tests/test_long_stream_sse_managed.mjs) · [WebSocket soak test](tests/test_long_stream_ws_managed.mjs) · [Interactive timeline ↗](https://rowanellis-113.github.io/workerlet/#stability)
+[Raw receipt](docs/data/stability-v073.json) · [SSE soak test](tests/test_long_stream_sse_managed.mjs) · [WebSocket soak test](tests/test_long_stream_ws_managed.mjs) · [Interactive timeline ↗](https://rowanellis-113.github.io/workerlet/#stability)
 
 ## Architecture & C/C++ Embedding
 

@@ -579,35 +579,50 @@ def main():
     archive_index = load(root / "perf-site/archive-index.json")
     assert archive_index["measurementCommit"] == status["performance"]["sourceCommit"]
     assert archive_index["session"] == status["performance"]["session"]
-    stability = load(root / "docs/data/stability-v070.json")
-    stability_point = next(
-        (
-            p
-            for p in points
-            if p["git"]["commit"] == stability["commit"] and p["version"] == stability["version"]
-        ),
-        None,
+
+    def validate_stability_record(stab):
+        stab_point = next(
+            (
+                p
+                for p in points
+                if p["git"]["commit"] == stab["commit"] and p["version"] == stab["version"]
+            ),
+            None,
+        )
+        assert stab_point is not None, "stability record must match a verified performance point"
+        binaries = stab_point["origins"]["qps"]["observedBinarySHA256"]
+        worker_bin_key = "workerlet-core" if "workerlet-core" in binaries else "capsid-worker"
+        host_bin_key = "workerlet" if "workerlet" in binaries else "capsid-host"
+        for scenario in ("websocket", "sse30m", "streams80k"):
+            assert stab[scenario]["workerSha256"] == binaries[worker_bin_key]
+        for scenario in ("websocket", "sse30m"):
+            assert stab[scenario]["hostSha256"] == binaries[host_bin_key]
+        echo = stab["websocket"]["echoRepeats"][stab["version"]]
+        assert len(echo["framesPerSec"]) == 5
+        assert sorted(echo["framesPerSec"])[2] == echo["medianFramesPerSec"]
+        stab_comp = next(
+            (
+                comp
+                for comp in status["matchedComparisons"]
+                if comp["runs"][1]["commit"] == stab["commit"]
+            ),
+            None,
+        )
+        if stab_comp is not None:
+            for run in stab_comp["runs"]:
+                run_echo = stab["websocket"]["echoRepeats"][run["version"]]
+                assert len(run_echo["framesPerSec"]) == 5
+                assert sorted(run_echo["framesPerSec"])[2] == run_echo["medianFramesPerSec"]
+
+    validate_stability_record(load(root / "docs/data/stability-v070.json"))
+    stability = load(root / "docs/data/stability-v073.json")
+    assert (
+        stability["commit"] == status["performance"]["sourceCommit"]
+        and stability["version"] == point["version"]
     )
-    assert stability_point is not None, "stability record must match a verified performance point"
-    stab_comp = next(
-        (
-            comp
-            for comp in status["matchedComparisons"]
-            if comp["runs"][1]["commit"] == stability["commit"]
-        ),
-        None,
-    )
-    assert stab_comp is not None, "stability record matched comparison missing"
-    pairs = stab_comp["runs"]
-    binaries = pairs[1]["observedBinarySHA256"]
-    worker_bin_key = "workerlet-core" if "workerlet-core" in binaries else "capsid-worker"
-    host_bin_key = "workerlet" if "workerlet" in binaries else "capsid-host"
-    for scenario in ("websocket", "sse30m", "streams80k"):
-        assert stability[scenario]["workerSha256"] == binaries[worker_bin_key]
-    for scenario in ("websocket", "sse30m"):
-        assert stability[scenario]["hostSha256"] == binaries[host_bin_key]
-    for run in pairs:
-        echo = stability["websocket"]["echoRepeats"][run["version"]]
+    validate_stability_record(stability)
+    for ver in ("0.6.1", "0.7.0", "0.7.3"):
+        echo = stability["websocket"]["echoRepeats"][ver]
         assert len(echo["framesPerSec"]) == 5
         assert sorted(echo["framesPerSec"])[2] == echo["medianFramesPerSec"]
     outputs = {
@@ -621,7 +636,7 @@ def main():
         + json.dumps(archive_index, indent=2, sort_keys=True)
         + ";\n",
         root
-        / "perf-site/stability.js": "// Generated from docs/data/stability-v070.json (clean Release+LTO stability measurements).\nwindow.WORKERLET_PERF_STABILITY = "
+        / "perf-site/stability.js": "// Generated from docs/data/stability-v073.json (clean Release+LTO stability measurements).\nwindow.WORKERLET_PERF_STABILITY = "
         + json.dumps(stability, indent=2, sort_keys=True)
         + ";\n",
     }

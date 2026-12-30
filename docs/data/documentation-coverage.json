@@ -24,7 +24,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "135d7af9725c51fa5368b25de054f4769fc4b73ec4bd3ee6959c377862074a93",
+      "sha256": "b8de4994e25697775784cd2aad04debf46b66c11385881aa07a69ff2662994b2",
       "review": "Start a worker, configure app permissions and Node.js support, manage versions and interpret the Linux charts.",
       "lineCount": 489
     },
@@ -34,7 +34,7 @@
       "reviewed": true,
       "hashMode": "canonical-lf-text",
       "sha256": "ed589fd3d539daa7e403690f0a8ba890d900026902a2fe3ed55496a17a53a4ce",
-      "review": "Current v0.7 capabilities, proposed v0.8\u2013v1.0 milestones, acceptance criteria and exclusions.",
+      "review": "Current v0.7 capabilities, proposed v0.8–v1.0 milestones, acceptance criteria and exclusions.",
       "lineCount": 113
     },
     {
@@ -78,9 +78,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "0e4326f9f579d307aa898f9b6c1d778b309bc60348fe2595470141432bb2198e",
+      "sha256": "0cc151a83f4442cc8dd816a6d8dcaa301b5fdd1fda576c996fa9778d257acac7",
       "review": "Collect and replay schema 5 Linux results and preserve the earlier archive contracts.",
-      "lineCount": 439
+      "lineCount": 440
     },
     {
       "path": "docs/README.md",
@@ -854,7 +854,7 @@
       "reviewed": true,
       "hashMode": "canonical-lf-text",
       "sha256": "c662e53fe2989fdcd94627fbe6b6c7eefd2865251673f29ffa388ebaf529762d",
-      "review": "Design milestones A\u2013C assessed against production paths, two reproducible policy counterexamples, Windows and Linux CTest, cgroup telemetry, and a same-artifact scale-to-zero run."
+      "review": "Design milestones A–C assessed against production paths, two reproducible policy counterexamples, Windows and Linux CTest, cgroup telemetry, and a same-artifact scale-to-zero run."
     },
     {
       "path": "docs/history/v0.3.2/regression-review.md",
@@ -917,10 +917,10 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "7aaa88f95c1c30d17f4b72a98cf96f653f31d07506d25e82a20fd2028c3b276d",
+      "sha256": "be0783759c70338a5e4fd3485c02747e4f2f33cccf1de6482d78f62e8f5ff0db",
       "review": "Compare v0.7.3 Linux startup, memory and HTTP results, independent apps, earlier stability runs and separate module and size tests.",
       "archivedSource": "docs/history/archives/2026-11-17/performance-benchmarks.md.txt",
-      "lineCount": 379
+      "lineCount": 380
     },
     {
       "path": "docs/reference/embedding-api.md",
@@ -1027,7 +1027,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "5d15017e740384d5885df7baab99aac50b85bbf2f08636c48447c47e70e71336",
+      "sha256": "fc8593d155f8ebd851cb9d407db273fd86054ea9aaa011158d8416131a8938f3",
       "review": "Install the v0.7.3 SDK, verify its version and distinguish the measured builds from release packages.",
       "lineCount": 52
     },
@@ -1158,7 +1158,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "ef08c7b483c1a5c56a1472efd69f2e09ece964a001efa188b1dc0c3b0fb4b4c5",
+      "sha256": "b5b95c9240c16082c904c03365b86d593ab33be86bb33d1f90f25216cc2ca2ae",
       "review": "Run the site, distinguish application examples from benchmark evidence and replay archived measurements.",
       "lineCount": 166
     },
@@ -1343,7 +1343,7 @@
       "kind": "release-history",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "e9fdd3732d948778de4e35d9d3a16c69377dffa7185fd1cc1296f434f5ec3b79",
+      "sha256": "5faff4683ff31ccd37a1fb08bfe6cd1da0bef393cac45118dde9fc4389bdc328",
       "review": "What changes for Web and Node.js applications, which Linux builds were measured and how to read the results."
     }
   ]

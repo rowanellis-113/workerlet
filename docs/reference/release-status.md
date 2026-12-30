@@ -12,7 +12,7 @@ Use the same tag for the SDK, Docker images and source checkout.
 | Debug an application | `workerlet:v0.7.3` | [Docker with Chrome DevTools](../guides/run-application.md#debug-with-chrome-devtools-ghcriorowanellis-113workerlet) |
 | Measure local performance | `workerlet-bench:v0.7.3` | [Run the benchmarks](benchmarks.md#reproducing-benchmarks-locally) |
 | Inspect the Linux measurements | v0.7.3 at `4ea55c6c` | [Startup, memory and throughput](benchmarks.md) |
-| Check the extended SSE and WebSocket run | v0.7.0 at `2a1a5f8f` | [Stability measurements](benchmarks.md#websocket-and-sse-stability) |
+| Check the extended SSE and WebSocket run | v0.7.3 at `4ea55c6c` | [Stability measurements](benchmarks.md#websocket-and-sse-stability) |
 
 ## Verify the published build
 

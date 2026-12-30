@@ -445,8 +445,8 @@ try {
   assert.match(elements.get('stability-table').innerHTML, /80k WebSocket Duplex Echo/);
   assert.match(elements.get('hero-kpis').innerHTML, /62\.76 ms/);
   assert.doesNotMatch(elements.get('hero-kpis').innerHTML, /Leanest/);
-  assert.match(elements.get('stability-table').innerHTML, /19,417\.5/);
-  assert.match(elements.get('stability-kpis').innerHTML, /38,647\.3/);
+  assert.match(elements.get('stability-table').innerHTML, /39,408\.9/);
+  assert.match(elements.get('stability-kpis').innerHTML, /39,408\.9/);
   assert.equal(elements.get('matched-comparison').hidden, true);
   assert.equal(elements.get('matched-table').innerHTML, '');
   const { runtime } = dataContext.window.WORKERLET_SITE_STATUS;
@@ -510,7 +510,7 @@ try {
   selector.onchange();
   assert.equal(elements.get('nav-meta').textContent, 'Bench 0.4.0 (15156cd)');
   assert.match(elements.get('release-context').innerHTML, /0\.4\.0 dev snapshot · 15156cdf/);
-  assert.match(elements.get('stability-source').textContent, /0\.7\.0 at 2a1a5f8f/);
+  assert.match(elements.get('stability-source').textContent, /0\.7\.3 at 4ea55c6c/);
   assert.match(elements.get('nav-meta').title, /0\.4\.0 dev snapshot · 15156cdf/);
   assert.match(
     packedLinks(),

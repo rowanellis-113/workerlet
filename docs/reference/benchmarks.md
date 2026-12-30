@@ -10,8 +10,9 @@ at `4ea55c6c` on WSL2 Linux. Choose the test that matches your deployment.
 | When does precompiling help? | For 1M, the first response took 8.68 ms from bytecode and 62.76 ms from source. For 10K the difference was 0.09 ms. |
 | How fast does a Host serve requests? | At 64 connections, workerlet served 68,291.3 requests/s for 1 KiB JSON and 17,853.6 for Hono. |
 
-The results cover local Linux builds. The [stability tests](#websocket-and-sse-stability)
-use an earlier build. See [release status](release-status.md) for the
+The results cover local Linux builds, including the
+[stability tests](#websocket-and-sse-stability) on the same `4ea55c6c` binaries.
+See [release status](release-status.md) for the
 published SDK and platform checks.
 
 - [Compare runtimes](#serving-and-memory) on five HTTP workloads.
@@ -291,18 +292,18 @@ remain separate from the seven-stack results.
 
 ## WebSocket and SSE stability
 
-The [stability record](../data/stability-v070.json) covers the Linux managed
-Host on the `v0.7.0` (`2a1a5f8f`) build. The SSE run sampled the same worker every 600 events
+The [stability record](../data/stability-v073.json) covers the Linux managed
+Host on the `v0.7.3` (`4ea55c6c`) build (earlier [`v0.7.0` record](../data/stability-v070.json)). The SSE run sampled the same worker every 600 events
 and held the response open for five seconds after the final event. That test
-used `workerlet/app-v3` with a 2,700-second request timeout.
+used `workerlet/app-v4` with a 2,700-second request timeout.
 
 | Test | While open | After completion |
 | --- | --- | --- |
-| 18,000 SSE events in 30 minutes | Minutes 1 to 30, worker PSS 7,908 → 7,340 KiB and Host PSS 8,819 → 7,151 KiB | Digest matched. Worker settled at 7,628 KiB and Host at 7,263 KiB. |
+| 18,000 SSE events in 30 minutes | Minutes 1 to 30, worker PSS 7,648 → 7,649 KiB and Host PSS 7,550 → 7,551 KiB | Digest matched. Worker settled at 7,649 KiB and Host at 7,551 KiB. |
 | 80,000 WebSocket frames | Worker and Host PSS both changed by 0 KiB from frame 40,000 to 80,000 | Host descriptors returned to 17. |
-| 32 simultaneous WebSockets | 16,000 frames, worker PSS 8,574 KiB with all sockets open | Host descriptors 17 → 49 → 17. Worker stayed at 10. |
+| 32 simultaneous WebSockets | 16,000 frames, worker PSS 8,271 KiB with all sockets open | Host descriptors 17 → 49 → 17. Worker stayed at 10. |
 | 150 clean closes and 50 resets | Repeated connection churn | Net descriptor change was zero in both processes. |
-| Paused TCP reader | The sender paused at 1,775 of 4,000 messages of 4 KiB each | All messages arrived after the reader resumed. |
+| Paused TCP reader | The sender paused at 1,779 of 4,000 messages of 4 KiB each | All messages arrived after the reader resumed. |
 | Five Web Streams pipelines | 25 runs of 80,000 chunks. Maximum measured JS heap growth from 20k to 80k was 0 bytes. | The deliberate retention control detected 32,460,000 bytes. |
 
 The local and managed SSE tests each delivered all 80,000 chunks on
@@ -310,9 +311,9 @@ one worker. Across the five Web Streams pipelines, the settled heap
 remained 5,320 to 24,981 bytes above the initial reading. The table
 reports growth while the streams were open.
 
-The first WebSocket echo run measured **19,417.5 frames/s**. Five additional
-runs ranged from **25,316.5 to 38,835.0**, with a median of **38,647.3**
-versus **38,461.5** for the earlier build (+0.5%). The Node.js 24.14.0
+The first WebSocket echo run measured **39,408.9 frames/s**. Five additional
+runs ranged from **39,215.7 to 39,604.0**, with a median of **39,408.9**
+versus **38,647.3** for `v0.7.0` (+2.0%). The Node.js 24.14.0
 driver includes setup, close and a 300 ms wait. The first run supplies
 the memory timeline. The repeat median describes throughput.
 

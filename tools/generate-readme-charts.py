@@ -15,7 +15,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PERF_DATA_JS = REPO_ROOT / "perf-site/data.js"
-STABILITY_JSON = REPO_ROOT / "docs/data/stability-v070.json"
+STABILITY_JSON = REPO_ROOT / "docs/data/stability-v073.json"
 OUT_DIR = REPO_ROOT / "docs/reference/assets"
 
 THEMES: dict[str, dict[str, str]] = {
@@ -749,10 +749,7 @@ def main() -> int:
     verified_points = load_verified_perf_points(PERF_DATA_JS)
     point = verified_points[-1]
     stab = json.loads(STABILITY_JSON.read_text(encoding="utf-8"))
-    assert any(
-        p["git"]["commit"] == stab["commit"] and p["version"] == stab["version"]
-        for p in verified_points
-    )
+    assert stab["commit"] == point["git"]["commit"] and stab["version"] == point["version"]
     raw = (PERF_DATA_JS.parent / "app-density.js").read_text(encoding="utf-8")
     _, app_rhs = raw.split("=", 1)
     apps = json.loads(app_rhs.strip().rstrip(";"))

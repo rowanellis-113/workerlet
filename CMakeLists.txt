@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.18)
 
-project(workerlet_runtime VERSION 0.7.2 LANGUAGES C CXX)
+project(workerlet_runtime VERSION 0.7.3 LANGUAGES C CXX)
 
 include(CTest)
 include(GNUInstallDirs)
@@ -47,7 +47,7 @@ endif()
 
 option(WORKERLET_BUILD_WORKER "Build the txiki.js worker process" ON)
 option(WORKERLET_BUILD_BYTECODE_COMPILER
-    "Build the offline OpenSSL-attested workerlet-compile CLI" ON)
+    "Build the standalone mbedcrypto-attested workerlet-compile CLI" ON)
 option(WORKERLET_BUILD_HOST "Build the first-party workerlet Host" OFF)
 option(WORKERLET_BUILD_BENCH_TOOLS
     "Build Linux benchmark helper binaries (cold-start, and loadgen when Go is installed)" ON)
@@ -408,8 +408,8 @@ workerlet_apply_release_size_opts(workerlet_runtime)
 
 
 # --- Sub-sections ---
-# OpenSSL is the digest/signature provider for the shipped binaries
-# (workerlet-compile, workerlet). Release packaging links it statically
+# OpenSSL is the TLS/crypto provider for the shipped Host binary (workerlet).
+# Release packaging links it statically
 # so shipped archives carry no undeclared dynamic dependencies. Local developers
 # on distros without static archives may configure -DWORKERLET_STATIC_PROVIDERS=OFF.
 if(WORKERLET_STATIC_PROVIDERS)

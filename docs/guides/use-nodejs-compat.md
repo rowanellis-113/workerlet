@@ -5,11 +5,9 @@ If an npm dependency imports `node:buffer`, `node:stream` or another
 that app. Bundle the package before deployment. QuickJS-Turbo runs the
 bundle inside the worker process.
 
-The [v0.7.2 SDK](install-packages.md) runs the Base64 example. For the
-[new stream, timer and crypto APIs](#what-changes-in-a-source-build),
-[build the Host and worker](build-from-source.md) from this checkout.
-Both builds report `0.7.2`. Keep the executables together and check the
-build's source revision when comparing behavior.
+Use the [v0.7.3 SDK](install-packages.md) for all examples, including
+Brotli and Node timer handles. Check that `workerlet --version` and
+`workerlet-core --version` both report `0.7.3`.
 
 ## Run a Worker
 
@@ -152,10 +150,10 @@ For upstream coverage, [run the Node.js test suite](run-tests.md#nodejs-compatib
 The npm tests check complete bundles. The upstream tests exercise individual
 APIs inside the worker.
 
-## What changes in a source build
+## Node.js changes in v0.7.3
 
-The changes below apply to this checkout after v0.7.2. They use the same
-`nodejs_compat` flag. No new compatibility date is required.
+v0.7.3 uses the same `nodejs_compat` flag. Keep your compatibility date.
+Check these behaviors when updating an existing app.
 
 | API | What to check |
 | --- | --- |
@@ -186,7 +184,7 @@ export default {
 };
 ```
 
-Restart the source-built Host. In another terminal, use curl with Brotli
+Restart the Host. In another terminal, use curl with Brotli
 support to request and decode the response.
 
 ```sh
@@ -229,9 +227,8 @@ accepts bare names such as `buffer`.
 
 `process.getBuiltinModule(name)` returns `undefined` for an unavailable
 module. `module.isBuiltin(name)` also recognizes reserved names. Test the
-operation you need on the build you ship. For example, v0.7.2 exports
-`createBrotliCompress` as a function but calling it throws
-`ERR_ZLIB_UNSUPPORTED`.
+operation you need on the build you ship. For example, run the
+[Brotli example](#stream-a-brotli-response) to check compression end to end.
 
 ## Port a fetch listener
 

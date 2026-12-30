@@ -110,7 +110,7 @@ retains the detailed observations and closure dates.
 | WORKERLET-D004 | HR-Time verification open | A realtime clock jump affected a captured test. | Retain the failing window and test on a stable clock with the original tolerance. |
 | WORKERLET-D005 | Rejection lifecycle coverage open | Worker cases pass. The document-scoped HTML harness remains untested. | Keep the constructor test, 36 worker cases and explicit HTML gap. |
 | WORKERLET-D006 | Legacy encodings closed | Selected streaming, EOF and fatal cases pass for seven multibyte encodings. | Keep the pinned state-machine corpus. |
-| WORKERLET-D007 | Web Compression Streams omit Brotli | Use gzip, deflate or deflate-raw. Source builds also offer [Brotli via `node:zlib`](../guides/use-nodejs-compat.md#stream-a-brotli-response) with `nodejs_compat`. | Require Web API implementation and pinned tests to add Brotli to Compression Streams. |
+| WORKERLET-D007 | Web Compression Streams omit Brotli | Use gzip, deflate or deflate-raw. v0.7.3 also offers [Brotli via `node:zlib`](../guides/use-nodejs-compat.md#stream-a-brotli-response) with `nodejs_compat`. | Require Web API implementation and pinned tests to add Brotli to Compression Streams. |
 | WORKERLET-D008 | Shared Wasm memory excluded | Threaded modules cannot rely on shared memory growth. | `WAMR_BUILD_SHARED_MEMORY=0`. Retain the specific expected failure. |
 | WORKERLET-D009 | Proxy constructor probe provisional | QuickJS can reject a constructible Proxy target. | Retain the alternate IDL probe until the original passes. |
 | WORKERLET-D010 | MessagePort closed | Call `start()` or assign `onmessage` to enable the FIFO task queue. | Keep initial-disabled, transfer and rejection ordering tests. |
@@ -197,7 +197,7 @@ outstanding. These observations do not constitute signed release receipts.
 | Outbound HTTP | Connections can be reused when authority, TLS and egress checks match. |
 | [Module Workers](../design/runtime/module-worker-runtime.md) | All `workerlet/app-v4` handlers receive `request`, frozen `env` and request-local `ctx`. |
 | `ctx.waitUntil()` | Up to 64 registrations per invocation. The post-response deadline is at most 30s. |
-| [Node.js built-ins](../guides/use-nodejs-compat.md) | Enable `nodejs_compat` in `workerlet/app-v4`. In the source build, this also switches global timers to Node `Timeout` handles. |
+| [Node.js built-ins](../guides/use-nodejs-compat.md) | Enable `nodejs_compat` in `workerlet/app-v4`. In v0.7.3, this also switches global timers to Node `Timeout` handles. |
 | Legacy fetch events | `workerlet/app-v4` with `service_worker_syntax`. A successful `respondWith()` stops later listeners. |
 | `navigator.userAgent` | `workerlet-runtime` |
 
@@ -214,9 +214,10 @@ For example, `stream` covers Web Streams adapters and stream consumers.
 | Skipped at runtime | 5 | Memory requirements, DES3 wrap, a Windows-only test, TTY support and Intl. |
 | Expected limit rejection | 4 | Two deep async stacks and two oversized Buffer cases. Each must fail with a recognized limit error. |
 
-These counts come from a Linux run at [`3c1875ee`](https://github.com/rowanellis-113/workerlet/commit/3c1875ee26f1c1a69c9b1330de5ba1d5123b7cb3).
-The run covers the source build only. It provides no results for macOS,
-Windows or the published SDK.
+We ran these tests on Linux with the [v0.7.3 test build](https://github.com/rowanellis-113/workerlet/commit/4ea55c6cbfc5b74bc9f62a61466f31ceb11cfbf5)
+at `4ea55c6c`. The runner counts the four expected limit errors under
+`fail` and verifies each cause. No unexpected failures occurred. This run
+does not cover macOS, Windows or distributed binaries.
 
 The [manifest](../../tests/node-compat/manifest.json) permits no ordinary
 expected failures. The runner excludes tests that require unavailable
@@ -231,21 +232,25 @@ The table below covers the [Node compatibility contract](../design/runtime/nodej
 with `nodejs_compat` enabled. The [worker regression suite](../../tests/test_nodejs_compat.cc)
 checks request isolation and resource limits alongside the upstream groups.
 
-| Contract | Published v0.7.2 | Source build | Permanent check |
+| Contract | Published v0.7.2 | v0.7.3 | Permanent check |
 | --- | --- | --- | --- |
 | Global timers | Numeric IDs | `Timeout` handles support `ref()`, `unref()`, `refresh()` and numeric conversion. Web-only handlers keep numeric IDs. | `TIMER-ISO-01` and `timers` |
 | Node streams | 16 KiB byte high-water mark. A bare `Transform` forwarded input. | 64 KiB. Supply a transform or use `PassThrough`. Adapters handle BYOB reads. | `PROTO-ISO-01` and `stream` |
 | Compression | Buffered input with miniz. Brotli, Zstandard, dictionaries and `Z_BLOCK` were unavailable. | Incremental codecs pause on backpressure. `maxOutputLength` raises `ERR_BUFFER_TOO_LARGE` instead of `ERR_BUFFER_OUT_OF_BOUNDS`. A one-byte `Unzip` at EOF raises `Z_BUF_ERROR`. | `ZLIB-STREAM-01`, `ZLIB-QUOTA-01` and `zlib` |
 | Buffers | `equals` and `concat` accepted `DataView`. A `NaN` length threw. | `DataView` raises `ERR_INVALID_ARG_TYPE`. `Buffer.from(ab, 0, NaN)` returns an empty buffer. `SlowBuffer` emits `DEP0030`. | `BUF-ISO-01` and `buffer` |
-| Cryptography | Signing and verification with supplied keys. Key generation threw `ERR_UNSUPPORTED_OPERATION`. | Adds [key generation, key agreement, SHAKE and AES key wrap](../design/runtime/nodejs-compat.md#cryptographic-operations-crypto-sec-01). | `CRYPTO-QUOTA-01` and `crypto` |
+| Cryptography | Signing and verification with supplied keys. Key generation threw `ERR_UNSUPPORTED_OPERATION`. | Adds [key generation, DiffieHellman and Weierstrass ECDH key agreement, SHAKE, RFC 3394/5649 AES key wrap and multi-chunk AES-ECB](../design/runtime/nodejs-compat.md#cryptographic-operations-crypto-sec-01). | `CRYPTO-SEC-01` and `crypto` |
 | Async hooks | Calling `createHook()` threw `ERR_UNSUPPORTED_OPERATION`. | Hooks belong to the enabling request. `AsyncResource` preserves the originating generation. | `HOOK-ISO-01` and `async_hooks` |
-| Windows paths | `win32.normalize()` lacked checks for reserved device names. | `normalize()` and `join()` handle reserved names and extended device paths. `matchesGlob()` bounds brace translation. | `path` and the Windows device-name cases in the worker suite |
+| Windows paths | `win32.normalize()` lacked checks for reserved device names. | `normalize()` and `join()` handle reserved names and extended device paths. `matchesGlob()` bounds brace translation. | `PATH-ISO-01`, `path` and the Windows device-name cases in the worker suite |
 | Mutable defaults | Some listeners and defaults persisted across requests. | [Request-scoped state](../design/runtime/nodejs-compat.md#state-shared-across-requests) includes console counters, process listeners and handler subscriptions. | `events`, `console`, `process`, `diagnostics_channel`, `util` and `perf_hooks` |
+| `process.version` and Web globals | `URLPattern` wrapper omitted `Symbol.toStringTag`. | `process.version` remains `'v22.14.0'` (`process.versions.node === '22.14.0'`) alongside the v24.14.0 test selection. `nodejs_compat` adapts `URLSearchParams`, `URL.prototype`, `URLPattern` (preserving `[Symbol.toStringTag]: 'URLPattern'`), `console`, `Event` and `SubtleCrypto.prototype.decrypt`. | `PROTO-ISO-01`, `url` and `worker_nodejs_compat_contract` |
 
 **Web stream transfer also changes with the flag off.** In the published
 SDK, transferring a readable stream with `structuredClone()` raises
-`DataCloneError`. The source build supports readable, writable and transform
-streams under the [Streams transfer rules](https://streams.spec.whatwg.org/#rs-transfer).
+`DataCloneError`. v0.7.3 supports readable, writable and transform
+streams under the [Streams transfer rules](https://streams.spec.whatwg.org/#rs-transfer)
+(`STR-02` in `tools/check-public-api.mjs`, `43/43` standards and `47/47` design
+checks). `MessagePort.prototype.postMessage` continues to reject stream transfer
+with `DataCloneError`.
 The worker suite checks invalid brands, duplicate endpoints and transfer
 of both ends of a transform. See [stream ownership](../design/runtime/web-platform-core.md#transfer-a-stream).
 
@@ -361,11 +366,22 @@ require explicit [Module Worker negotiation](embedding-api.md).
 | Private storage | Verify ownership and file identities. Use `sha256-<hex>` on disk and `sha256:<hex>` in the API and active record. | `host_managed_fs` and `host_managed_cross_platform` |
 | Service lifecycle | Signal readiness after recovery, authenticate local clients, deploy and roll back, drain on stop and preserve retirement on restart. | `host_managed_cross_platform` |
 
-**Observed 0.7.2 deviation.** In the Linux and Windows x86_64 packages,
-adding `ctx.waitUntil(Promise.resolve())` to the inbound 101 echo handler
-caused `terminal continuation leak`. The same handler without that call
-echoed data and closed with code 1000. This manual comparison does not
-establish macOS behavior. See the [WebSocket example](../guides/use-websockets.md#important-inbound-behaviors).
+### v0.7.3 request lifetime and local paths
+
+On v0.7.2 Linux and Windows x86_64, adding `ctx.waitUntil(Promise.resolve())`
+to the inbound 101 echo handler caused `terminal continuation leak`.
+Without that call the handler echoed the message and closed with code 1000.
+
+| Contract | v0.7.3 behavior | Permanent check |
+| --- | --- | --- |
+| [Inbound WebSocket](protocol/websocket-semantics.md#close-and-lifetime) | Publish tail completion after the HTTP response settles, even when the promise resolves first. | `module_worker_tail_lifecycle` cases D–F |
+| [Request cleanup](../design/runtime/module-worker-runtime.md#cancellation-and-cleanup) | Return the request token on all five cancellation and timeout paths. | `module_worker_tail_lifecycle` repeats requests beyond the 64 cached slots. |
+| [Local Host](../guides/run-application.md#run-the-local-host) | Reject a symbolic link passed as `--app-dir` on POSIX even when the path ends in a slash. | `host_local_workerlet_policy` |
+
+[Run the upgrade and path tests](../guides/run-tests.md#check-an-upgrade-with-background-work)
+to check the fixes. The [echo example](../guides/use-websockets.md#important-inbound-behaviors)
+shows the normal connection lifecycle. The [Linux stream tests](benchmarks.md#websocket-and-sse-stability)
+measure delivery, memory and descriptor cleanup separately.
 
 [Run the Host checks](../guides/run-tests.md#managed-host) ·
 [Platform requirements](platform-support.md) ·
@@ -439,7 +455,7 @@ for the RFC references, Node.js comparison and 25 standalone runs.
 ### Porting from workerd `v1.20261010.1`
 
 - **Check the timer type.** At compatibility date `2026-08-20`, workerd
-  returns `Timeout` objects by default. In this source build, [enable
+  returns `Timeout` objects by default. In workerlet v0.7.3, [enable
   `nodejs_compat`](../design/runtime/nodejs-compat.md#porting-from-workerd)
   if a package calls `.unref()` or `.refresh()`.
 - **Clone before reading.** A disturbed body throws `TypeError` on

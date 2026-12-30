@@ -47,11 +47,14 @@ JS
 
 ### Important inbound behaviors
 
-**Known issue in 0.7.2.** Keep `ctx.waitUntil()` out of this upgrade
-handler. With `ctx.waitUntil(Promise.resolve())` immediately before the
-101 response, the Linux and Windows x86_64 release builds logged
-`terminal continuation leak` and the echo failed. The handler above
-needs no background task to keep the connection open.
+**In v0.7.3, the socket and background tasks have separate lifetimes.**
+You can call `ctx.waitUntil()` before returning the 101 response, even
+if the promise has already settled. The echo handler above needs no
+background task to stay connected.
+
+A background task still has a [tail timeout](configure-application.md#resource-limits-timeouts-and-queues).
+Closing the socket does not cancel that task. See the [lifetime rules](../reference/protocol/websocket-semantics.md#close-and-lifetime)
+and [run the upgrade tests](run-tests.md#check-an-upgrade-with-background-work).
 
 | Task | Behavior |
 | --- | --- |
@@ -145,7 +148,8 @@ Compression, hibernation and cross-worker broadcast are unavailable.
 
 - Run and verify every scenario locally with
   [examples/websocket-showcase](../../examples/websocket-showcase/README.md).
-- [Check memory and file descriptors](../reference/benchmarks.md#websocket-and-sse-stability)
+- [Run the connection tests](run-tests.md#streaming-and-websockets) and
+  [check memory and file descriptors](../reference/benchmarks.md#websocket-and-sse-stability)
   during echo, concurrent connections, resets and slow reads.
 - Read the complete compatibility scope in
   [WebSocket Semantics](../reference/protocol/websocket-semantics.md).

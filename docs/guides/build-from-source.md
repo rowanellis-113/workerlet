@@ -1,13 +1,14 @@
 # Build workerlet from source
 
-Build this checkout to try the [Node.js compatibility changes](use-nodejs-compat.md#what-changes-in-a-source-build).
-To reproduce the [published SDK](install-packages.md), use the `v0.7.2`
-tag. Both report `0.7.2`. Record `git rev-parse HEAD` before comparing
-builds. On Windows, follow the [MSVC instructions](build-on-windows.md).
+Use the v0.7.3 tag to build the Host and worker together. For ready-to-run
+binaries, [install the SDK](install-packages.md). On Windows, follow the
+[MSVC instructions](build-on-windows.md) after selecting a revision.
 
 CMake builds zlib, Brotli and Zstandard from `vendor/` for `node:zlib`.
 No system codecs are required. The Host still needs the networking
-dependencies listed below.
+dependencies listed below. The bytecode compiler links QuickJS and
+mbedcrypto directly. Package sizes depend on the build options and
+platform. See the [Linux size comparison](../reference/benchmarks.md#executable-size).
 
 ## Requirements
 
@@ -21,7 +22,7 @@ configure time and reports all missing or outdated toolchains in a single summar
 | C / C++ Compiler | GCC `12+`, Clang `16+`, AppleClang `15+`, or MSVC `19.38+` (VS 2022 17.8+) | **GCC `13+`** on Linux, Clang on macOS, MSVC on Windows | First-party Host requires C++20; Linux `quickjs-turbo` native register-frame ASM VM requires **GCC `13+`** + GNU binutils (`readelf`, `objdump`) + CMake `3.20+` (GCC 12 and Linux Clang compile cleanly using the portable C VM) |
 | Python 3 | `3.10+` | `3.12.3` | Used by `quickjs-turbo` VM code generation and build/test scripts |
 | JavaScript tooling | Node.js `20.19.0+` / npm | Node.js `24.14.0` | Required at build time so `esbuild` from root `package.json` bundles the worker JS prelude |
-| OpenSSL | `3.0+` | `3.5.10` (static) | Default `WORKERLET_STATIC_PROVIDERS=ON` links static archives (`libssl.a`/`libcrypto.a`); pass `-DWORKERLET_STATIC_PROVIDERS=OFF` for local dynamic-library dev builds on distros without `.a` packages |
+| OpenSSL | `3.0+` | `3.5.10` (static) | Required when `WORKERLET_BUILD_HOST=ON` (`workerlet-core` and `workerlet-compile` use vendored `mbedcrypto`). Default `WORKERLET_STATIC_PROVIDERS=ON` links static archives (`libssl.a`/`libcrypto.a`); pass `-DWORKERLET_STATIC_PROVIDERS=OFF` for local dynamic-library dev builds on distros without `.a` packages |
 | Boost (Asio + Beast + System) | `1.81+` (with `<boost/beast/http.hpp>`) | `1.83+` / `1.87.0` header-only | Required when `WORKERLET_BUILD_HOST=ON` |
 | c-ares | `1.27.0+` | `1.34.9` (static) | Required when `WORKERLET_BUILD_HOST=ON` |
 | Linux Kernel (runtime strict sandbox) | `5.13+` (Landlock ABI v1) + unified cgroup v2 | `6.1+` / `6.8+` | Older kernels (such as Ubuntu 20.04 GA `5.4`) lack Landlock; upgrade to HWE `5.15+` + unified cgroup v2 for strict sandbox or pass `--strict-sandbox off` for trusted local dev |
@@ -58,20 +59,36 @@ See [testing](run-tests.md) and the
 
 ## 1. Prepare a Checkout
 
-Clone both engine submodules. This example pins the release described
-here. For a different version use `--branch <tag>` with a published tag.
+### Build v0.7.3
+
+Clone the release tag with both engine submodules. Use `--branch <tag>`
+to select a different release.
 
 ```sh
-git clone --recurse-submodules --branch v0.7.2 \
+git clone --recurse-submodules --branch v0.7.3 \
   https://github.com/rowanellis-113/workerlet.git
 cd workerlet
 ```
 
-For an existing checkout, select your revision and update the dependencies.
+### Reproduce the Linux benchmark revision
+
+The [Linux benchmarks](../reference/benchmarks.md) and [stream tests](../reference/benchmarks.md#websocket-and-sse-stability)
+used the same binaries at `4ea55c6c`. To match the source, start in an
+empty directory and run this block instead of the tagged checkout.
+Check the [build settings](../reference/benchmarks.md#latest-accepted-record-workerlet-perf-lane-v5)
+before comparing results.
 
 ```sh
+git init workerlet
+cd workerlet
+git remote add origin https://github.com/rowanellis-113/workerlet.git
+git fetch origin 4ea55c6cbfc5b74bc9f62a61466f31ceb11cfbf5
+git checkout --detach FETCH_HEAD
 git submodule update --init --recursive
+git rev-parse HEAD
 ```
+
+### Prepare the dependencies
 
 Use the pinned [QuickJS-Turbo v0.18.0-turbo.4](https://github.com/rowanellis-113/quickjs-turbo/releases/tag/v0.18.0-turbo.4)
 and the bytecode compiler from the matching build.
@@ -191,6 +208,9 @@ and `--inspect-wait`. Managed mode and multi-worker pools cannot enable CDP.
 For a prebuilt debugger, see [Chrome DevTools in Docker](run-application.md#debug-with-chrome-devtools-ghcriorowanellis-113workerlet).
 
 ### Release Build
+
+For a local build with [regression tests](run-tests.md), change
+`-DBUILD_TESTING=OFF` to `-DBUILD_TESTING=ON` in the command below.
 
 Release configuration requires resolvable Git provenance and a **clean source
 worktree**. Release packaging rejects development provenance. Use a separate

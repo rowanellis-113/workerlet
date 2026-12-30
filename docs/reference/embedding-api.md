@@ -1,6 +1,6 @@
 # Embed a worker in C or C++
 
-The v0.7.2 SDK uses ABI v8, so build your host with the matching headers,
+The v0.7.3 SDK uses ABI v8, so build your host with the matching headers,
 `libworkerlet_runtime` and worker binary.
 Your program owns the HTTP listener, scheduling, retries and deployment.
 The runtime spawns the worker and handles IPC, flow control and shutdown.
@@ -119,7 +119,7 @@ The second flag without Module Worker support returns `WORKERLET_INVALID_ARGUMEN
 Authorized environment entries supply `process.env`. Writes last for the
 current request. Bit 11 grants no file or socket access.
 
-In the [source build](web-conformance.md#changes-since-v072), bit 11 also
+In [v0.7.3](web-conformance.md#changes-since-v072), bit 11 also
 makes global timers return Node `Timeout` handles. The wire bit is unchanged.
 If you embed a worker, test the bundle with the exact worker binary you
 ship. See [request isolation](../design/runtime/nodejs-compat.md#request-isolation).
@@ -330,7 +330,7 @@ not exposed to JavaScript. See:
 
 ## Zero-dependency embedding and single-binary self-spawn
 
-External C/C++ embedders can build workerlet with **zero external dependencies** (no Boost, OpenSSL, c-ares, or Jansson):
+External C/C++ embedders can build workerlet (and `workerlet-compile`) with **zero external library dependencies** (no Boost, OpenSSL, or c-ares; Jansson and mbedcrypto are vendored):
 
 ```bash
 cmake -S . -B build-embed -G Ninja \

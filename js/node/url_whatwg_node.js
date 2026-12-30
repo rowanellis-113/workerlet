@@ -707,6 +707,12 @@ export function installNodeWhatwgUrlSupport(P, getUtil) {
     enumerable: true,
     configurable: true,
   });
+  objectDefineProperty(URLPattern.prototype, symToStringTag, {
+    value: 'URLPattern',
+    writable: false,
+    enumerable: false,
+    configurable: true,
+  });
 
   objectDefineProperty(globalThis, 'URLPattern', {
     value: URLPattern,

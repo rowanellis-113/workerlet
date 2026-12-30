@@ -6,11 +6,11 @@ window.WORKERLET_SITE_STATUS = {
     "branch": "main",
     "buildInputChanges": {
       "CMakeLists.txt": {
-        "currentGitObject": "8f7951e8dc512a28417cb02f3b0fa36255b32795",
+        "currentGitObject": "d46b60e66e0095d23f6bf25749341496c630b4fb",
         "qualifiedGitObject": "5c6bc3e8fdfd18e68bb4d4c25e37ec8a43374ece"
       },
       "cmake/GeneratePackageArtifacts.cmake": {
-        "currentGitObject": "83dfbed6cdcb192afc1625ba14e4236e985ae89b",
+        "currentGitObject": "e170dbaaa1d2dc35648d9e84b99427b84e2f9342",
         "qualifiedGitObject": "67b50d44af602567ed8b158827af7ec34150a0e8"
       },
       "cmake/NativeProviderMetadata.cmake": {
@@ -18,11 +18,11 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "dfadff8ca048146d903e446cb5cc453ddcd7264d"
       },
       "cmake/ValidatePackageMetadata.cmake": {
-        "currentGitObject": "ac84cb86c4a4e507e68a8704a532d54af839fcbe",
+        "currentGitObject": "e269ca6215aab4845cb602f63e33ac31182b47df",
         "qualifiedGitObject": "611ac4b846988fa157ccbb36e01948b8000549eb"
       },
       "cmake/build_host.cmake": {
-        "currentGitObject": "957c41da136f75eab4c67ee637768fc187d494dc",
+        "currentGitObject": "e9a6e453059fdac7a0dcf3effb0539913db437d2",
         "qualifiedGitObject": "b3e717885f44a3eea94b49fe53cc151de27b9861"
       },
       "cmake/build_tests.cmake": {
@@ -38,7 +38,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "8c0789cd43124906538cb48c3f25b05afa9610f7"
       }
     },
-    "changeScope": "Source builds after v0.7.2 add Node.js stream adapters, request-scoped async hooks, timer handles, key generation, Brotli and Zstandard. The Node.js v24.14.0 check covers selected test/parallel files. This checkout also includes the WebSocket upgrade and request cleanup fixes.",
+    "changeScope": "v0.7.3 validates installation instructions against the package version. It fixes WebSocket upgrades and releases request slots after cancellation or timeout. It adds Node timer handles, request-scoped hooks, stream adapters, stream transfer, key generation, Brotli and Zstandard. Tests cover selected Node.js v24.14.0 APIs in 20 groups. Workers load built-ins on demand. Release builds reduce executable size and the debugger reports the runtime version.",
     "headerSHA256": "b01cecec8841e1c792af4c9643ee7629276dcd12c9c789fa433f2576d3792171",
     "inputManifest": "docs/data/runtime-source-manifest.json",
     "kind": "runtime-feature-successor",
@@ -78,7 +78,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "94333f65c33cd304fbf5caa40a0d32cb925fc97f"
       },
       "js/node/globals.js": {
-        "currentGitObject": "648e612c6acfd8c9ae031cc371de8aad9069e645",
+        "currentGitObject": "a2586b4f43109af7efcf72cf2ecc32f54dc0b633",
         "qualifiedGitObject": "048bb43c5541e5e7aeba693330baa28d34d59748"
       },
       "js/node/misc_modules.js": {
@@ -126,7 +126,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "8490edbd2bbac7151f1d17a56bbba57eaba92096"
       },
       "js/node/url_whatwg_node.js": {
-        "currentGitObject": "c59af9426da212374277f6bb8b6f8b2f418875a1",
+        "currentGitObject": "7eb6ad968feb94927a01536e4d8441d4aebafca0",
         "qualifiedGitObject": null
       },
       "js/node/util.js": {
@@ -140,6 +140,10 @@ window.WORKERLET_SITE_STATUS = {
       "src/common/win32_compat.h": {
         "currentGitObject": "a4443aae86eb3af31ff7f6dd31808334d68a95a1",
         "qualifiedGitObject": "96730e627dd067e9302f3964804f6762a5c2219d"
+      },
+      "src/host/inspector_service.h": {
+        "currentGitObject": "1b869f3181e741f2221414401d9d77ec3bb792b0",
+        "qualifiedGitObject": "1a8792e1f6bf5ee0090fb70a6979171db12a12b1"
       },
       "src/host/local_bytecode_cache.cc": {
         "currentGitObject": "a0bd6f10e2d42cf009e1a7db588d033050189029",
@@ -178,7 +182,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "c7e9722e3feb54024152242861339546a9dcf3b5"
       },
       "src/worker/node_crypto.cc": {
-        "currentGitObject": "7aeb7c855961e368265aa0d9fe5217acb9107f8a",
+        "currentGitObject": "b9bc8dc7eeccee86aba4616f056cb789c169f351",
         "qualifiedGitObject": "91e47aab642aba5f8e32174c18d9b50e0713ace8"
       },
       "src/worker/node_crypto.h": {
@@ -220,6 +224,10 @@ window.WORKERLET_SITE_STATUS = {
       "src/worker/worker_stream_pump.cc": {
         "currentGitObject": "920ac7332e14c222e22d8e698ee305e59b3aaf4b",
         "qualifiedGitObject": "7931141df3b9e814e2a5b81e3592b2021b3ae977"
+      },
+      "tools/workerlet-compile.cc": {
+        "currentGitObject": "711cedb9f15c4110cad3f7019316a6b8f9e9c317",
+        "qualifiedGitObject": "49f72fa201ed8a9cf6a9579f6ae4a734b9d3faa3"
       }
     },
     "vendorPatchChanges": {
@@ -1054,79 +1062,16 @@ window.WORKERLET_SITE_STATUS = {
       "release": "v0.6.1",
       "status": "verified",
       "version": "0.6.1"
+    },
+    {
+      "date": "2026-12-23",
+      "release": "v0.7.0",
+      "status": "verified",
+      "version": "0.7.0"
     }
   ],
-  "performance": {
-    "archiveReleaseLabel": "v0.7.0",
-    "build": {
-      "cmakeGenerator": "Ninja",
-      "cmakeVersion": "3.31.7",
-      "compiler": "GCC 13.3.0",
-      "debugger": false,
-      "lto": true,
-      "mimalloc": false,
-      "sandboxProfile": "production",
-      "type": "Release"
-    },
-    "contract": "capsid-perf-lane-v4",
-    "cpuSet": "0-3",
-    "date": "2026-12-23",
-    "density": {
-      "cold@100k": {
-        "count": 1123,
-        "limit": "budget",
-        "pssMb": 2045.9,
-        "unit": "workers"
-      },
-      "cold@10k": {
-        "count": 1137,
-        "limit": "budget",
-        "pssMb": 2047.7,
-        "unit": "workers"
-      },
-      "cold@1m": {
-        "count": 1031,
-        "limit": "budget",
-        "pssMb": 2047.5,
-        "unit": "workers"
-      },
-      "warm@100k": {
-        "count": 1094,
-        "limit": "budget",
-        "pssMb": 2045.6,
-        "unit": "workers"
-      },
-      "warm@10k": {
-        "count": 1106,
-        "limit": "budget",
-        "pssMb": 2045.1,
-        "unit": "workers"
-      },
-      "warm@1m": {
-        "count": 1007,
-        "limit": "budget",
-        "pssMb": 2046.0,
-        "unit": "workers"
-      }
-    },
-    "displayLabel": "v0.7.0 local rebuild · 2a1a5f8",
-    "evidenceFiles": 2097,
-    "independentReview": "docs/data/performance-review-v070.json",
-    "lowLoadPssMiB": 16.5,
-    "machine": {
-      "architecture": "x86_64",
-      "bun": "1.5.0",
-      "cpu": "12th Gen Intel(R) Core(TM) i5-12400F",
-      "deno": "2.9.10",
-      "hostId": "f0385d0aeb8b4fc7e7f699e5a5dfc535e1a6aabf262f2c0ba5b773204ea2c51b",
-      "kernel": "6.18.40.1-microsoft-standard-WSL2",
-      "logicalCpus": 12,
-      "node": "26.15.1",
-      "nproc": 12,
-      "uname": "6.18.40.1-microsoft-standard-WSL2",
-      "workerd_version": "workerd 2026-12-17"
-    },
-    "matchedComparison": {
+  "matchedComparisons": [
+    {
       "application": "Hono 5.0.5",
       "bundleSHA256": "62d05667e2036bf52d67f884fdf4c28ffccffb44787c9434e9e9a3584c819090",
       "loadgenSHA256": "38474b6aade55834b5e1b7e86b01b0f496c0dd0c91c73f1cdedfecd1389a0906",
@@ -1304,31 +1249,103 @@ window.WORKERLET_SITE_STATUS = {
           }
         }
       ]
+    }
+  ],
+  "performance": {
+    "archiveReleaseLabel": "v0.7.3",
+    "build": {
+      "cmakeGenerator": "Ninja",
+      "cmakeVersion": "4.4.2",
+      "compiler": "GCC 13.3.0",
+      "debugger": false,
+      "lto": true,
+      "mimalloc": false,
+      "sandboxProfile": "production",
+      "type": "Release"
     },
+    "contract": "workerlet-perf-lane-v5",
+    "cpuSet": "0-3",
+    "date": "2026-12-30",
+    "density": {
+      "cold@100k": {
+        "count": 1127,
+        "limit": "budget",
+        "pssMb": 2047.9,
+        "unit": "workers"
+      },
+      "cold@10k": {
+        "count": 1132,
+        "limit": "budget",
+        "pssMb": 2045.9,
+        "unit": "workers"
+      },
+      "cold@1m": {
+        "count": 1030,
+        "limit": "budget",
+        "pssMb": 2047.3,
+        "unit": "workers"
+      },
+      "warm@100k": {
+        "count": 1097,
+        "limit": "budget",
+        "pssMb": 2046.5,
+        "unit": "workers"
+      },
+      "warm@10k": {
+        "count": 1103,
+        "limit": "budget",
+        "pssMb": 2047.8,
+        "unit": "workers"
+      },
+      "warm@1m": {
+        "count": 1006,
+        "limit": "budget",
+        "pssMb": 2047.9,
+        "unit": "workers"
+      }
+    },
+    "displayLabel": "v0.7.3 local rebuild · 4ea55c6",
+    "evidenceFiles": 2153,
+    "independentReview": "docs/data/performance-review-v073.json",
+    "lowLoadPssMiB": 15.0,
+    "machine": {
+      "architecture": "x86_64",
+      "bun": "1.5.0",
+      "cpu": "12th Gen Intel(R) Core(TM) i5-12400F",
+      "deno": "2.9.10",
+      "hostId": "f0385d0aeb8b4fc7e7f699e5a5dfc535e1a6aabf262f2c0ba5b773204ea2c51b",
+      "kernel": "6.18.40.1-microsoft-standard-WSL2",
+      "logicalCpus": 12,
+      "node": "26.15.1",
+      "nproc": 12,
+      "uname": "6.18.40.1-microsoft-standard-WSL2",
+      "workerd_version": "workerd 2026-12-17"
+    },
+    "matchedComparison": null,
     "matchesPublishedReleaseSource": false,
-    "measuredSourceManifest": "docs/data/performance-source-manifest-v070.json",
+    "measuredSourceManifest": "docs/data/performance-source-manifest-v073.json",
     "measurementBuild": "local-rebuild",
     "physicalHostExclusivityClaimed": false,
     "publishedReleasePerformanceMeasured": false,
     "qps": {
-      "dynamic-api": 44501.4,
-      "hono-api": 17425.4,
-      "matrix-json-16k": 28006.3,
-      "matrix-json-1k": 71738.6,
-      "stream": 63478.5
+      "dynamic-api": 43070.1,
+      "hono-api": 17853.6,
+      "matrix-json-16k": 26892.0,
+      "matrix-json-1k": 68291.3,
+      "stream": 61451.7
     },
     "representsPublishedRelease": false,
-    "servingPssMiB": 28.3,
-    "servingResponsesChecked": 145443544,
-    "session": "local-wsl-v070-v4-20261223T155630Z-2a1a5f8",
+    "servingPssMiB": 26.9,
+    "servingResponsesChecked": 145685126,
+    "session": "local-wsl-v073-v5-20261230T060335Z-4ea55c6",
     "sourceBytes": {
       "100k": 100488,
       "10k": 10432,
       "1m": 1000632
     },
-    "sourceCommit": "2a1a5f8f4d64a0780a78b993ec8a6d4befb52f73",
+    "sourceCommit": "4ea55c6cbfc5b74bc9f62a61466f31ceb11cfbf5",
     "sourceTag": "",
-    "sourceTree": "603211656538fbb65309a1155156e72648a440f5"
+    "sourceTree": "ebf725e7205e3f4df0a2533fd3e11dca5ec36b12"
   },
   "prerelease": null,
   "qualification": {
@@ -1359,7 +1376,7 @@ window.WORKERLET_SITE_STATUS = {
     "sdkPatchCount": 10,
     "sourceCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
     "sourceManifest": "docs/data/runtime-source-manifest.json",
-    "sourceScope": "qualified stable interface baseline (v0.7.2); current checkout has declared engine, build, and runtime changes",
+    "sourceScope": "qualified stable interface baseline (v0.7.2); current checkout has declared vendor, build, and runtime changes",
     "sourceTree": "90743b1ac9615054accc74754b776586cf235592",
     "txiki": {
       "commit": "5133e8a48d57d0634705915537247c8abcc4d6de",
@@ -1379,10 +1396,10 @@ window.WORKERLET_SITE_STATUS = {
       "workerlet:utils",
       "workerlet:uuid"
     ],
-    "version": "0.7.2"
+    "version": "0.7.3"
   },
   "schema": 1,
-  "sourceChangeScope": "Source builds after v0.7.2 add Node.js stream adapters, request-scoped async hooks, timer handles, key generation, Brotli and Zstandard. The Node.js v24.14.0 check covers selected test/parallel files. This checkout also includes the WebSocket upgrade and request cleanup fixes.",
+  "sourceChangeScope": "v0.7.3 validates installation instructions against the package version. It fixes WebSocket upgrades and releases request slots after cancellation or timeout. It adds Node timer handles, request-scoped hooks, stream adapters, stream transfer, key generation, Brotli and Zstandard. Tests cover selected Node.js v24.14.0 APIs in 20 groups. Workers load built-ins on demand. Release builds reduce executable size and the debugger reports the runtime version.",
   "stable": {
     "assets": [
       {

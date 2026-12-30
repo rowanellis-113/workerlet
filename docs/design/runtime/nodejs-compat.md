@@ -1,8 +1,8 @@
 # Node.js compatibility and fetch listeners
 
 The [application guide](../../guides/use-nodejs-compat.md) shows how to run
-a bundle. This reference describes the source build. For the published
-v0.7.2 SDK, see the [behavior comparison](../../reference/web-conformance.md#nodejs-test-coverage).
+a bundle. This page describes v0.7.3. See [changes since v0.7.2](../../reference/web-conformance.md#changes-since-v072)
+when upgrading an existing application.
 
 ## How the Host enables compatibility <a id="zero-overhead-opt-in"></a>
 
@@ -21,10 +21,19 @@ neither capability.
 
 ### Startup and memory
 
-With both flags off, the Worker skips the compatibility globals and Node
-bytecode. With Node support enabled, the runtime loads built-ins from
-read-only bytecode as needed. Imports and `process.getBuiltinModule()`
-share module instances.
+With both flags off, the worker skips the compatibility globals and
+Node bytecode. With `nodejs_compat` enabled, imports and
+`process.getBuiltinModule()` share module instances.
+
+In v0.7.3 the worker loads eight groups of core modules on demand. For
+example, an import of `node:path` leaves the URL and assertion code unloaded.
+A call to `gzipSync(data)` also avoids loading `node:stream`. Requesting
+`{ info: true }` returns an engine along with the result and needs the
+stream implementation. A streaming call such as `createGzip()` needs it too.
+
+The [worker contract test](../../../tests/test_nodejs_compat.cc) checks which
+modules load. See the [Linux comparison](../../reference/benchmarks.md#nodejs-module-loading)
+for the effect on different workloads.
 
 The worker uses the OS random number generator, mbedcrypto and vendored
 implementations of the additional algorithms. The Host uses OpenSSL for its
@@ -65,6 +74,9 @@ return `Timeout` handles. They support `ref()`, `unref()`, `hasRef()`,
 that calls `unref()` cannot keep a finished request alive. The worker
 cancels it at response completion or WebSocket upgrade. Refreshing a timer
 uses its original request and async context (`TIMER-ISO-01`).
+
+`setImmediate()` returns an `Immediate` handle with `ref()`, `unref()`
+and `hasRef()`. Pass the handle to `clearImmediate()` to cancel the callback.
 
 Enable `async_hooks.createHook()` during a request. Top-level `enable()`
 throws. QuickJS-Turbo's `JS_SetPromiseHook` and the job queue route callbacks
@@ -111,9 +123,10 @@ is safe. The Web `CompressionStream` formats remain separate from `node:zlib`.
 | --- | --- |
 | Hashes and key derivation | Hash and HMAC, SHAKE128/256, BLAKE2, PBKDF2, scrypt and HKDF |
 | Symmetric operations | AES CBC, CTR, ECB and GCM, AES key wrap with and without padding (RFC 3394 and RFC 5649), and ChaCha20-Poly1305 |
+| Signatures | RSA, RSA-PSS, ECDSA and Ed25519 |
 | Keys | `KeyObject` import and export in PEM, DER and JWK formats where applicable. `generateKeyPair()` and `generateKeyPairSync()` support RSA, RSA-PSS, EC, Ed25519, Ed448, X25519, X448 and DH. |
-| Key agreement | `DiffieHellman` and `ECDH`. The DH modulus limit is 4096 bits. |
-| Unavailable operations | `Certificate`, `X509Certificate`, the RSA encrypt/decrypt helpers and `setFips()` throw `ERR_UNSUPPORTED_OPERATION`. |
+| Key agreement | `DiffieHellman` and Weierstrass `ECDH` (`createECDH()`). The DH modulus limit is 4096 bits. |
+| Unavailable operations | `crypto.diffieHellman()`, `Ed448` signing and verification, `Certificate`, `X509Certificate`, the RSA encrypt/decrypt helpers and `setFips()` throw `ERR_UNSUPPORTED_OPERATION`. |
 
 AES-GCM accepts tags of 4, 8, 12, 13, 14, 15 or 16 bytes. The default is
 16 bytes. Tags must match the configured `authTagLength`. ChaCha20-Poly1305
@@ -158,8 +171,9 @@ with an empty flag list. In workerlet, the date alone never enables Node APIs.
 | `node:net` | Keep IP validation. Replace socket use with an authorized transport such as Fetch for HTTP. |
 | `node:crypto` | Check [operations and limits](#cryptographic-operations-crypto-sec-01) before selecting a library. An exported function can still throw `ERR_UNSUPPORTED_OPERATION`. |
 | `FetchEvent.passThroughOnException()` | Return an explicit response on failure. workerlet has no implicit upstream origin. |
+| `process.version` and Web globals | `process.version` reports `'v22.14.0'` (`process.versions.node === '22.14.0'`) while built-in behavior is verified against the Node.js v24.14.0 `test/parallel` selection. Startup captures Web Streams and `URLPattern` primordials (`PROTO-ISO-01`) and installs Node-compatible global adapters on `URLSearchParams`, `URL.prototype`, `URLPattern` (preserving `[Symbol.toStringTag]: 'URLPattern'`), `console`, `Event` and `SubtleCrypto.prototype.decrypt`. |
 | `process.env` and `AsyncLocalStorage` | Move writes and `enterWith()` into request scope. Top-level environment reads are allowed. |
-| Global timers | Enable `nodejs_compat` in the source build before calling `.unref()` or `.refresh()`. The Web profile and published v0.7.2 SDK return numeric IDs. |
+| Global timers | In v0.7.3, enable `nodejs_compat` before calling `.unref()` or `.refresh()`. The Web profile returns numeric IDs. |
 | Windows paths | `path.win32.normalize()` and `join()` handle reserved Windows device names on every OS. Path operations grant no filesystem access. |
 | `Buffer.allocUnsafe()` | The buffer is zero-filled and has independent backing storage. |
 

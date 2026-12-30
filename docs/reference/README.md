@@ -19,13 +19,13 @@ local setup. For multiple apps, use the [managed deployment guide](../guides/dep
 
 - [Node.js modules and flags](../guides/use-nodejs-compat.md#check-your-dependencies)
 - [Hono, itty-router, H3 and Elysia](frameworks/README.md)
-- [Node.js test coverage and changes since v0.7.2](web-conformance.md#nodejs-test-coverage)
+- [Node.js test coverage and v0.7.3 behavior changes](web-conformance.md#nodejs-test-coverage)
 - [Web API coverage and exceptions](web-conformance.md)
 - [Linux startup, throughput and memory](benchmarks.md)
 - [Independent app density](benchmarks.md#independent-application-density) and
   [copies of one application](benchmarks.md#copies-of-one-application-in-2-gib)
 - [Changes between builds](benchmarks.md#what-changed-between-builds)
-- [WebSocket and SSE measurements](benchmarks.md#websocket-and-sse-stability)
+- [WebSocket and SSE measurements](benchmarks.md#websocket-and-sse-stability) and [local checks](../guides/run-tests.md#streaming-and-websockets)
 - [Builds and release evidence](release-status.md)
 
 [Documentation](../README.md)

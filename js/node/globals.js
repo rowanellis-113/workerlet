@@ -879,7 +879,7 @@ export function initNodeCompatGlobals(native) {
   // ---- process object ----
   const versions = objectFreeze({
     node: '22.14.0',
-    workerlet: native.workerletVersion || '0.7.2',
+    workerlet: native.workerletVersion || '0.7.3',
   });
 
   const processFeatures = objectFreeze({

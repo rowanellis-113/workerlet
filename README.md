@@ -6,7 +6,7 @@
 
 [![Testing](https://github.com/rowanellis-113/workerlet/actions/workflows/testing-validity.yml/badge.svg)](https://github.com/rowanellis-113/workerlet/actions/workflows/testing-validity.yml)
 [![Formatting](https://github.com/rowanellis-113/workerlet/actions/workflows/format.yml/badge.svg)](https://github.com/rowanellis-113/workerlet/actions/workflows/format.yml)
-[![workerlet v0.7.2](https://img.shields.io/badge/workerlet-v0.7.2-2563eb)](release-notes/v0.7.2.md)
+[![workerlet v0.7.3](https://img.shields.io/badge/workerlet-v0.7.3-2563eb)](release-notes/v0.7.3.md)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-perf--site-10b981)](https://rowanellis-113.github.io/workerlet/)
 [![C ABI](https://img.shields.io/badge/C_ABI-v8-0f766e)](docs/reference/embedding-api.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -34,12 +34,13 @@ Run user scripts and AI-generated JavaScript on your own servers.
   <img alt="workerlet and workerd measurements alongside the factors that affect container and microVM costs." src="docs/reference/assets/readme-why-light.svg" width="100%" />
 </picture>
 
-<sub>[Linux tests on v0.7.0](docs/reference/benchmarks.md) · Cold start uses bytecode via C ABI for workerlet and HTTP for workerd. Container and microVM costs are illustrative.</sub>
+<sub>[Linux tests on v0.7.3](docs/reference/benchmarks.md) · Cold start uses bytecode via C ABI for workerlet and HTTP for workerd. Container and microVM costs are illustrative.</sub>
 
 ## Quick Start
 
-Run this local example in an empty directory with Docker on Linux, macOS or WSL.
-For a native install, use the [v0.7.2 packages](docs/guides/install-packages.md).
+Start in an empty directory on Linux, macOS or WSL. Run the Docker
+example below or [install the v0.7.3 SDK](docs/guides/install-packages.md)
+and use the same two files with the native Host.
 
 ```sh
 cat > workerlet.json <<'JSON'
@@ -58,7 +59,7 @@ JS
 
 docker run --rm -it -u "$(id -u):$(id -g)" \
   -p 127.0.0.1:8080:8080 \
-  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.2 \
+  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.3 \
   --app-dir /app --listen 0.0.0.0:8080 --ready-fd 1
 ```
 
@@ -104,15 +105,15 @@ curl -fsS 'http://127.0.0.1:8080/?name=Ada'
 <details>
 <summary>Debug with Chrome DevTools in Docker</summary>
 
-Stop the running server and restart it with the inspector enabled.
+Stop the server. In Bash, create the private network once, then start
+the inspector. On Windows, use the [PowerShell commands](docs/guides/run-application.md#debug-with-chrome-devtools-ghcriorowanellis-113workerlet).
 
-```sh
-# Use a dedicated bridge. Omit -u in PowerShell or CMD.
-docker network create workerlet-dev 2>/dev/null || true
+```bash
+docker network create workerlet-dev
 docker run --rm -it --network workerlet-dev -u "$(id -u):$(id -g)" \
   -e WORKERLET_CONTAINER_INSPECT_BRIDGE=1 \
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:9229:9229 \
-  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.2 \
+  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.3 \
   --app-dir /app --listen 0.0.0.0:8080 --strict-sandbox off --inspect on
 ```
 
@@ -145,7 +146,7 @@ Then add `-DCMAKE_PREFIX_PATH="$HOME/.local/workerlet-deps"` to CMake.
 
 ## Configuration
 
-Each file has one owner. In v0.7.2, use these exact `apiVersion` values.
+Each file has one owner. In v0.7.3, use these exact `apiVersion` values.
 
 | File | `apiVersion` | Who controls it |
 | --- | --- | --- |
@@ -273,24 +274,24 @@ workerlet --app-dir . --listen 127.0.0.1:8080 \
 
 In another terminal, run `curl -fsS http://127.0.0.1:8080/`. Expect `d29ya2VybGV0`.
 
-**Building from source?** This checkout adds Node `Timeout` handles,
-request-scoped async hooks, and Brotli and Zstandard streams. The published
-v0.7.2 SDK runs the example above. Check the [porting notes](docs/guides/use-nodejs-compat.md#what-changes-in-a-source-build)
-before using the new APIs.
+**New in v0.7.3.** Use [Brotli or Zstandard](docs/guides/use-nodejs-compat.md#stream-a-brotli-response)
+to compress a response. Global timers now return Node `Timeout` handles
+when the flag is on. Check the [porting notes](docs/guides/use-nodejs-compat.md#nodejs-changes-in-v073)
+for stream defaults, async hooks and key generation.
 
 [Bundle TypeScript](docs/guides/use-nodejs-compat.md#bundle-a-typescript-app) · [Port a fetch listener](docs/guides/use-nodejs-compat.md#port-a-fetch-listener) · [Check Node.js test coverage](docs/guides/run-tests.md#nodejs-compatibility)
 
 ## Benchmarks
 
-The charts use a [Linux build of v0.7.0](docs/reference/benchmarks.md)
-at `2a1a5f8f`. No v0.7.2 performance measurements are included.
+We measured a [Linux build of v0.7.3](docs/reference/benchmarks.md) at `4ea55c6c`
+on WSL2 Linux with the strict sandbox on and `nodejs_compat` off.
 
 ### Independent application density
 
-At **256 active apps**, workerlet used **726.89 MiB** of service PSS and workerd
-used **1,467.05 MiB**. Both ran the same mix of Hono, itty-router, orders
-and pricing apps. Each app served one request per second for 60 seconds
-after warmup.
+At **256 active apps**, workerlet used **729.53 MiB** of service PSS,
+about half of workerd’s **1,455.10 MiB**. Both served the same mix of Hono,
+itty-router, orders and pricing apps. After warmup each app handled one
+request per second for 60 seconds.
 
 <a href="https://rowanellis-113.github.io/workerlet/#economics">
   <picture>
@@ -302,21 +303,21 @@ after warmup.
   </picture>
 </a>
 
-Solid lines show measured service PSS through 256 apps. Dashed lines show
-linear estimates at 2 GiB.
+We tested up to 256 apps. The dashed lines estimate **729 apps** for
+workerlet and **366** for workerd at 2 GiB if memory grows at the same rate.
 
 [Switch sampling phases](https://rowanellis-113.github.io/workerlet/#economics) · [Read the method](docs/reference/benchmarks.md#independent-application-density) · [Run the app benchmark](bench/app-density.md)
 
 ### Cold start and throughput
 
-On Linux, the **1M bundle** reached its first response in **8.10 ms** from
-bytecode and **61.94 ms** from source.
+For a **1M bundle**, precompiling cut time to first response from
+**62.76 ms** to **8.68 ms**. For 10K, source and bytecode were close
+at 4.23 ms and 4.32 ms. Compilation time is excluded.
 
-With 64 keep-alive connections, workerlet served **71,738.6 requests/s** for
-1 KiB JSON. It led workerd on four workloads. On Hono, workerd served
-20,576.4 requests/s to workerlet’s 17,425.4. See the
-[version comparison](docs/reference/benchmarks.md#what-changed-between-builds)
-for the results with a fixed Hono bundle.
+With 64 keep-alive connections, workerlet served **68,291.3 requests/s**
+for 1 KiB JSON. It led workerd on four of five workloads. On Hono,
+workerd served 21,264.2 requests/s to workerlet’s 17,853.6.
+[Compare with the previous run](docs/reference/benchmarks.md#what-changed-between-builds).
 
 <a href="https://rowanellis-113.github.io/workerlet/#overview">
   <picture>
@@ -331,12 +332,11 @@ when running potentially malicious code. Its managed service adds other isolatio
 
 ### Run the standard benchmarks
 
-For a quick throughput check from a Linux checkout, run the native CLI.
-The CLI uses a local installation or downloads the latest release into
-`bench/.cache/`.
+From the repository root on Linux, run a short throughput test.
+`--release` selects the v0.7.3 binaries even if another version is on `PATH`.
 
 ```sh
-python3 bench/bench.py
+python3 bench/bench.py --release v0.7.3
 ```
 
 On a dedicated machine, this privileged container runs throughput and
@@ -346,7 +346,7 @@ quick throughput check.
 
 ```sh
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:latest --lanes all --full
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.3 --lanes all --full
 ```
 
 [Check the current inputs](docs/reference/benchmarks.md#current-benchmark-inputs)
@@ -363,13 +363,13 @@ The Node.js rows run Node itself. workerlet uses Web APIs with `nodejs_compat` o
 
 | Stack | Execution | JSON 1 KiB | JSON 16 KiB | Stream 1 KiB | Dynamic API | Hono API | After trickle (MiB) | After load (MiB) | JSON 1 KiB QPS/MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **workerlet** | Strict Linux sandbox | 71,738.6 | 28,006.3 | 63,478.5 | 44,501.4 | 17,425.4 | 16.5 | 28.3 | 2,534.9 |
-| workerd | V8 isolate | 36,359.8 | 24,086.8 | 24,802.4 | 25,045.3 | 20,576.4 | 62.9 | 500.6 | 72.6 |
-| Deno | `--allow-net=127.0.0.1` | 137,570.9 | 42,973.4 | 81,629.5 | 53,820.0 | 33,970.0 | 42.2 | 130.7 | 1,052.6 |
-| Node `--jitless` | V8 without JIT | 11,999.4 | 11,951.1 | 10,464.7 | 8,759.3 | 3,241.6 | 63.5 | 138.4 | 86.7 |
-| Bun `--jitless` | JSC without JIT | 132,075.8 | 42,646.1 | 132,065.8 | 47,213.5 | 21,504.0 | 18.6 | 21.5 | 6,143.1 |
-| Node.js | V8 with JIT | 109,940.0 | 40,119.8 | 90,901.9 | 53,616.6 | 21,570.0 | 65.3 | 183.6 | 598.8 |
-| Bun | JSC with JIT | 137,830.1 | 47,139.1 | 143,602.4 | 102,067.7 | 67,409.0 | 19.3 | 39.4 | 3,498.2 |
+| **workerlet** | Strict Linux sandbox | 68,291.3 | 26,892.0 | 61,451.7 | 43,070.1 | 17,853.6 | 15.0 | 26.9 | 2,538.7 |
+| workerd | V8 isolate | 36,612.6 | 25,786.4 | 27,011.5 | 26,338.5 | 21,264.2 | 62.2 | 488.0 | 75.0 |
+| Deno | `--allow-net=127.0.0.1` | 143,858.4 | 46,237.0 | 83,587.5 | 54,838.0 | 35,550.9 | 42.6 | 131.5 | 1,094.0 |
+| Node `--jitless` | V8 without JIT | 12,046.2 | 12,011.0 | 10,551.1 | 8,657.6 | 3,284.8 | 59.6 | 134.5 | 89.6 |
+| Bun `--jitless` | JSC without JIT | 142,722.3 | 45,447.9 | 142,128.5 | 46,782.8 | 21,608.6 | 18.9 | 21.3 | 6,700.6 |
+| Node.js | V8 with JIT | 113,721.1 | 38,194.9 | 87,246.2 | 53,892.8 | 21,422.3 | 64.3 | 176.2 | 645.4 |
+| Bun | JSC with JIT | 132,594.1 | 42,875.8 | 136,556.8 | 93,377.8 | 64,260.6 | 19.5 | 39.1 | 3,391.2 |
 
 **Cold start.** Each cell shows milliseconds to the first validated
 response and PSS in MiB after 50 more requests. workerlet uses the C ABI.
@@ -377,14 +377,14 @@ Other stacks use loopback HTTP.
 
 | Startup | 10K | 100K | 1M |
 | --- | ---: | ---: | ---: |
-| workerlet source | 4.99 / 7.2 | 8.70 / 7.3 | 61.94 / 7.4 |
-| workerlet bytecode | 4.26 / 7.0 | 4.52 / 7.3 | 8.10 / 8.7 |
-| workerd | 24.04 / 62.7 | 28.30 / 64.4 | 43.55 / 77.3 |
-| Deno | 35.97 / 38.5 | 41.03 / 39.1 | 108.21 / 46.0 |
-| Node `--jitless` | 79.28 / 60.6 | 78.45 / 61.1 | 106.47 / 75.8 |
-| Bun `--jitless` | 9.20 / 16.0 | 14.56 / 16.9 | 56.10 / 27.0 |
-| Node.js | 48.52 / 63.5 | 52.98 / 64.0 | 69.35 / 79.3 |
-| Bun | 9.01 / 17.5 | 14.29 / 18.4 | 51.11 / 28.7 |
+| workerlet source | 4.23 / 7.1 | 8.02 / 7.2 | 62.76 / 7.3 |
+| workerlet bytecode | 4.32 / 7.1 | 4.68 / 7.2 | 8.68 / 8.5 |
+| workerd | 22.14 / 62.2 | 23.65 / 63.9 | 42.79 / 76.8 |
+| Deno | 35.05 / 38.1 | 40.30 / 38.7 | 107.94 / 46.3 |
+| Node `--jitless` | 73.10 / 60.6 | 78.77 / 61.2 | 93.91 / 75.8 |
+| Bun `--jitless` | 8.85 / 16.0 | 14.29 / 17.0 | 50.54 / 27.0 |
+| Node.js | 47.90 / 63.7 | 47.73 / 64.1 | 69.00 / 79.1 |
+| Bun | 8.64 / 17.6 | 13.85 / 18.6 | 50.74 / 28.9 |
 
 **Copies of one application.** Each copy handles one request for the
 cold count or 100 for the warm count. After traffic stops, the test
@@ -393,13 +393,13 @@ process per worker. The workerd cells share a process.
 
 | Pool | Phase | 10K | 100K | 1M |
 | --- | --- | ---: | ---: | ---: |
-| **workerlet** workers | cold | 1,137 | 1,123 | 1,031 |
-| **workerlet** workers | warm | 1,106 | 1,094 | 1,007 |
+| **workerlet** workers | cold | 1,132 | 1,127 | 1,030 |
+| **workerlet** workers | warm | 1,103 | 1,097 | 1,006 |
 | workerd cells | cold | 859 | 743 | 340 |
-| workerd cells | warm | 563 | 505 | 267 |
+| workerd cells | warm | 562 | 504 | 267 |
 
 <sub>The measurements use a local Release/LTO build on WSL2 (i5-12400F, CPUs 0–3)
-with the debugger off. [See the measured commit and binary versions](docs/reference/benchmarks.md#latest-accepted-record-capsid-perf-lane-v4).</sub>
+with the debugger off. [See the measured commit and binary versions](docs/reference/benchmarks.md#latest-accepted-record-workerlet-perf-lane-v5).</sub>
 
 </details>
 
@@ -407,11 +407,16 @@ with the debugger off. [See the measured commit and binary versions](docs/refere
 
 ## WebSocket &amp; Streaming Stability
 
-One worker delivered 18,000 SSE events over 30 minutes. Its PSS fell
-568 KiB between minutes 1 and 30. With 32 WebSockets open, the Host used
-49 file descriptors and returned to 17 after close. The
-[stability results](docs/reference/benchmarks.md#websocket-and-sse-stability)
-include the first echo run and all five repeats.
+In v0.7.3 a WebSocket stays open when a `ctx.waitUntil()` task finishes
+before the upgrade response. See the [echo handler](docs/guides/use-websockets.md#important-inbound-behaviors)
+for the lifetime rules.
+
+On Linux at `4ea55c6c`, one worker delivered **18,000 SSE events in 30 minutes**.
+Its PSS rose from 7,648 to 7,649 KiB between minutes 1 and 30.
+
+With **32 WebSockets** open, the Host held 49 file descriptors. Closing
+the sockets brought the count back to 17. In a separate echo test, five
+runs of 80,000 frames reached a median of **39,408.9 frames/s**.
 
 <a href="https://rowanellis-113.github.io/workerlet/#stability">
   <picture>
@@ -421,7 +426,7 @@ include the first echo run and all five repeats.
   </picture>
 </a>
 
-[Raw receipt](docs/data/stability-v070.json) · [SSE soak test](tests/test_long_stream_sse_managed.mjs) · [WebSocket soak test](tests/test_long_stream_ws_managed.mjs) · [Interactive timeline ↗](https://rowanellis-113.github.io/workerlet/#stability)
+[Measurements](docs/data/stability-v073.json) · [Test conditions](docs/reference/benchmarks.md#websocket-and-sse-stability) · [Run the stream checks](docs/guides/run-tests.md#streaming-and-websockets) · [Interactive timeline ↗](https://rowanellis-113.github.io/workerlet/#stability)
 
 ## Architecture & C/C++ Embedding
 
@@ -441,7 +446,7 @@ flowchart LR
     Router <-->|"FetchRPC v4"| AppHeap
 ```
 
-The v0.7.2 SDK uses C ABI v8. Link `libworkerlet_runtime` and include
+The v0.7.3 SDK uses C ABI v8. Link `libworkerlet_runtime` and include
 `<workerlet/runtime.h>` for C or `<workerlet/runtime.hpp>` for C++.
 Use this example inside your [server startup function](docs/reference/embedding-api.md).
 
@@ -464,7 +469,7 @@ workerlet::Worker worker(config);
 <details>
 <summary>Security defaults &amp; 12 built-in <code>workerlet:*</code> modules</summary>
 
-- **Strict mode.** `strict_sandbox` is off by default in the C API. Check that `WORKERLET_EVENT_READY.flags` contains the sandbox features required by the deployment. Use `WORKERLET_SANDBOX_FEATURE_PLATFORM_STRICT_BASE` with v0.7.2 headers.
+- **Strict mode.** `strict_sandbox` is off by default in the C API. Check that `WORKERLET_EVENT_READY.flags` contains the sandbox features required by the deployment. Use `WORKERLET_SANDBOX_FEATURE_PLATFORM_STRICT_BASE` with v0.7.3 headers.
 - **Deny-by-default:** When `egress_policy == NULL` and `capability_policy->net_policy == NULL`, all egress Fetch requests are denied. `tjs:*` modules cannot be enabled through configuration. Load only trusted bytecode built for the matching worker.
 - **Resource &amp; policy modules:** `workerlet:env`, `workerlet:fs`, `workerlet:stdio`, `workerlet:storage`, `workerlet:system`, `workerlet:permissions`
 - **Utility modules:** `workerlet:assert`, `workerlet:getopts`, `workerlet:hashing`, `workerlet:ipaddr`, `workerlet:utils`, `workerlet:uuid`
@@ -475,7 +480,7 @@ workerlet::Worker worker(config);
 
 [Guides](docs/README.md) · [Frameworks](docs/reference/frameworks/README.md) · [Host configuration](docs/reference/host-configuration.md) · [C/C++ API](docs/reference/embedding-api.md) · [Platform support](docs/reference/platform-support.md)
 
-[Architecture](docs/design/README.md) · [Web conformance](docs/reference/web-conformance.md) · [Release notes](release-notes/v0.7.2.md) · [Roadmap](ROADMAP.md)
+[Architecture](docs/design/README.md) · [Web conformance](docs/reference/web-conformance.md) · [Release notes](release-notes/v0.7.3.md) · [Roadmap](ROADMAP.md)
 
 ---
 

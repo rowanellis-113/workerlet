@@ -8,6 +8,7 @@ Choose the checks that exercise the change. Keep the source revision, build, tes
 | --- | --- | --- |
 | Documentation | Documentation/link/archive audit; execute changed examples where possible | Runtime or release qualification |
 | Runtime or Host behavior | Relevant CTests, causal regression and adjacent lifetime/policy tests | Unselected configurations or platforms |
+| Streams and WebSockets | [Live delivery and cleanup](#streaming-and-websockets) | A 30-minute memory trend or sustained network capacity |
 | Node.js compatibility | [Worker contracts, npm bundles and upstream cases](#nodejs-compatibility) | Support for every Node.js API or npm package |
 | Standards/framework behavior | Pinned references, actual runtime cases and negative controls | Full browser or ECMA-429 conformance |
 | Sanitizer changes | Dedicated instrumented build with matching provider coverage | Production RSS or throughput |
@@ -41,9 +42,61 @@ app. For the [independent app chart](../../bench/app-density.md#run-and-replay),
 run `python3 bench/app-density.py --verify DIR` against its own run directory.
 The offline `benchmark_app_density` test checks the runner with fixtures.
 
+## Streaming and WebSockets
+
+Use Linux, Node.js 24.14.0 and a [Release build](build-from-source.md)
+with `WORKERLET_BUILD_HOST=ON` and `BUILD_TESTING=ON`. Run these checks
+from the repository root. The managed tests need a working [strict sandbox](../reference/platform-support.md#strict-sandbox).
+
+```sh
+ctest --test-dir build-release --no-tests=error --output-on-failure \
+  -R '^worker_long_stream_(memory|sse)_smoke$'
+
+node tests/test_long_stream_sse_managed.mjs \
+  --host build-release/workerlet --worker build-release/workerlet-core \
+  --managed --mode gated --chunks 80000
+
+node tests/test_long_stream_ws_managed.mjs \
+  --host build-release/workerlet --worker build-release/workerlet-core \
+  --mode all
+```
+
+The two CTests use 4,000 chunks. The [managed SSE test](../../tests/test_long_stream_sse_managed.mjs)
+then delivers 80,000 chunks in stages. Check that `received` equals
+`totalChunks` and that `workerPid0` matches `workerPid1`.
+
+The [WebSocket test](../../tests/test_long_stream_ws_managed.mjs) checks
+80,000 echo frames, 32 concurrent connections, clean closes and resets,
+then a paused reader. Use `--mode echo` to run just the first case.
+Keep its memory samples separate from any throughput repeats.
+
+### Check an upgrade with background work
+
+```sh
+ctest --test-dir build-release --no-tests=error --output-on-failure \
+  -R '^(module_worker_tail_lifecycle|worker_websocket|host_local_workerlet_policy)$'
+```
+
+The [tail lifecycle test](../../tests/test_module_worker_tail_lifecycle.cc)
+returns a 101 response with an immediately resolved promise, a rejected
+promise, then a mix of settled and delayed tasks. Each case must keep
+the socket usable and serve another HTTP request on the same worker.
+The Host policy test also checks the [local path fix](../reference/web-conformance.md#v073-request-lifetime-and-local-paths).
+
+### Reading the 30-minute SSE record
+
+The [v0.7.3 measurement](../reference/benchmarks.md#websocket-and-sse-stability)
+used an instrumented driver with a 2,700-second request timeout. The
+checked-in managed test sets 120 seconds. A 30-minute response would
+exceed that deadline.
+
+Open [`sse30m.timeline`](../data/stability-v073.json) and compare `open-1m`
+with `open-30m-pre-eof` to measure growth during delivery. Compare the first and
+last samples separately to see what remained after the response closed.
+
 ## Node.js compatibility
 
-Use the [source build](build-from-source.md) with tests enabled. The
+Use the [v0.7.3 checkout](build-from-source.md#build-v073) with `BUILD_TESTING=ON`. The
 commands below assume `build-release` and the repository's locked npm
 dependencies. Use Node.js 24.14.0 to match CI.
 
@@ -89,7 +142,7 @@ outcome of each selected file.
 | `expectedRuntimeSkip` | 5 | The test must report a skip at runtime. |
 | `expectedSandboxLimitSkip` | 4 | The worker must reject an oversized buffer or deep call stack with a recognized error. A crash fails the check. |
 
-For this revision the summary reads `executed=564 pass=555 runtimeSkip=5 fail=4`.
+On Linux at `4ea55c6c` the summary reads `executed=564 pass=555 runtimeSkip=5 fail=4`.
 The four limit checks appear under `fail`. Check the final exit code and
 the individual outcomes. A new failure cannot replace an expected one.
 The full run rejects new candidates without expectations, missing tests
@@ -190,6 +243,15 @@ when regenerating or re-verifying the live differential ledger against locked
 `workerd v1.20261010.1`.
 
 ## WebSocket and Independent Clients
+
+For a focused v0.7.3 check, run the lifecycle and local Host tests.
+They cover early `waitUntil()` completion, request slot reuse after
+cancellation and local directory policy.
+
+```sh
+ctest --test-dir build-release --no-tests=error --output-on-failure \
+  -R '^(module_worker_tail_lifecycle|host_local_workerlet_policy)$'
+```
 
 The reference gate uses locked workerd, Node and Python/client identities.
 For a Linux development environment with Node 24.14.0 and full Python 3.12.3:

@@ -1,10 +1,10 @@
 # workerlet roadmap
 
-workerlet 0.7.2 runs Fetch apps in separate processes on Linux, macOS and
+workerlet 0.7.3 runs Fetch apps in separate processes on Linux, macOS and
 Windows. The managed Host deploys and recovers app versions. Operators can
 use one policy across systems and supply local paths at startup.
 
-[Install v0.7.2](docs/guides/install-packages.md) · [Release notes](release-notes/v0.7.2.md) · [Published builds](docs/reference/release-status.md)
+[Build v0.7.3](docs/guides/build-from-source.md#build-v073) · [Release notes](release-notes/v0.7.3.md) · [Install v0.7.3](docs/guides/install-packages.md)
 
 ## What works in v0.7
 
@@ -18,16 +18,18 @@ use one policy across systems and supply local paths at startup.
 | Embed a worker and verify its sandbox | [C/C++ API](docs/reference/embedding-api.md) and [platform guarantees](docs/reference/platform-support.md) |
 | Plan Linux capacity | [Memory for independent apps under traffic](docs/reference/benchmarks.md#independent-application-density) and [copies of a single app after warmup](docs/reference/benchmarks.md#copies-of-one-application-in-2-gib) |
 
-## In the source build
+## New in v0.7.3
 
-The [Node.js compatibility update](docs/guides/use-nodejs-compat.md#what-changes-in-a-source-build)
-adds Node timer handles, request-scoped async hooks, Web Streams adapters,
-Brotli, Zstandard and more `node:crypto` operations. The published v0.7.2
-packages predate these changes.
-
-We check [npm bundles and upstream Node.js tests](docs/guides/run-tests.md#nodejs-compatibility)
-separately. A working import does not imply access to the filesystem,
-sockets or the Host environment.
+- **Request lifetime.** If a `ctx.waitUntil()` task finishes before a
+  [WebSocket upgrade](docs/guides/use-websockets.md#important-inbound-behaviors),
+  the socket stays open. Cancellation and timeouts release request slots.
+- **Long connections.** The [Linux measurements](docs/reference/benchmarks.md#websocket-and-sse-stability)
+  track memory during a 30-minute SSE response and descriptor counts after WebSockets close.
+- **npm apps.** [Node timer handles, async hooks, stream adapters and compression](docs/guides/use-nodejs-compat.md#nodejs-changes-in-v073)
+  use the existing flag. We test [npm bundles and upstream APIs](docs/guides/run-tests.md#nodejs-compatibility) separately.
+- **Deployment.** [On-demand modules](docs/design/runtime/nodejs-compat.md#startup-and-memory)
+  reduce the code loaded by individual workers. The [build comparison](docs/reference/benchmarks.md#what-changed-between-builds)
+  separates binary size, memory under traffic and startup time.
 
 ## Planned milestones
 

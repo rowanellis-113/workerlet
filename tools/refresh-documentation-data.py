@@ -36,7 +36,7 @@ def derive(root):
     reference = load(root / "tests/wpt/workerd-default-profile-v2.json")
     capability = load(root / "docs/data/capability-manifest.json")
     baseline = load(root / "docs/data/txiki-upgrade-baseline.json")
-    review_path = "docs/data/performance-review-v070.json"
+    review_path = "docs/data/performance-review-v073.json"
     review = load(root / review_path)
     measured_source = load(root / review["measuredSourceManifest"])
     header = (root / "include/workerlet/runtime.h").read_text(encoding="utf-8")
@@ -59,7 +59,17 @@ def derive(root):
     assert abi == 8 and wire == 4
     # Bind the API/source description to its declared release, rather than just
     # relabeling a changed runtime tree with the old qualified commit.
-    source_paths = ["src", "include", "js", "patches", "cmake", "CMakeLists.txt", "vendor"]
+    source_paths = [
+        "src",
+        "include",
+        "js",
+        "patches",
+        "cmake",
+        "CMakeLists.txt",
+        "vendor",
+        "tools/workerlet-compile.cc",
+        "tools/bytecode_publish.h",
+    ]
     source_manifest = load(root / "docs/data/runtime-source-manifest.json")
     assert source_manifest["schema"] == 2
     assert source_manifest["sourceCommit"] == publication["productCheckout"]
@@ -260,35 +270,62 @@ def derive(root):
         assert receipt["passed"] and receipt["evidenceFiles"] == sum(
             path.startswith(prefix) for path in point["evidence"]
         )
-    comparison = review["matchedComparison"]
-    assert comparison["profile"] == "observation" and not comparison["publicationEligible"]
-    serving = point["origins"]["qps"]
-    assert comparison["protocol"] == serving["protocol"]
-    assert comparison["bundleSHA256"] == serving["fixtures"]["qps-worker.mjs"]["sha256"]
-    binaries = serving["observedBinarySHA256"]
-    assert comparison["loadgenSHA256"] == binaries["loadgen"]
-    earlier, candidate = comparison["runs"]
-    bin_keys = (
-        ("workerlet", "workerlet-core", "loadgen")
-        if "workerlet" in binaries
-        else ("capsid-host", "capsid-worker", "loadgen")
+
+    def validate_matched_comparison(comp, candidate_point):
+        assert comp["profile"] == "observation" and not comp["publicationEligible"]
+        serving = candidate_point["origins"]["qps"]
+        assert comp["protocol"] == serving["protocol"]
+        assert comp["bundleSHA256"] == serving["fixtures"]["qps-worker.mjs"]["sha256"]
+        binaries = serving["observedBinarySHA256"]
+        assert comp["loadgenSHA256"] == binaries["loadgen"]
+        earlier, candidate = comp["runs"]
+        bin_keys = (
+            ("workerlet", "workerlet-core", "loadgen")
+            if "workerlet" in binaries
+            else ("capsid-host", "capsid-worker", "loadgen")
+        )
+        assert candidate["observedBinarySHA256"] == {name: binaries[name] for name in bin_keys}
+        assert candidate["commit"] == candidate_point["git"]["commit"]
+        assert candidate["version"] == candidate_point["version"]
+        assert any(
+            p["git"]["commit"] == earlier["commit"] and p["version"] == earlier["version"]
+            for p in points
+        )
+        cand_stack = (
+            "workerlet" if "workerlet" in candidate_point["qps"]["lowLoadPssMb"] else "capsid"
+        )
+        workloads = {
+            cell["workload"]
+            for cell in candidate_point["qps"]["cells"]
+            if cell["stack"] == cand_stack
+        }
+        for run in comp["runs"]:
+            assert run["observedBinarySHA256"]["loadgen"] == comp["loadgenSHA256"]
+            assert set(run["workloads"]) == workloads
+            for cell in run["workloads"].values():
+                rounds = sorted(cell["qpsByRound"])
+                assert len(rounds) == comp["protocol"]["rounds"] == 5
+                assert round(rounds[2], 1) == cell["medianQps"]
+
+    comparison = review.get("matchedComparison")
+    if comparison is not None:
+        validate_matched_comparison(comparison, point)
+    v070_review = load(root / "docs/data/performance-review-v070.json")
+    v070_point = next(
+        (
+            p
+            for p in points
+            if p["git"]["commit"] == v070_review["productCheckout"]
+            and p["version"] == v070_review["pointVersion"]
+        ),
+        None,
     )
-    assert candidate["observedBinarySHA256"] == {name: binaries[name] for name in bin_keys}
-    assert candidate["commit"] == point["git"]["commit"]
-    assert candidate["version"] == point["version"]
-    assert any(
-        p["git"]["commit"] == earlier["commit"] and p["version"] == earlier["version"]
-        for p in points
-    )
+    assert v070_point is not None, "historical v0.7.0 verified point missing"
+    validate_matched_comparison(v070_review["matchedComparison"], v070_point)
+    matched_comparisons = [v070_review["matchedComparison"]]
+    if comparison is not None and comparison not in matched_comparisons:
+        matched_comparisons.append(comparison)
     stack_key = "workerlet" if "workerlet" in point["qps"]["lowLoadPssMb"] else "capsid"
-    workloads = {cell["workload"] for cell in point["qps"]["cells"] if cell["stack"] == stack_key}
-    for run in comparison["runs"]:
-        assert run["observedBinarySHA256"]["loadgen"] == comparison["loadgenSHA256"]
-        assert set(run["workloads"]) == workloads
-        for cell in run["workloads"].values():
-            rounds = sorted(cell["qpsByRound"])
-            assert len(rounds) == comparison["protocol"]["rounds"] == 5
-            assert round(rounds[2], 1) == cell["medianQps"]
     assert review["publishedReleaseAssetsMeasured"] is False
     matches_published_source = (
         point["git"]["commit"] == published["sourceCommit"]
@@ -317,18 +354,25 @@ def derive(root):
         "sourceScope": f"qualified {published['channel']} interface baseline ({published['tag']}); "
         + (
             "current checkout has declared engine, build, and runtime changes"
-            if actual_vendor_patch_changes
+            if any(
+                name.startswith(("patches/", "vendor/txiki.js", "vendor/quickjs-turbo"))
+                for name in actual_vendor_patch_changes
+            )
             else (
-                "current checkout has declared build and runtime changes"
-                if actual_runtime_changes and actual_build_changes
+                "current checkout has declared vendor, build, and runtime changes"
+                if actual_vendor_patch_changes
                 else (
-                    "current checkout has declared JS runtime changes"
-                    if actual_runtime_changes
-                    and checkout["kind"] == "runtime-optimization-successor"
+                    "current checkout has declared build and runtime changes"
+                    if actual_runtime_changes and actual_build_changes
                     else (
-                        "current checkout has declared runtime changes"
+                        "current checkout has declared JS runtime changes"
                         if actual_runtime_changes
-                        else "current checkout runtime inputs match"
+                        and checkout["kind"] == "runtime-optimization-successor"
+                        else (
+                            "current checkout has declared runtime changes"
+                            if actual_runtime_changes
+                            else "current checkout runtime inputs match"
+                        )
                     )
                 )
             )
@@ -409,6 +453,7 @@ def derive(root):
             "build": review["build"],
             "measuredSourceManifest": review["measuredSourceManifest"],
         },
+        "matchedComparisons": matched_comparisons,
         "historicalPerformancePoints": [
             {
                 "version": p["version"],
@@ -422,7 +467,7 @@ def derive(root):
             if p is not point
         ],
     }
-    return status, point
+    return status, point, points
 
 
 def application_density(root, run, point):
@@ -430,7 +475,7 @@ def application_density(root, run, point):
     from app_density_report import summarize, trial_name
     from app_density_workload import HISTORICAL_STACKS, STACKS, WARM, duration, trials
 
-    path = root / "docs/data/app-density-v070.json"
+    path = root / "docs/data/app-density-v073.json"
     if run is not None:
         subprocess.run(
             [sys.executable, "-B", str(root / "bench/app-density.py"), "--verify", str(run)],
@@ -511,7 +556,7 @@ def application_density(root, run, point):
     return {
         path: json.dumps(snapshot, indent=2, sort_keys=True) + "\n",
         root / "perf-site/app-density.js": (
-            "// Generated from docs/data/app-density-v070.json. Fixed-count observation only.\n"
+            "// Generated from docs/data/app-density-v073.json. Fixed-count observation only.\n"
             "window.WORKERLET_APP_DENSITY = " + json.dumps(site, indent=2, sort_keys=True) + ";\n"
         ),
     }
@@ -529,23 +574,55 @@ def main():
     )
     args = ap.parse_args()
     root = args.repo.resolve()
-    status, point = derive(root)
+    status, point, points = derive(root)
     encoded = json.dumps(status, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     archive_index = load(root / "perf-site/archive-index.json")
     assert archive_index["measurementCommit"] == status["performance"]["sourceCommit"]
     assert archive_index["session"] == status["performance"]["session"]
-    stability = load(root / "docs/data/stability-v070.json")
-    assert stability["commit"] == status["performance"]["sourceCommit"]
-    pairs = status["performance"]["matchedComparison"]["runs"]
-    binaries = pairs[1]["observedBinarySHA256"]
-    worker_bin_key = "workerlet-core" if "workerlet-core" in binaries else "capsid-worker"
-    host_bin_key = "workerlet" if "workerlet" in binaries else "capsid-host"
-    for scenario in ("websocket", "sse30m", "streams80k"):
-        assert stability[scenario]["workerSha256"] == binaries[worker_bin_key]
-    for scenario in ("websocket", "sse30m"):
-        assert stability[scenario]["hostSha256"] == binaries[host_bin_key]
-    for run in pairs:
-        echo = stability["websocket"]["echoRepeats"][run["version"]]
+
+    def validate_stability_record(stab):
+        stab_point = next(
+            (
+                p
+                for p in points
+                if p["git"]["commit"] == stab["commit"] and p["version"] == stab["version"]
+            ),
+            None,
+        )
+        assert stab_point is not None, "stability record must match a verified performance point"
+        binaries = stab_point["origins"]["qps"]["observedBinarySHA256"]
+        worker_bin_key = "workerlet-core" if "workerlet-core" in binaries else "capsid-worker"
+        host_bin_key = "workerlet" if "workerlet" in binaries else "capsid-host"
+        for scenario in ("websocket", "sse30m", "streams80k"):
+            assert stab[scenario]["workerSha256"] == binaries[worker_bin_key]
+        for scenario in ("websocket", "sse30m"):
+            assert stab[scenario]["hostSha256"] == binaries[host_bin_key]
+        echo = stab["websocket"]["echoRepeats"][stab["version"]]
+        assert len(echo["framesPerSec"]) == 5
+        assert sorted(echo["framesPerSec"])[2] == echo["medianFramesPerSec"]
+        stab_comp = next(
+            (
+                comp
+                for comp in status["matchedComparisons"]
+                if comp["runs"][1]["commit"] == stab["commit"]
+            ),
+            None,
+        )
+        if stab_comp is not None:
+            for run in stab_comp["runs"]:
+                run_echo = stab["websocket"]["echoRepeats"][run["version"]]
+                assert len(run_echo["framesPerSec"]) == 5
+                assert sorted(run_echo["framesPerSec"])[2] == run_echo["medianFramesPerSec"]
+
+    validate_stability_record(load(root / "docs/data/stability-v070.json"))
+    stability = load(root / "docs/data/stability-v073.json")
+    assert (
+        stability["commit"] == status["performance"]["sourceCommit"]
+        and stability["version"] == point["version"]
+    )
+    validate_stability_record(stability)
+    for ver in ("0.6.1", "0.7.0", "0.7.3"):
+        echo = stability["websocket"]["echoRepeats"][ver]
         assert len(echo["framesPerSec"]) == 5
         assert sorted(echo["framesPerSec"])[2] == echo["medianFramesPerSec"]
     outputs = {
@@ -559,7 +636,7 @@ def main():
         + json.dumps(archive_index, indent=2, sort_keys=True)
         + ";\n",
         root
-        / "perf-site/stability.js": "// Generated from docs/data/stability-v070.json (clean Release+LTO stability measurements).\nwindow.WORKERLET_PERF_STABILITY = "
+        / "perf-site/stability.js": "// Generated from docs/data/stability-v073.json (clean Release+LTO stability measurements).\nwindow.WORKERLET_PERF_STABILITY = "
         + json.dumps(stability, indent=2, sort_keys=True)
         + ";\n",
     }

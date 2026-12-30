@@ -37,11 +37,11 @@ and the [runner guide](README.md) to try a workload locally.
 - **Workloads:** `matrix-json-1k`, `matrix-json-16k`, `stream` (1 KiB
   frozen b/c/d thirds), `dynamic-api` (per-request `new URL` query parsing,
   request header inspection, async microtask step, 8-item dynamic order payload
-  construction + FNV-1a checksum, and `JSON.stringify`), and in `schema: 4`
-  (`capsid-perf-lane-v4`), `hono-api` (shared pinned Hono `5.0.5` ESM bundle
-  running parameterized `/tenants/:tenant/orders/:offset` routing, two async
+  construction + FNV-1a checksum, and `JSON.stringify`), and `hono-api`.
+  The Hono workload uses a shared Hono `5.0.5` ESM bundle in schemas 4 and 5. It runs
+  parameterized `/tenants/:tenant/orders/:offset` routing, two async
   middlewares with context propagation, header/query parsing, and `c.json()`
-  emitting the deterministic 8-item dynamic order payload + FNV-1a checksum).
+  emitting the deterministic 8-item dynamic order payload + FNV-1a checksum.
   Payload bytes are shared across all stacks and verified byte-for-byte per
   round. workerlet, workerd, Deno, and Bun invoke Hono's `app.fetch(Request)`
   directly on native Web Standard requests; Node.js and Node (`--jitless`)
@@ -75,7 +75,7 @@ and the [runner guide](README.md) to try a workload locally.
 Serving response evidence uses `exact-bytes-v2`: the two raw phase rows and
 correctness verdict identify the workload, exact expected body SHA-256 and byte
 length, dispatched requests and fully checked responses. Both counts must equal
-completed requests in each successful phase. The frozen five `v4` workloads
+completed requests in each successful phase. The five workloads in schemas 4 and 5
 (four in `v3`, three in legacy `v1`/`v2`) compare every byte; the stream is exactly 341 b, 341 c and 342 d bytes. Errors, timeouts,
 wrong status and wrong/truncated/extra bytes cannot count as success. A failed
 warm-up prevents measurement; a failed verdict exits nonzero. Formal samples
@@ -89,8 +89,8 @@ client in separate owned sessions. An exact application-readiness response
 precedes traffic and is separate from the 150 trickle responses. Low-load
 cleanup completes before a fresh loaded forest; after traffic, settle for 1 s
 and require two consecutive positive recursive PSS reads within `pssToleranceKb`
-(`<= 32 KiB` / `0.03 MiB` in `v3`/`v4`, exact `0 KiB` in `v1`/`v2`) within twenty-four attempts at 1 s
-intervals (`v2`/`v3`/`v4`; eight in archived `v1`). Every process, role, client, response, raw sample, configuration and
+(`<= 32 KiB` / `0.03 MiB` in `v3` through `v5`, exact `0 KiB` in `v1`/`v2`) within twenty-four attempts at 1 s
+intervals (`v2` through `v5`, eight in archived `v1`). Every process, role, client, response, raw sample, configuration and
 cleanup record is retained and sealed.
 
 Managed QPS and density readiness retain the operation ID returned by the single
@@ -106,7 +106,7 @@ measured-build/session metadata, four available CPU indices, all seven pure-JS
 stacks, all five workloads (including `dynamic-api` and `hono-api`), five rounds
 and independent build provenance. Historical `schema: 1` (`capsid-perf-lane-v1`),
 `schema: 2` (`capsid-perf-lane-v2`), `schema: 3` (`capsid-perf-lane-v3`), and
-`schema: 4` (`capsid-perf-lane-v4`, latest published `v0.7.0` record) archives
+`schema: 4` (`capsid-perf-lane-v4`, including v0.7.0) archives
 remain replayable without modification. The producer self-validates its
 sealed output. Restricted `--observation` output has no `lane.json`; short
 observations do not qualify a formal performance point. See
@@ -148,7 +148,7 @@ Worker-tree membership is pinned after the first response and before warming.
 Recursive PSS includes pinned reparented descendants. Missing/reaped/replaced
 or additional members fail; unreadable, zero or overflowing memory fails.
 After a one-second settle, the probe takes at most twenty-four PSS reads one second
-apart and requires two consecutive positive readings within `pssToleranceKb` (`<= 32 KiB` in `v3`/`v4`, exact `0 KiB` in `v1`/`v2`). Raw output includes round,
+apart and requires two consecutive positive readings within `pssToleranceKb` (`<= 32 KiB` in `v3` through `v5`, exact `0 KiB` in `v1`/`v2`). Raw output includes round,
 correctness counts, PID/start identities, both PSS samples and warm latencies.
 SIGINT/SIGTERM and request failures reap the C-ABI worker through abortive
 destroy. This does not qualify graceful shutdown or complete descendant cleanup;
@@ -304,7 +304,7 @@ at least one cold or 100 warm requests each; a shared total is insufficient.
 
 The density producer has small-pool managed/strict/reference smoke and
 synthetic complete-archive controls, separate from the accepted real
-fill-to-budget/three-lane records (`c7a80b9`, `6d4cc61`, `15156cd`, `e099b36`, `892c1c2`, `62ed82b`, `e753aa3`, `c6ca855`, `9649f8e` and `2a1a5f8`).
+fill-to-budget/three-lane records (`c7a80b9`, `6d4cc61`, `15156cd`, `e099b36`, `892c1c2`, `62ed82b`, `e753aa3`, `c6ca855`, `9649f8e`, `2a1a5f8` and `4ea55c6`).
 Each record belongs strictly to its measured local rebuild.
 Do not promote the smoke or synthetic fixtures into performance conclusions.
 

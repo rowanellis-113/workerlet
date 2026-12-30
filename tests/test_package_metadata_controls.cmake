@@ -208,17 +208,12 @@ foreach(case IN LISTS cases)
             string(JSON sbom SET "${sbom}" ${array} 1 "${first}")
         endforeach()
     elseif(case STREQUAL "install-guide-stale")
-        # Mutate the published installer URL, even when the build is a newer candidate.
-        # Keep the file manifest and SBOM consistent to exercise the guide check.
-        file(READ "${WORKERLET_SOURCE_DIR}/docs/data/release-status.json" release_status_json)
-        string(JSON guide_tag GET "${release_status_json}" stable tag)
-        set(guide_install_url "/releases/download/${guide_tag}/install.sh")
-        set(guide_install_url_stale "/releases/download/${guide_tag}-stale/install.sh")
-        string(REPLACE "${guide_install_url}" "${guide_install_url_stale}"
+        # Change the packaged URL and keep the file manifest and SBOM consistent.
+        string(REGEX REPLACE "/releases/download/(v[0-9.]+)/install[.]sh"
+            "/releases/download/\\1-stale/install.sh"
             mutated_guide "${original_guide}")
         if(mutated_guide STREQUAL original_guide)
-            message(FATAL_ERROR
-                "install-guide-stale control did not mutate ${guide_install_url} in installed guide")
+            message(FATAL_ERROR "install-guide-stale did not change the packaged installer URL")
         endif()
         file(WRITE "${installed_guide_path}" "${mutated_guide}")
         file(SIZE "${installed_guide_path}" new_guide_size)

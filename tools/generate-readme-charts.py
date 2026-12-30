@@ -15,7 +15,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PERF_DATA_JS = REPO_ROOT / "perf-site/data.js"
-STABILITY_JSON = REPO_ROOT / "docs/data/stability-v070.json"
+STABILITY_JSON = REPO_ROOT / "docs/data/stability-v073.json"
 OUT_DIR = REPO_ROOT / "docs/reference/assets"
 
 THEMES: dict[str, dict[str, str]] = {
@@ -63,7 +63,7 @@ FONT_SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI','Inter','Liberation San
 FONT_MONO = "ui-monospace,SFMono-Regular,'SF Mono','JetBrains Mono',Menlo,Consolas,'Liberation Mono',monospace"
 
 
-def load_latest_perf_point(path: Path) -> dict:
+def load_verified_perf_points(path: Path) -> list[dict]:
     raw = path.read_text(encoding="utf-8")
     _, rhs = raw.split("=", 1)
     payload = json.loads(rhs.strip().rstrip(";"))
@@ -72,7 +72,11 @@ def load_latest_perf_point(path: Path) -> dict:
     ]
     if not verified:
         raise ValueError("no verified performance point found in perf-site/data.js")
-    return verified[-1]
+    return verified
+
+
+def load_latest_perf_point(path: Path) -> dict:
+    return load_verified_perf_points(path)[-1]
 
 
 def _pill(
@@ -742,7 +746,8 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="Fail if README SVGs are out of date")
     args = ap.parse_args()
 
-    point = load_latest_perf_point(PERF_DATA_JS)
+    verified_points = load_verified_perf_points(PERF_DATA_JS)
+    point = verified_points[-1]
     stab = json.loads(STABILITY_JSON.read_text(encoding="utf-8"))
     assert stab["commit"] == point["git"]["commit"] and stab["version"] == point["version"]
     raw = (PERF_DATA_JS.parent / "app-density.js").read_text(encoding="utf-8")

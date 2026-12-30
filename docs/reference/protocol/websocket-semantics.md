@@ -153,11 +153,14 @@ the root invocation's `request.tailTimeout` deadline. A different request
 cannot reuse that native I/O origin, even when the object remains reachable
 or closed.
 
-The design gives an inbound 101 connection and the HTTP tail separate
-lifetimes. The 0.7.2 Linux and Windows x86_64 packages failed the
-[upgrade with an immediately settled tail](../../guides/use-websockets.md#important-inbound-behaviors).
-The plain echo handler worked on both. Do not rely on that combined
-lifecycle in this release.
+In v0.7.3 the HTTP response settles before the worker publishes tail
+completion, even if the promise has already resolved. The socket remains
+open after the tail ends. Closing the socket also leaves an active tail
+free to finish within its own deadline. `module_worker_tail_lifecycle`
+checks these orderings in cases D–F.
+
+The [inbound example](../../guides/use-websockets.md#important-inbound-behaviors)
+needs no `waitUntil()` call to keep the connection open.
 
 Retained local incoming owners after transport EOF use the optional v4 lifetime
 extension. Physical network reservations and local async liveness are separate,
@@ -226,5 +229,5 @@ for text conversion, `Blob` sends, close codes and `bufferedAmount`.
 [Web conformance](../web-conformance.md) records differences from the
 [frozen comparison](../../../tests/wpt/workerd-default-profile-v2.json).
 
-[Run the tests](../../guides/run-tests.md) · [Release evidence](../release-status.md) ·
+[Run the connection tests](../../guides/run-tests.md#streaming-and-websockets) · [Linux measurements](../benchmarks.md#websocket-delivery-and-cleanup) · [Release evidence](../release-status.md) ·
 [Original measurements](../../history/archives/2026-11-17/workerd-websocket-semantics.md.txt)

@@ -37,7 +37,7 @@ independently.
 
 These fixtures use only the request argument of the Module Worker handler.
 If a package imports Node built-ins, [test its bundled entry points](../../guides/use-nodejs-compat.md#run-the-npm-package-tests)
-and check [which APIs your build provides](../../guides/use-nodejs-compat.md#what-changes-in-a-source-build).
+and check [which APIs your build provides](../../guides/use-nodejs-compat.md#nodejs-changes-in-v073).
 
 ## Upgrade process
 

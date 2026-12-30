@@ -129,8 +129,11 @@ to a runtime.
 
 The README, [benchmark reference](../docs/reference/benchmarks.md#independent-application-density)
 and [performance site](../perf-site/README.md) share one set of trial
-summaries. For the v0.7.0 charts, use the binaries from the verified density
-record and reserve CPUs 0–3 for the service and 4–7 for the client.
+summaries. The [v0.7.3 trials](../docs/data/app-density-v073.json) used
+the binaries from `4ea55c6c`, CPUs 0–3 for the service and 4–7 for the
+client and sampler. At 256 active apps the median service PSS was
+729.53 MiB for workerlet and 1,455.10 MiB for workerd. The 2 GiB values
+are linear estimates. The largest measured deployment had 256 apps.
 
 After a full run, replay the evidence and regenerate the charts.
 
@@ -143,5 +146,5 @@ python3 tools/generate-readme-charts.py --check
 
 Check the figures in the benchmark reference and the README against
 `report.md`. Keep the raw directory for replay. The refresh saves the trial summaries in
-[`app-density-v070.json`](../docs/data/app-density-v070.json) and leaves
+[`app-density-v073.json`](../docs/data/app-density-v073.json) and leaves
 the three release archives unchanged.

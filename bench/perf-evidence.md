@@ -13,14 +13,19 @@ with the summaries. A `cells.txt` file alone cannot establish that a run passed.
 See the [recorded results](../docs/reference/benchmarks.md) for the exact
 build covered by each record.
 
-Keep supplemental comparisons and stream soaks outside the three
-archives. The [session review](../docs/data/performance-review-v070.json)
-identifies the two builds used for the fixed-bundle comparison. The
-[stability record](../docs/data/stability-v070.json) keeps the original
-echo timeline and the later throughput samples separate.
+The [v0.7.3 session review](../docs/data/performance-review-v073.json)
+identifies the build and checksums for the three archives. The
+[v0.7.0 review](../docs/data/performance-review-v070.json) identifies
+the two builds used for the fixed-bundle comparison.
+
+Keep the [stability record](../docs/data/stability-v073.json) outside
+the three archives. Match the Host and worker hashes to the measured
+build. Use the first echo run for memory and the five additional runs
+for throughput. The [earlier record](../docs/data/stability-v070.json)
+keeps its own samples. See [how to read the SSE timeline](../docs/guides/run-tests.md#reading-the-30-minute-sse-record).
 
 The [independent application benchmark](app-density.md) records PSS at
-fixed app counts. Its [trial summaries](../docs/data/app-density-v070.json)
+fixed app counts. Its [trial summaries](../docs/data/app-density-v073.json)
 feed the density chart. The linear estimates stay outside the density lane,
 which measures copies of one application.
 
@@ -77,7 +82,7 @@ including density. There is no mixed-origin publication mode.
 
 ## Protocol and raw records
 
-| Lane | Required coverage (`capsid-perf-lane-v4`) | Frozen parameters |
+| Lane | Required coverage (`workerlet-perf-lane-v5`) | Frozen parameters |
 |---|---|---|
 | Cold start | workerlet source/bytecode, workerd, Deno, Node (`--jitless`), Bun (`--jitless`), Node, Bun × 10k/100k/1m | five measured rounds after one discard; 50 warm requests |
 | QPS | workerlet, workerd, Deno, Node (`--jitless`), Bun (`--jitless`), Node, Bun × JSON 1k/16k/stream/`dynamic-api`/`hono-api` (`v3` omits `hono-api`) | 64 connections/inflight; five rounds of 5 s warmup + 15 s measurement; fresh 10 req/s trickle for 15 s |
@@ -104,7 +109,7 @@ QPS manifests require `responseValidation: "exact-bytes-v2"` and
 `requestTimeoutMilliseconds: 30000`. Both raw phases and their verdict require
 `workload`, `response_validation`, `payload_bytes`, `expected_body_sha256`,
 `requests_attempted` and `responses_checked`; each raw row also records
-`request_timeout_ms`. The validator independently reconstructs all five frozen `v4`
+`request_timeout_ms`. The validator independently reconstructs all five frozen `v5`
 payloads (four in `v3`, three in legacy `v1`/`v2`), rejects missing/swapped claims and requires all attempts/responses to
 match completed requests with zero errors/timeouts/mismatches. Legacy archives
 are not filled in retrospectively. The QPS controller now binds each round to
@@ -121,7 +126,7 @@ validator requires those identities to match the loaded phase.
   scheduling overhead, never a shortened measurement window.
 - **Cold start:** one JSONL file with rounds 1–5, each carrying `ok: true`,
   `warm_n: 50`, `ready_ms`, `total_ms`, `warm_ms`, positive `pss_kb`, and two
-  consecutive `pss_readings_kb` within `pssToleranceKb` (`<= 32 KiB` in `v3`/`v4`, exact equality in `v1`/`v2`). The summary is replayed from the five rounds;
+  consecutive `pss_readings_kb` within `pssToleranceKb` (`<= 32 KiB` in `v3` through `v5`, exact equality in `v1`/`v2`). The summary is replayed from the five rounds;
   total must include readiness and end at the first validated response.
 - **Density:** one final verification JSONL record per cell, with explicit
   stack/size/phase, `status: "ok"`, `finalVerification: true`, count/unit,
@@ -146,14 +151,14 @@ validator requires those identities to match the loaded phase.
   per-process positive PSS samples, role sums, readiness and cleanup evidence.
   Protocol fields require `memoryProtocol: "fresh-owned-forest-v1"`,
   `readinessProtocol: "exact-http-before-traffic-v1"`, two settled reads
-  (`pssToleranceKb: 32` in `v3`/`v4`, exact `0 KiB` in `v1`/`v2`), at most
-  twenty-four reads (`v2`/`v3`/`v4`; eight in archived `v1`), 1 s intervals and 1 s settle. Each phase references its sealed
+  (`pssToleranceKb: 32` in `v3` through `v5`, exact `0 KiB` in `v1`/`v2`), at most
+  twenty-four reads (`v2` through `v5`, eight in archived `v1`), 1 s intervals and 1 s settle. Each phase references its sealed
   `resultFile`, whose bytes must reproduce the memory record. Low load has
   `beforeMeasuredLoad: true`, all 150 individually verified JSON-1k requests,
   paced dispatch/completion times, and `duration_s >= 15`. Its exact readiness
   response is separate. The service PSS for the loaded phase comes from
   after the final workload. It excludes the probe and all per-round
-  Go clients (25 in `v4`, 20 in `v3`, 15 in `v1`/`v2`); those client identities must match the workload records. All phase
+  Go clients (25 in `v4` and `v5`, 20 in `v3`, 15 in `v1`/`v2`); those client identities must match the workload records. All phase
   intervals are disjoint, use one controller and fresh service identities, and
   completely reap their owned forests. Totals/roles must reproduce the summary.
   These are observations in the sampling window. Loaded QPS differs across

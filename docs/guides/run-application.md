@@ -1,9 +1,9 @@
 # Getting started
 
-Start one app on `127.0.0.1:8080`. You need two files and matching
-`workerlet` and `workerlet-core` binaries. [Install 0.7.2](install-packages.md)
-or [build from source](build-from-source.md). Run `workerlet --version`
-and `workerlet-core --version` to verify the pair.
+Run one app at `127.0.0.1:8080` with the [v0.7.3 SDK](install-packages.md)
+or [build v0.7.3 from source](build-from-source.md#build-v073). The example
+needs two files. Check that `workerlet --version` and `workerlet-core --version`
+both report `0.7.3` before starting.
 
 For several apps on one listener, use [managed mode](deploy-managed.md).
 For local debugging, use the [Docker image](#debug-with-chrome-devtools-ghcriorowanellis-113workerlet).
@@ -81,7 +81,7 @@ check the platform prerequisites and the Host and worker versions.
 For a bundle that imports `node:buffer` or `node:stream`, add
 `--compat-flag nodejs_compat` or set the [app flag](use-nodejs-compat.md#choose-the-flags).
 The same sandbox and permission rules apply. For Brotli or Zstandard,
-use a [source build](use-nodejs-compat.md#stream-a-brotli-response).
+use [v0.7.3 with `nodejs_compat`](use-nodejs-compat.md#stream-a-brotli-response).
 
 The managed Host always runs strict workers on Linux, macOS and Windows.
 For untrusted multi-tenant production workloads, use
@@ -90,9 +90,10 @@ The Docker debugger below disables strict mode. Use it only with trusted code.
 
 ## Debug with Chrome DevTools (`ghcr.io/rowanellis-113/workerlet`)
 
-The SDK archives ship with the inspector disabled. For a local debugging
-session, stop the previous Host and start the Docker image from your app
-directory. Keep the bridge private and publish both ports on loopback.
+The v0.7.3 Docker image includes the inspector. Stop the previous Host
+and run Docker from your app directory. Publish both ports on loopback.
+For native debugging, [build with CDP](build-from-source.md#optional-single-worker-cdp-debugger).
+The SDK ships with the inspector disabled.
 
 Create the dedicated `workerlet-dev` network once. Skip the first command
 if you already created it.
@@ -104,7 +105,7 @@ docker network create workerlet-dev
 docker run --rm -it --network workerlet-dev -u "$(id -u):$(id -g)" \
   -e WORKERLET_CONTAINER_INSPECT_BRIDGE=1 \
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:9229:9229 \
-  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.2 \
+  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.3 \
   --app-dir /app --listen 0.0.0.0:8080 --strict-sandbox off --inspect-brk on
 ```
 
@@ -115,18 +116,18 @@ docker network create workerlet-dev
 docker run --rm -it --network workerlet-dev `
     -e WORKERLET_CONTAINER_INSPECT_BRIDGE=1 `
     -p 127.0.0.1:8080:8080 -p 127.0.0.1:9229:9229 `
-    -v "${PWD}:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.2 `
+    -v "${PWD}:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.3 `
     --app-dir /app --listen 0.0.0.0:8080 --strict-sandbox off --inspect-brk on
 ```
 
-Then open `chrome://inspect` in Chrome/Edge and attach to `127.0.0.1:9229`.
-On Linux with `--network=host`, omit `WORKERLET_CONTAINER_INSPECT_BRIDGE` so
-`workerlet` stays strictly loopback-only with no relay. When opting in to
-`WORKERLET_CONTAINER_INSPECT_BRIDGE=1`, isolate the container on a dedicated bridge
-without untrusted peer containers and bind port `9229` strictly to `127.0.0.1`
-on the host; see
-[Single-Worker Developer CDP Debugger](../design/debugger/single-worker-cdp.md)
-for all `--inspect*` flags and Binding target options.
+Open `chrome://inspect` and add `127.0.0.1:9229` under **Configure**.
+Attach to the worker and resume execution. `--inspect-brk on` pauses at
+startup. Use `--inspect on` to start serving requests before you attach.
+
+Keep the debugger bridge private and publish port 9229 only on loopback.
+If you use `--network=host` on Linux, omit `WORKERLET_CONTAINER_INSPECT_BRIDGE`
+so the inspector listens on loopback without a relay. See
+[Debugger options](../design/debugger/single-worker-cdp.md) for Binding targets.
 
 ## Troubleshooting
 

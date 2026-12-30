@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -13,6 +14,18 @@ function measureCodeOverflow(el) {
 
 const [index, executablePath] = process.argv.slice(2);
 assert.ok(index && executablePath, 'usage: node test_perf_site_layout.mjs INDEX CHROME');
+const status = JSON.parse(
+  readFileSync(new URL('../docs/data/current-status.json', import.meta.url), 'utf8'),
+);
+const guide = readFileSync(
+  new URL('../docs/guides/build-from-source.md', import.meta.url),
+  'utf8',
+).replaceAll('\r\n', '\n');
+const tag = 'v' + status.runtime.version;
+const checkout = guide.match(/```sh\n(git clone --recurse-submodules\b[\s\S]*?)\n```/);
+assert.ok(checkout, 'The build guide must include the release checkout commands');
+assert.ok(checkout[1].includes('--branch ' + tag));
+assert.ok(guide.includes('git fetch origin ' + status.performance.sourceCommit));
 const browser = await chromium.launch({ executablePath, headless: true });
 try {
   for (const width of [320, 375, 390, 431, 1280]) {
@@ -29,12 +42,41 @@ try {
       });
     });
     await page.goto(pathToFileURL(resolve(index)).href);
+    for (const [tab, command] of [
+      ['manual', checkout[1]],
+      ['docker', 'docker pull ghcr.io/rowanellis-113/workerlet:' + tag],
+    ]) {
+      await page.locator('#hero-inst-' + tab).click();
+      assert.equal(await page.locator('#install-cmd').textContent(), command);
+      await page.locator('#copy-install-btn').click();
+      assert.equal(await page.evaluate(() => window.copiedCommand), command);
+    }
     const cold = page.locator('#btab-cold');
     assert.equal(await cold.getAttribute('aria-selected'), 'true');
     assert.ok(await page.locator('#cold-chart svg').isVisible());
     assert.ok(await page.locator('#code-panel-binding').isVisible());
     await page.locator('#btab-throughput').click();
     assert.equal(await cold.getAttribute('aria-selected'), 'false');
+    assert.ok(await page.locator('#qps-eff-chart svg').isVisible());
+    const recordSelect = page.locator('#record-select');
+    const defaultRecord = await recordSelect.inputValue();
+    const v070Option = await recordSelect
+      .locator('option', { hasText: '0.7.0 (2a1a5f8)' })
+      .getAttribute('value');
+    assert.ok(v070Option !== null, 'expected verified 0.7.0 option in #record-select');
+    await recordSelect.selectOption(v070Option);
+    assert.ok(
+      (await page.locator('#app-density-source').textContent()).includes(
+        status.performance.sourceCommit.slice(0, 8),
+      ),
+      'The independent app measurements keep their own source when the record changes',
+    );
+    assert.ok(
+      (await page.locator('#stability-source').textContent()).includes(
+        status.performance.sourceCommit.slice(0, 8),
+      ),
+      'The stream tests keep their measured build when the record changes',
+    );
     const comparison = page.locator('#matched-table');
     await comparison.waitFor({ state: 'visible' });
     assert.equal(
@@ -42,6 +84,7 @@ try {
       0,
       `fixed-bundle results overflow at ${width}px`,
     );
+    await recordSelect.selectOption(defaultRecord);
     for (const tab of ['js', 'binding', 'ws', 'cpp']) {
       await page.locator(`#code-tab-${tab}`).click();
       const panel = page.locator(`#code-panel-${tab}`);
@@ -115,6 +158,11 @@ try {
         };
       });
       const context = JSON.stringify({ width, ...metrics });
+      assert.equal(
+        await page.locator('#stability-table').evaluate((el) => el.scrollWidth - el.clientWidth),
+        0,
+        `Stream results overflow at ${width}px in ${theme} mode`,
+      );
       assert.equal(metrics.theme, theme, context);
       assert.equal(metrics.inner, width, context);
       assert.ok(metrics.viewport >= width - 30 && metrics.viewport <= width, context);

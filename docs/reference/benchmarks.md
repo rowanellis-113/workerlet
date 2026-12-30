@@ -1,14 +1,19 @@
 # workerlet benchmarks
 
-The v0.7.0 candidate reached its first response in **8.10 ms** with a
-precompiled 1M bundle. The same application took **61.94 ms** from source.
-After warmup, **1,007 copies** of that app fit within 2 GiB of service PSS.
-A separate test measured **726.89 MiB** while **256 different apps** served traffic.
+We measured the [v0.7.3 source](../guides/build-from-source.md#reproduce-the-linux-benchmark-revision)
+at `4ea55c6c` on WSL2 Linux. Choose the test that matches your deployment.
 
-The measurements below use the Linux build at `2a1a5f8f`. They cover
-neither the [0.7.2 binaries](release-status.md) nor macOS and Windows.
-Use the [managed deployment guide](../guides/deploy-managed.md) for the
-current startup commands.
+| Question | Observed result |
+| --- | --- |
+| How much memory do different apps use under traffic? | At 256 active apps, service PSS was 729.53 MiB for workerlet and 1,455.10 MiB for workerd. |
+| How many copies of one app fit after warmup? | Within 2 GiB of service PSS, workerlet kept 1,103 copies of 10K or 1,006 copies of 1M after traffic stopped. |
+| When does precompiling help? | For 1M, the first response took 8.68 ms from bytecode and 62.76 ms from source. For 10K the difference was 0.09 ms. |
+| How fast does a Host serve requests? | At 64 connections, workerlet served 68,291.3 requests/s for 1 KiB JSON and 17,853.6 for Hono. |
+
+The results cover local Linux builds, including the
+[stability tests](#websocket-and-sse-stability) on the same `4ea55c6c` binaries.
+See [release status](release-status.md) for the
+published SDK and platform checks.
 
 - [Compare runtimes](#serving-and-memory) on five HTTP workloads.
 - [Compare independent apps](#independent-application-density) under steady traffic.
@@ -28,24 +33,23 @@ run separate Node.js v26.15.1 processes. The [Node.js v24.14.0 compatibility
 suite](web-conformance.md#nodejs-test-coverage) checks behavior inside a
 worker. These charts cannot estimate the cost of enabling the flag.
 
-## Latest Accepted Record (`capsid-perf-lane-v4`)
+## Latest Accepted Record (`workerlet-perf-lane-v5`)
 
-The latest published benchmark point below was captured on the `v0.7.0`
-candidate under the historical `schema: 4` (`capsid-perf-lane-v4`) contract;
-new `v0.7.1+` formal lanes emit `schema: 5` (`workerlet-perf-lane-v5`).
+The v0.7.3 run uses schema 5. The [archive reader](../../bench/perf-evidence.md)
+also accepts the original schemas of earlier runs.
 
 | Field | Recorded value |
 | --- | --- |
-| Source | `2a1a5f8f4d64a0780a78b993ec8a6d4befb52f73`, untagged v0.7.0 candidate |
-| Tree | `603211656538fbb65309a1155156e72648a440f5` |
-| Session | `local-wsl-v070-v4-20261223T155630Z-2a1a5f8` |
-| Machine | 2026-12-23 UTC, WSL2 Linux x86-64, i5-12400F, CPUs 0–3 of 12 |
-| Build | Local Release with LTO, GCC 13.3.0, debugger and mimalloc off |
+| Source | `4ea55c6cbfc5b74bc9f62a61466f31ceb11cfbf5`, untagged v0.7.3 candidate |
+| Tree | `ebf725e7205e3f4df0a2533fd3e11dca5ec36b12` |
+| Session | `local-wsl-v073-v5-20261230T060335Z-4ea55c6` |
+| Machine | 2026-12-30 UTC, WSL2 Linux x86-64, i5-12400F, CPUs 0–3 of 12 |
+| Build | Local Release with LTO, GCC 13.3.0, CMake 4.4.2, debugger and mimalloc off |
 | Engine | txiki.js v26.11.0 and QuickJS-Turbo `v0.18.0-turbo.4` at `c5b166d0` |
 | Isolation | Strict Linux sandbox, C ABI for startup and managed Host for serving and density |
-| Evidence | 24 startup cases, 12 single-app pool counts and 35 serving results across 2,097 files |
+| Evidence | 24 startup cases, 12 single-app pool counts and 35 serving results across 2,153 files |
 
-The preflight recorded 0.03% busy time across the Linux guest over six
+The preflight recorded 0.01% busy time across the Linux guest over six
 seconds. The four readings form one aggregate. Separate quiet windows and
 exclusive use of the physical Windows machine remain unverified. The
 [release record](release-status.md) tracks package qualification separately.
@@ -55,31 +59,31 @@ exclusive use of the physical Windows machine remain unverified. The
 Each throughput figure is the median of five rounds. Each round starts
 with five seconds of warmup followed by 15 seconds of measurement.
 The client kept 64 requests in flight on 64 connections and checked
-145,443,544 responses byte for byte during the measured rounds.
-That count excludes 43,705,792 warmup responses.
+145,685,126 responses byte for byte during the measured rounds.
+That count excludes 43,776,231 warmup responses.
 
 | Stack | Execution | JSON 1 KiB | JSON 16 KiB | Stream 1 KiB | Dynamic API | Hono API | After trickle (MiB) | After load (MiB) | JSON 1 KiB QPS/MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **workerlet** | Strict Linux sandbox | 71,738.6 | 28,006.3 | 63,478.5 | 44,501.4 | 17,425.4 | 16.5 | 28.3 | 2,534.9 |
-| workerd | V8 isolate | 36,359.8 | 24,086.8 | 24,802.4 | 25,045.3 | 20,576.4 | 62.9 | 500.6 | 72.6 |
-| Deno | `--allow-net=127.0.0.1` | 137,570.9 | 42,973.4 | 81,629.5 | 53,820.0 | 33,970.0 | 42.2 | 130.7 | 1,052.6 |
-| Node `--jitless` | V8 without JIT | 11,999.4 | 11,951.1 | 10,464.7 | 8,759.3 | 3,241.6 | 63.5 | 138.4 | 86.7 |
-| Bun `--jitless` | JSC without JIT | 132,075.8 | 42,646.1 | 132,065.8 | 47,213.5 | 21,504.0 | 18.6 | 21.5 | 6,143.1 |
-| Node.js | V8 with JIT | 109,940.0 | 40,119.8 | 90,901.9 | 53,616.6 | 21,570.0 | 65.3 | 183.6 | 598.8 |
-| Bun | JSC with JIT | 137,830.1 | 47,139.1 | 143,602.4 | 102,067.7 | 67,409.0 | 19.3 | 39.4 | 3,498.2 |
+| **workerlet** | Strict Linux sandbox | 68,291.3 | 26,892.0 | 61,451.7 | 43,070.1 | 17,853.6 | 15.0 | 26.9 | 2,538.7 |
+| workerd | V8 isolate | 36,612.6 | 25,786.4 | 27,011.5 | 26,338.5 | 21,264.2 | 62.2 | 488.0 | 75.0 |
+| Deno | `--allow-net=127.0.0.1` | 143,858.4 | 46,237.0 | 83,587.5 | 54,838.0 | 35,550.9 | 42.6 | 131.5 | 1,094.0 |
+| Node `--jitless` | V8 without JIT | 12,046.2 | 12,011.0 | 10,551.1 | 8,657.6 | 3,284.8 | 59.6 | 134.5 | 89.6 |
+| Bun `--jitless` | JSC without JIT | 142,722.3 | 45,447.9 | 142,128.5 | 46,782.8 | 21,608.6 | 18.9 | 21.3 | 6,700.6 |
+| Node.js | V8 with JIT | 113,721.1 | 38,194.9 | 87,246.2 | 53,892.8 | 21,422.3 | 64.3 | 176.2 | 645.4 |
+| Bun | JSC with JIT | 132,594.1 | 42,875.8 | 136,556.8 | 93,377.8 | 64,260.6 | 19.5 | 39.1 | 3,391.2 |
 
 <details>
 <summary>Final-round latency in milliseconds (p50 / p95)</summary>
 
 | Stack | JSON 1 KiB | JSON 16 KiB | Stream 1 KiB | Dynamic API | Hono API |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **workerlet** | 0.80 / 1.65 | 1.95 / 4.16 | 0.94 / 1.77 | 1.35 / 2.26 | 3.47 / 4.86 |
-| workerd | 1.58 / 1.97 | 2.73 / 5.71 | 2.30 / 2.97 | 2.29 / 2.92 | 2.74 / 4.09 |
-| Deno | 0.37 / 1.00 | 1.31 / 3.73 | 0.68 / 1.50 | 1.11 / 2.11 | 1.87 / 3.34 |
-| Node `--jitless` | 5.37 / 8.00 | 5.19 / 9.59 | 6.01 / 8.65 | 7.13 / 9.70 | 18.93 / 20.27 |
-| Bun `--jitless` | 0.36 / 1.21 | 1.29 / 3.68 | 0.36 / 1.23 | 1.26 / 2.74 | 3.06 / 5.32 |
-| Node.js | 0.47 / 1.19 | 1.31 / 3.67 | 0.58 / 1.41 | 1.15 / 2.18 | 2.99 / 5.17 |
-| Bun | 0.35 / 1.10 | 1.20 / 3.54 | 0.34 / 1.02 | 0.51 / 1.30 | 0.81 / 1.89 |
+| **workerlet** | 0.96 / 1.67 | 2.20 / 4.60 | 0.99 / 1.69 | 1.38 / 2.27 | 3.38 / 4.56 |
+| workerd | 1.57 / 1.89 | 2.11 / 4.27 | 2.14 / 2.59 | 2.22 / 2.75 | 2.69 / 3.21 |
+| Deno | 0.36 / 0.94 | 1.20 / 3.45 | 0.67 / 1.46 | 1.09 / 2.06 | 1.80 / 3.17 |
+| Node `--jitless` | 5.31 / 8.12 | 5.34 / 9.81 | 6.08 / 9.13 | 7.37 / 9.48 | 19.22 / 20.54 |
+| Bun `--jitless` | 0.35 / 1.11 | 1.20 / 3.39 | 0.33 / 1.12 | 1.25 / 2.80 | 3.01 / 5.38 |
+| Node.js | 0.47 / 1.15 | 1.45 / 4.14 | 0.62 / 1.47 | 1.13 / 2.14 | 3.06 / 5.47 |
+| Bun | 0.35 / 1.24 | 1.24 / 3.83 | 0.36 / 1.12 | 0.55 / 1.45 | 0.85 / 2.00 |
 
 </details>
 
@@ -102,7 +106,7 @@ a strict workerlet worker or a workerd isolate.
 **Dynamic API** parses the URL and headers, awaits a microtask, builds an
 eight-item order and returns JSON with an FNV-1a checksum. **Hono API**
 exercises routing, middleware, path parameters and JSON. workerlet led
-workerd on the first four workloads. On Hono, workerd led by 3,151 requests/s.
+workerd on the first four workloads. On Hono, workerd led by 3,410.6 requests/s.
 
 ## Cold start and density
 
@@ -114,14 +118,14 @@ warm request time for each size.
 
 | Startup | 10K | 100K | 1M | Warm ms (10K / 100K / 1M) |
 | --- | ---: | ---: | ---: | ---: |
-| workerlet source | 4.99 / 7.2 | 8.70 / 7.3 | 61.94 / 7.4 | 0.042 / 0.039 / 0.042 |
-| workerlet bytecode | 4.26 / 7.0 | 4.52 / 7.3 | 8.10 / 8.7 | 0.041 / 0.041 / 0.040 |
-| workerd | 24.04 / 62.7 | 28.30 / 64.4 | 43.55 / 77.3 | 0.185 / 0.214 / 0.194 |
-| Deno | 35.97 / 38.5 | 41.03 / 39.1 | 108.21 / 46.0 | 0.147 / 0.131 / 0.127 |
-| Node `--jitless` | 79.28 / 60.6 | 78.45 / 61.1 | 106.47 / 75.8 | 0.206 / 0.182 / 0.187 |
-| Bun `--jitless` | 9.20 / 16.0 | 14.56 / 16.9 | 56.10 / 27.0 | 0.120 / 0.122 / 0.122 |
-| Node.js | 48.52 / 63.5 | 52.98 / 64.0 | 69.35 / 79.3 | 0.214 / 0.188 / 0.189 |
-| Bun | 9.01 / 17.5 | 14.29 / 18.4 | 51.11 / 28.7 | 0.124 / 0.119 / 0.119 |
+| workerlet source | 4.23 / 7.1 | 8.02 / 7.2 | 62.76 / 7.3 | 0.040 / 0.040 / 0.044 |
+| workerlet bytecode | 4.32 / 7.1 | 4.68 / 7.2 | 8.68 / 8.5 | 0.044 / 0.043 / 0.043 |
+| workerd | 22.14 / 62.2 | 23.65 / 63.9 | 42.79 / 76.8 | 0.172 / 0.175 / 0.186 |
+| Deno | 35.05 / 38.1 | 40.30 / 38.7 | 107.94 / 46.3 | 0.122 / 0.120 / 0.116 |
+| Node `--jitless` | 73.10 / 60.6 | 78.77 / 61.2 | 93.91 / 75.8 | 0.187 / 0.191 / 0.170 |
+| Bun `--jitless` | 8.85 / 16.0 | 14.29 / 17.0 | 50.54 / 27.0 | 0.116 / 0.117 / 0.115 |
+| Node.js | 47.90 / 63.7 | 47.73 / 64.1 | 69.00 / 79.1 | 0.207 / 0.179 / 0.170 |
+| Bun | 8.64 / 17.6 | 13.85 / 18.6 | 50.74 / 28.9 | 0.117 / 0.117 / 0.118 |
 
 The probe discards the first launch for each configuration. It measures
 five launches. Timing stops at the first validated response. The probe then
@@ -132,11 +136,21 @@ before the timer starts.
 
 ### Independent application density
 
-At 256 active apps, workerlet used **726.89 MiB** of service memory and
-workerd used **1,467.05 MiB**. Both served the same bundles through one
+At 256 active apps, workerlet used **729.53 MiB** of service memory and
+workerd used **1,455.10 MiB**. Both served the same bundles through one
 HTTP listener per runtime. Each set contained equal numbers of Hono,
 itty-router, orders and pricing apps. Within each family the apps share
 a template, with distinct fee rules and private module state.
+
+| Active apps | workerlet PSS | workerd PSS | workerlet p99 | workerd p99 |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 104.59 MiB | 248.69 MiB | 1.36 ms | 1.94 ms |
+| 128 | 372.78 MiB | 764.30 MiB | 1.47 ms | 1.98 ms |
+| 256 | 729.53 MiB | 1,455.10 MiB | 1.43 ms | 1.79 ms |
+
+Each latency is the median of the runs’ 99th percentiles. These requests
+arrived at a fixed rate. Use the [throughput test](#serving-and-memory)
+to compare performance under heavier load.
 
 <a href="https://rowanellis-113.github.io/workerlet/#economics">
   <picture>
@@ -162,17 +176,16 @@ during traffic.
 
 **What we estimated.** The dashed lines extend a linear fit through the
 three medians, weighting each app count equally. The intersection with
-2 GiB gives **732 apps for workerlet** and **363 for workerd** if memory
+2 GiB gives **729 apps for workerlet** and **366 for workerd** if memory
 keeps growing at the same rate. Fitting only the 128- and 256-app points
-gives 733 and 362 respectively.
+also gives 729 and 366 respectively.
 
 We stopped at 256 apps without imposing a 2 GiB limit. Bursts, larger working
 sets and brief peaks between samples can all reduce capacity.
 
-This separate WSL2 run on December 24 used the same binaries as the
-December 23 v0.7.0 density lane. The service used CPUs 0–3 and the
+This separate WSL2 run used the same binaries as the v0.7.3 pool test. The service used CPUs 0–3 and the
 client and sampler used CPUs 4–7.
-The [16 trial summaries](../data/app-density-v070.json) sit outside the
+The [16 trial summaries](../data/app-density-v073.json) sit outside the
 release archives. [Run the benchmark](../../bench/app-density.md) to
 collect the raw observations and replay the calculation.
 
@@ -184,10 +197,10 @@ process. A cold copy completes one request and a warm copy completes 100.
 
 | Pool | Phase | 10K | 100K | 1M |
 | --- | --- | ---: | ---: | ---: |
-| **workerlet** workers | cold | 1,137 / 2,047.7 | 1,123 / 2,045.9 | 1,031 / 2,047.5 |
-| **workerlet** workers | warm | 1,106 / 2,045.1 | 1,094 / 2,045.6 | 1,007 / 2,046.0 |
-| workerd cells | cold | 859 / 2,047.0 | 743 / 2,047.9 | 340 / 2,043.0 |
-| workerd cells | warm | 563 / 2,047.0 | 505 / 2,046.4 | 267 / 2,041.9 |
+| **workerlet** workers | cold | 1,132 / 2,045.9 | 1,127 / 2,047.9 | 1,030 / 2,047.3 |
+| **workerlet** workers | warm | 1,103 / 2,047.8 | 1,097 / 2,046.5 | 1,006 / 2,047.9 |
+| workerd cells | cold | 859 / 2,046.9 | 743 / 2,046.0 | 340 / 2,043.5 |
+| workerd cells | warm | 562 / 2,044.5 | 504 / 2,045.3 | 267 / 2,042.1 |
 
 The probe stops traffic and requires two identical service PSS readings.
 All 12 searches reached the memory boundary before the copy cap.
@@ -196,19 +209,66 @@ establish a maximum under an enforced cgroup limit.
 
 ## What changed between builds
 
-Read each row from v0.6.1 (`9649f8e1`, December 15) to v0.7.0
-(`2a1a5f8f`, December 23). The earlier and later records used the same
-machine on different days. The same 1M source bundle fit 285 warm copies
-in 2 GiB on the earlier build and 1,007 on the later one (**3.53×**).
-The 1M startup time fell 45.2% for bytecode and 7.7% for source.
+The two sessions used the same machine, reference runtimes and Hono 5.0.5
+bundle with `nodejs_compat` off. They ran a week apart. They show how the
+builds performed on those dates. They cannot isolate the cost of a single
+change.
 
-| Bundle | Source ms | Bytecode ms | Warm copies in 2 GiB |
+| Measurement | v0.7.0 · `2a1a5f8f` | v0.7.3 · `4ea55c6c` |
+| --- | ---: | ---: |
+| Service PSS after trickle / load | 16.5 / 28.3 MiB | 15.0 / 26.9 MiB |
+| Service PSS with 256 active apps | 726.89 MiB | 729.53 MiB |
+| Warm copies in 2 GiB, 10K / 100K / 1M | 1,106 / 1,094 / 1,007 | 1,103 / 1,097 / 1,006 |
+| First response from source, 10K / 1M | 4.99 / 61.94 ms | 4.23 / 62.76 ms |
+| First response from bytecode, 10K / 1M | 4.26 / 8.10 ms | 4.32 / 8.68 ms |
+| JSON 1 KiB, requests/s | 71,738.6 | 68,291.3 |
+| Hono API, requests/s | 17,425.4 | 17,853.6 |
+
+Memory after load fell 4.9%. At 256 active apps it rose 0.4%. The warm
+pools differed by at most three workers. JSON throughput fell 4.8% and
+Hono throughput rose 2.5%.
+
+### Node.js module loading
+
+[PR #33](https://github.com/rowanellis-113/workerlet/pull/33) compared
+private memory per worker across 16 live Linux processes before and after
+[on-demand loading](../design/runtime/nodejs-compat.md#startup-and-memory).
+The difference depends on the modules the app uses.
+
+| App with `nodejs_compat` | Before (KiB) | After (KiB) |
+| --- | ---: | ---: |
+| `Buffer` only | 2,146.0 | 2,192.5 |
+| `node:path` | 2,594.8 | 2,215.5 |
+| `node:stream` | 3,146.5 | 2,849.0 |
+| `gzipSync()` | 3,554.8 | 2,459.5 |
+| `createGzip()` | 3,704.2 | 3,218.5 |
+
+One-shot gzip saved about 1.07 MiB per worker. The Buffer-only case
+used 46.5 KiB more. Private memory excludes shared pages. Use the
+[service PSS test](#independent-application-density) to size a deployment.
+
+### Executable size
+
+[PR #34](https://github.com/rowanellis-113/workerlet/pull/34) measured
+packaged executables in a separate Linux Release build with LTO off and
+system OpenSSL. Their combined size fell **48.5%**, from 37.51 MiB to
+19.32 MiB. The compiler alone fell from 8.35 to 2.37 MiB. These figures
+describe disk space. Runtime memory and compressed archive sizes vary
+independently.
+
+### Earlier startup and density results
+
+From `v0.6.1` (`9649f8e1`, December 15) to `v0.7.0`
+(`2a1a5f8f`, December 23), lazy QBC v2 loading increased 1M warm copies in
+2 GiB from 285 to 1,007 (**3.53×**) and reduced 1M bytecode startup by 45.2%.
+
+| Bundle (`v0.6.1 → v0.7.0`) | Source ms | Bytecode ms | Warm copies in 2 GiB |
 | --- | ---: | ---: | ---: |
 | 10K | 8.41 → 4.99 (−40.7%) | 7.93 → 4.26 (−46.3%) | 779 → 1,106 (+42.0%) |
 | 100K | 12.69 → 8.70 (−31.4%) | 8.55 → 4.52 (−47.1%) | 680 → 1,094 (+60.9%) |
 | 1M | 67.10 → 61.94 (−7.7%) | 14.77 → 8.10 (−45.2%) | 285 → 1,007 (+253.3%) |
 
-### Throughput with a fixed bundle
+### Throughput with a fixed bundle (`v0.6.1 → v0.7.0`)
 
 **Recorded QPS** compares the two dated sessions. Hono changed from
 4.13.23 to 5.0.5, and 29 of 35 results across all stacks fell.
@@ -232,43 +292,72 @@ remain separate from the seven-stack results.
 
 ## WebSocket and SSE stability
 
-The [stability record](../data/stability-v070.json) covers the Linux managed
-Host and the same build. The SSE run sampled the same worker every 600 events
-and held the response open for five seconds after the final event. The test
-used `workerlet/app-v3` with a 2,700-second request timeout.
+The [v0.7.3 record](../data/stability-v073.json) uses the same Host and
+worker binaries as the Linux benchmarks at `4ea55c6c`. The tests measure
+three different things. PSS covers a process’s share of memory. The
+QuickJS heap covers live JavaScript allocations. File descriptors show
+whether the Host released sockets.
+
+### One SSE response over 30 minutes
+
+One worker delivered **18,000 events** at 100 ms intervals. The managed
+Host used `workerlet/app-v4` and a 2,700-second request timeout. The driver
+sampled both processes every 600 events, kept the response open for five
+seconds after the last event and verified the response digest.
+
+| Process PSS | Warm idle | Minute 1 | Minute 30, still open | After close |
+| --- | ---: | ---: | ---: | ---: |
+| Worker | 7,420 KiB | 7,648 KiB | 7,649 KiB | 7,649 KiB |
+| Host | 7,527 KiB | 7,550 KiB | 7,551 KiB | 7,551 KiB |
+
+Each process grew **1 KiB from minute 1 to minute 30**. That interval
+excludes the first minute. After close, worker PSS was 229 KiB above
+warm idle and Host PSS was 24 KiB above warm idle.
+
+### WebSocket delivery and cleanup
 
 | Test | While open | After completion |
 | --- | --- | --- |
-| 18,000 SSE events in 30 minutes | Minutes 1 to 30, worker PSS 7,908 → 7,340 KiB and Host PSS 8,819 → 7,151 KiB | Digest matched. Worker settled at 7,628 KiB and Host at 7,263 KiB. |
-| 80,000 WebSocket frames | Worker and Host PSS both changed by 0 KiB from frame 40,000 to 80,000 | Host descriptors returned to 17. |
-| 32 simultaneous WebSockets | 16,000 frames, worker PSS 8,574 KiB with all sockets open | Host descriptors 17 → 49 → 17. Worker stayed at 10. |
-| 150 clean closes and 50 resets | Repeated connection churn | Net descriptor change was zero in both processes. |
-| Paused TCP reader | The sender paused at 1,775 of 4,000 messages of 4 KiB each | All messages arrived after the reader resumed. |
-| Five Web Streams pipelines | 25 runs of 80,000 chunks. Maximum measured JS heap growth from 20k to 80k was 0 bytes. | The deliberate retention control detected 32,460,000 bytes. |
+| 80,000 echoes, half text and half binary | Worker and Host PSS each changed by 0 KiB from frame 40,000 to 80,000. | Host descriptors fell from 18 to 17. The worker held 10 throughout. |
+| 32 concurrent sockets | Each client exchanged 500 frames. Worker PSS was 8,271 KiB with all sockets open. | Host descriptors went from 17 to 49 and back to 17. |
+| 150 clean closes and 50 resets | The driver opened and closed 200 connections. | Neither process gained file descriptors. |
+| Paused TCP reader | The producer stalled after sending 1,779 of 4,000 messages of 4 KiB each. | The reader resumed and received all 4,000 messages in total. |
 
-The local and managed SSE tests each delivered all 80,000 chunks on
-one worker. Across the five Web Streams pipelines, the settled heap
-remained 5,320 to 24,981 bytes above the initial reading. The table
-reports growth while the streams were open.
+The first echo run supplied the memory samples and reached 39,408.9
+frames/s. Five additional runs ranged from **39,215.7 to 39,604.0 frames/s**,
+with a median of **39,408.9 frames/s**.
+The Node.js 24.14.0 driver includes connection setup, close and a 300 ms
+wait. The [v0.7.0 median](../data/stability-v070.json) was 38,647.3 frames/s,
+about 2% lower.
 
-The first WebSocket echo run measured **19,417.5 frames/s**. Five additional
-runs ranged from **25,316.5 to 38,835.0**, with a median of **38,647.3**
-versus **38,461.5** for the earlier build (+0.5%). The Node.js 24.14.0
-driver includes setup, close and a 300 ms wait. The first run supplies
-the memory timeline. The repeat median describes throughput.
+### Web Streams and SSE delivery
+
+Across five pipelines and five runs per pipeline, the largest measured
+increase in live JS heap between chunks 20,000 and 80,000 was **0 bytes**.
+After completion, the heap remained 5,320 to 24,981 bytes above its
+initial reading. A control that deliberately retained chunks grew by
+32,460,000 bytes over the same 20,000-to-80,000 interval.
+
+The local and managed SSE delivery tests each received all 80,000 chunks
+on a single worker. [Run these checks](../guides/run-tests.md#streaming-and-websockets)
+separately from the timed SSE measurement.
 
 ## Evidence and replay
 
-- The [session review](../data/performance-review-v070.json) records build
-  settings, response counts, checksums and the fixed-bundle comparison.
-  The [source manifest](../data/performance-source-manifest-v070.json)
-  identifies the 2,130 measured source entries.
+- The [session review](../data/performance-review-v073.json) records build
+  settings, response counts and checksums for `v0.7.3` (`4ea55c6c`), while
+  the [v0.7.0 review](../data/performance-review-v070.json) retains the
+  `v0.6.1 → v0.7.0` fixed-bundle comparison.
+  The [source manifest](../data/performance-source-manifest-v073.json)
+  identifies the 2,355 measured source entries.
 - The [archive index](../../perf-site/archive-index.json) lists the three
   bundles for each verified record. [Replay them locally](../../perf-site/README.md#restore-and-independently-check-an-existing-point)
   to check the results without rerunning workloads.
-- The [independent app trials](../data/app-density-v070.json) have their own
-  [replay command](../../bench/app-density.md#run-and-replay). The three
-  archives exclude these trials.
+- The [stability record](../data/stability-v073.json) contains the timed
+  SSE samples, stream heap readings and WebSocket results. The three
+  archives do not include these tests.
+- The [independent app trials](../data/app-density-v073.json) have their own
+  [replay command](../../bench/app-density.md#run-and-replay).
 - Choose an earlier record in the [interactive charts](https://rowanellis-113.github.io/workerlet/)
   to see its original measurements and inputs. Independent app and stability
   charts retain their own version labels.
@@ -276,34 +365,36 @@ the memory timeline. The repeat median describes throughput.
 ## Reproducing Benchmarks Locally
 
 For a quick comparison on Linux, run the CLI from the repository root.
-The first command uses a local installation or downloads the latest release
-into `bench/.cache/`. The second adds the pinned runtimes, cold start and
+The first command downloads and verifies v0.7.3 in `bench/.cache/`.
+The second adds the pinned reference runtimes, cold start and
 single-application pools. To measure different apps under traffic, run
 [the independent app benchmark](../../bench/app-density.md#run-and-replay) separately.
 
 ```sh
-python3 bench/bench.py
-python3 bench/bench.py --bootstrap-all --lanes all
+python3 bench/bench.py --release v0.7.3
+python3 bench/bench.py --release v0.7.3 --bootstrap-all --lanes all
 ```
 
 The quick density profile uses the 10K fixture, 512 MiB of service PSS
 and 20 requests per warm copy. For all three sizes, 2 GiB and 100 requests
-per warm copy, use `--full`. To test the current checkout, select its build directory.
+per warm copy, use `--full`. For a local build, replace `--release` with
+`--build-dir`. The CLI rejects combining the two.
 
 ```sh
 python3 bench/bench.py --build-dir ./build-release --lanes all --full
 ```
 
-The benchmark container includes the reference runtimes. It requires a
+The v0.7.3 benchmark image includes its own binaries. Use `--build-dir`
+to measure a local build. The image requires a
 privileged Linux container with a private cgroup namespace. Use a dedicated
 benchmark machine. The ordinary application image has different requirements.
 
 ```sh
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:v0.7.2
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.3
 
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:v0.7.2 --lanes all --full
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.3 --lanes all --full
 ```
 
 Check the versions in the output. A local run, even with `--full`, produces

@@ -87,8 +87,10 @@ the count. Each event carries the active count after that event.
 - A WebSocket accepted with status 101 and a request tail have separate
   owners. Closing one must leave the other running. Match both request ID
   and token generation when disposing timers, Fetch, streams, handles and
-  Binding calls. Generation zero is valid. See the
-  [0.7.2 upgrade issue with `ctx.waitUntil()`](../../reference/protocol/websocket-semantics.md#close-and-lifetime).
+  Binding calls. Generation zero is valid.
+- If a `waitUntil()` promise settles before the HTTP response, defer the
+  [tail completion event](../../reference/protocol/websocket-semantics.md#close-and-lifetime)
+  until the response settles. This also applies to an inbound 101 upgrade.
 - Health probes can finish their HTTP check while background work continues.
   Keep the worker busy until that work ends. A probe does not reset the
   pool's idle timer.
@@ -163,6 +165,7 @@ post-update count before scheduling another request.
 
 - [Entry and context](../../../tests/test_module_worker_entry_ctx.cc)
 - [Task admission, settlement and cancellation](../../../tests/test_module_worker_tail_lifecycle.cc)
+- [Check a 101 upgrade with settled and delayed tasks](../../guides/run-tests.md#check-an-upgrade-with-background-work)
 - [Host scheduling and idle detection](../../../tests/test_module_worker_host_lifecycle.cc)
 - [Wire format and ABI](../../../tests/test_module_worker_wire_abi.cc)
 

@@ -1,6 +1,6 @@
 # workerlet documentation
 
-[Install workerlet 0.7.2](guides/install-packages.md) · [Run one app](guides/run-application.md) · [Deploy multiple versions](guides/deploy-managed.md)
+[Install v0.7.3](guides/install-packages.md) · [Build from source](guides/build-from-source.md#build-v073) · [Run one app](guides/run-application.md) · [Deploy multiple versions](guides/deploy-managed.md)
 
 ## Choose your starting point
 
@@ -11,7 +11,15 @@
 | Give an app a trusted operation | Install a [Binding](guides/use-binding-rpc-v2.md) with a `workerlet/binding-v2` manifest and grant it to the app. |
 | Check a deployment | Compare [platform controls](reference/platform-support.md), [release artifacts](reference/release-status.md) and [benchmark inputs](reference/benchmarks.md). |
 
-[Release notes](../release-notes/v0.7.2.md) · [Build from source](guides/build-from-source.md)
+## Updating to v0.7.3
+
+- **Web applications.** [Transfer streams](design/runtime/web-platform-core.md#transfer-a-stream)
+  with `structuredClone()` and [use `waitUntil()` during a WebSocket upgrade](guides/use-websockets.md#important-inbound-behaviors).
+- **npm applications.** Check [timer handles, stream defaults and compression](guides/use-nodejs-compat.md#nodejs-changes-in-v073).
+- **Operators.** Compare [Linux measurements](reference/benchmarks.md#what-changed-between-builds)
+  and check the [build behind each result](reference/release-status.md).
+
+[Release notes](../release-notes/v0.7.3.md)
 
 ## Build an application
 
@@ -19,7 +27,7 @@
 | --- | --- |
 | Start the Host | [Install packages](guides/install-packages.md) · [Run locally](guides/run-application.md#run-the-local-host) |
 | Configure the app and Host | [Run both files together](guides/configure-application.md#run-the-example) · [Match permissions](guides/configure-application.md#match-permissions) |
-| Check Node.js behavior | [SDK and source differences](guides/use-nodejs-compat.md#what-changes-in-a-source-build) · [Upstream tests](guides/run-tests.md#nodejs-compatibility) |
+| Check Node.js behavior | [Timer handles, streams and compression](guides/use-nodejs-compat.md#nodejs-changes-in-v073) · [Upstream tests](guides/run-tests.md#nodejs-compatibility) |
 | Port a Node.js app | [Choose flags](guides/use-nodejs-compat.md#choose-the-flags) · [Bundle TypeScript](guides/use-nodejs-compat.md#bundle-a-typescript-app) · [Check dependencies](guides/use-nodejs-compat.md#check-your-dependencies) |
 | Port a Worker | [Module Worker example](../examples/module-worker/README.md) · [Legacy fetch listeners](guides/use-nodejs-compat.md#port-a-fetch-listener) |
 | Connect a service | [Trusted Bindings](guides/use-binding-rpc-v2.md) · [WebSockets](guides/use-websockets.md) |
@@ -37,6 +45,7 @@
   [size a pool of identical workers](reference/benchmarks.md#copies-of-one-application-in-2-gib).
 - [Compare builds](reference/benchmarks.md#what-changed-between-builds) or
   [review long-lived streams](reference/benchmarks.md#websocket-and-sse-stability).
+- [Test SSE and WebSockets](guides/run-tests.md#streaming-and-websockets) for delivery, backpressure and cleanup.
 
 ## Find a document
 

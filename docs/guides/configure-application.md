@@ -239,7 +239,7 @@ manifest above. To accept global fetch listeners as well, add
 The flag lets an app import `node:buffer` without adding it to
 `permissions.modules`. Files, network access and environment entries
 still need their own grants. See [supported imports](use-nodejs-compat.md#check-your-dependencies)
-and [changes since the published SDK](use-nodejs-compat.md#what-changes-in-a-source-build).
+and [Node.js changes in v0.7.3](use-nodejs-compat.md#nodejs-changes-in-v073).
 
 ## Module permissions (`permissions.modules`)
 
@@ -420,6 +420,12 @@ and integers for counts. These settings apply per app unless noted.
 | `request.tailTimeout` | Time for `ctx.waitUntil()` after the response | Up to 30s. Use `"0s"` to disable tail work. |
 | `pool.queueRequests` and `pool.queueTimeout` | Number of waiting requests and how long they may wait | Separate from the worker request deadline |
 
+For a long SSE response, set `request.timeout` to cover the whole stream.
+If the Host sets `maximums.request.timeout`, the app must stay within it.
+The [30-minute test](../reference/benchmarks.md#websocket-and-sse-stability)
+used `"2700s"` (45 minutes). `request.tailTimeout` only covers background
+work after the response ends.
+
 For a **fixed pool**, set `pool.workers` to the number of workers you need.
 Local `--workers 2` overrides the pool with two workers within the Host limit.
 
@@ -485,6 +491,8 @@ list `ws://` or `wss://` targets and ports in `permissions.fetch.allow`.
 For `bindings.<id>.permissions.net.allow`, the installed Binding manifest
 must grant every port. The app can combine ports from separate manifest
 entries into a single comma-separated list.
+
+<a id="trusted-bindings-bindings"></a>
 
 ## Trusted Bindings (`bindings.<id>`)
 

@@ -1,6 +1,6 @@
 # Architecture and Product Boundary
 
-workerlet 0.7.2 uses C ABI v8, FetchRPC v4 and Binding RPC v2. The
+workerlet 0.7.3 uses C ABI v8, FetchRPC v4 and Binding RPC v2. The
 [Host](../../reference/host-configuration.md) accepts `workerlet/app-v4`
 and always starts Module Workers. [C embedders](../../reference/embedding-api.md)
 select the Module Worker capability explicitly.
@@ -61,7 +61,7 @@ See [HTTP/2 stream cancellation](engine-foundation-upgrade.md#http2-stream-cance
 
 Platform support splits into two independent commitments: native development and production isolation.
 
-workerlet 0.7.2 supports strict workers and both Host modes on Linux, macOS
+workerlet 0.7.3 supports strict workers and both Host modes on Linux, macOS
 and Windows. All three platforms load source and trusted bytecode and share
 the same request, streaming, cancellation and replacement lifecycle.
 
@@ -114,22 +114,25 @@ The build limits native modules. The loader also checks the calling runtime
 and its grants. A module available to a trusted Binding may be absent from
 the application surface.
 
-The v0.7.2 worker uses QuickJS-Turbo `v0.18.0-turbo.4` (`c5b166d0`) and
+The v0.7.3 worker uses QuickJS-Turbo `v0.18.0-turbo.4` (`c5b166d0`) and
 txiki.js `v26.11.0` (`5133e8a4`). CMake prepares the vendor overlay in the
 build directory, applies the txiki.js patches, then applies workerlet patches
-`0001` through `0010`. The worker also includes libuv, WAMR, Web APIs and
-the network client for `fetch()` and `EventSource`. mimalloc remains optional
+`0001` through `0010`. The worker also includes libuv, WAMR, vendored zlib,
+Brotli and Zstandard, Web APIs and the network client for `fetch()` and
+`EventSource`. mimalloc remains optional
 and off by default.
 
-QBC v2 lets the worker defer function loading. Selected Web APIs and Binding
-stream support initialize on first use. Startup garbage collection runs
+QBC v2 lets the worker defer function loading. In the default Web profile,
+selected Web APIs and Binding stream support initialize on first use. Startup garbage collection runs
 within a bounded window. The worker still evaluates the application before
 READY. A request that first uses a deferred API can pay its initialization
 cost.
 
 The Host can enable [Node.js built-ins and legacy fetch listeners](nodejs-compat.md)
-for `workerlet/app-v4` applications. With `nodejs_compat` the worker loads
-built-ins on demand. The [request lifecycle](nodejs-compat.md#request-isolation)
+for `workerlet/app-v4` applications. With `nodejs_compat` the worker captures
+Web Streams and `URLPattern` primordials at startup (`PROTO-ISO-01`) and loads
+[eight core module groups](nodejs-compat.md#startup-and-memory) on demand.
+The [request lifecycle](nodejs-compat.md#request-isolation)
 determines when it removes hooks, timers and mutable defaults.
 
 A worker without Bindings skips the Binding RPC bridge.

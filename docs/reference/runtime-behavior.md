@@ -4,6 +4,16 @@ A response can finish while JavaScript still holds a stream reader.
 The runtime tracks the lifetime of the network connection separately
 from the state visible to that reader.
 
+## Request completion
+
+In v0.7.3, cancellation and timeout both return the request slot to the
+worker. A callback still carries its original request identity. It cannot
+take over a later request that reuses the slot.
+
+An inbound WebSocket has its own lifetime. A settled `ctx.waitUntil()`
+promise cannot end the connection while the [upgrade response](protocol/websocket-semantics.md#close-and-lifetime)
+is still pending. Closing the socket does not cancel a running tail task.
+
 ## Stream observation
 
 When the owning response ends, the worker retires the upstream connection.
@@ -21,6 +31,14 @@ The `native_retired_ownership_*` tests hold a raw or gzip stream, read a
 three-byte prefix and end the first response. A second request checks the
 reader, metadata, locks and backing buffers. A third checks that the worker
 can still serve traffic. The tests track frame credits and natural exit.
+
+### Check delivery and cleanup
+
+[Run the stream tests](../guides/run-tests.md#streaming-and-websockets) to
+check delivery and worker reuse. To measure memory, compare samples from
+the same phase. The [Linux results](benchmarks.md#websocket-and-sse-stability)
+report the live JavaScript heap, process PSS and open file descriptors
+separately. A flat heap alone cannot show whether a connection closed.
 
 ## Upgrade fallback gzip
 

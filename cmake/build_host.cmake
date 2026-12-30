@@ -97,6 +97,7 @@ if(WORKERLET_BUILD_HOST)
     )
     target_compile_definitions(workerlet_host_core PUBLIC
         "WORKERLET_DEBUGGER_ENABLED=$<BOOL:${WORKERLET_ENABLE_DEBUGGER}>"
+        "WORKERLET_RUNTIME_VERSION=\"${PROJECT_VERSION}\""
     )
     # managed_host.cc constructs the worker configuration itself, so it must
     # see the sanitizer identity instead of relying on workerlet_runtime's

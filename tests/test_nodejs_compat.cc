@@ -3072,7 +3072,12 @@ void test_lazy_slice_isolation_and_zlib_oneshot_fast_path(const char* worker_pat
                         });
                     });
 
-                    return new Response(JSON.stringify({ timeoutResOk, immResOk, unmatchedAfter }));
+                    return new Response(JSON.stringify({
+                        timeoutResOk,
+                        immResOk,
+                        unmatchedAfter,
+                        patternTag: Object.prototype.toString.call(new URLPattern()),
+                    }));
                 },
             };
         )JS";
@@ -3082,8 +3087,11 @@ void test_lazy_slice_isolation_and_zlib_oneshot_fast_path(const char* worker_pat
                      false, {}, &sess);
         require(sess.ready, "PR33-P1-2 worker failed READY: " + sess.error);
         auto [st, body] = sess.send_request(1, "GET", "http://local/");
-        require(st == 200 && body == R"({"timeoutResOk":true,"immResOk":true,"unmatchedAfter":0})",
-                "PR33-P1-2 timer lazy async_hooks regression: " + body);
+        require(
+            st == 200 &&
+                body ==
+                    R"({"timeoutResOk":true,"immResOk":true,"unmatchedAfter":0,"patternTag":"[object URLPattern]"})",
+            "PR33-P1-2 timer lazy async_hooks / URLPattern toStringTag regression: " + body);
     }
 }
 

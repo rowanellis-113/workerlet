@@ -52,8 +52,9 @@ You can call `ctx.waitUntil()` before returning the 101 response, even
 if the promise has already settled. The echo handler above needs no
 background task to stay connected.
 
-See the [lifetime rules](../reference/protocol/websocket-semantics.md#close-and-lifetime)
-and [upgrade tests](../reference/web-conformance.md#v073-request-lifetime-and-local-paths).
+A background task still has a [tail timeout](configure-application.md#resource-limits-timeouts-and-queues).
+Closing the socket does not cancel that task. See the [lifetime rules](../reference/protocol/websocket-semantics.md#close-and-lifetime)
+and [run the upgrade tests](run-tests.md#check-an-upgrade-with-background-work).
 
 | Task | Behavior |
 | --- | --- |
@@ -147,7 +148,8 @@ Compression, hibernation and cross-worker broadcast are unavailable.
 
 - Run and verify every scenario locally with
   [examples/websocket-showcase](../../examples/websocket-showcase/README.md).
-- [Check memory and file descriptors](../reference/benchmarks.md#websocket-and-sse-stability)
+- [Run the connection tests](run-tests.md#streaming-and-websockets) and
+  [check memory and file descriptors](../reference/benchmarks.md#websocket-and-sse-stability)
   during echo, concurrent connections, resets and slow reads.
 - Read the complete compatibility scope in
   [WebSocket Semantics](../reference/protocol/websocket-semantics.md).

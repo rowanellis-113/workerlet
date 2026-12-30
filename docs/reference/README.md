@@ -25,7 +25,7 @@ local setup. For multiple apps, use the [managed deployment guide](../guides/dep
 - [Independent app density](benchmarks.md#independent-application-density) and
   [copies of one application](benchmarks.md#copies-of-one-application-in-2-gib)
 - [Changes between builds](benchmarks.md#what-changed-between-builds)
-- [WebSocket and SSE measurements](benchmarks.md#websocket-and-sse-stability)
+- [WebSocket and SSE measurements](benchmarks.md#websocket-and-sse-stability) and [local checks](../guides/run-tests.md#streaming-and-websockets)
 - [Builds and release evidence](release-status.md)
 
 [Documentation](../README.md)

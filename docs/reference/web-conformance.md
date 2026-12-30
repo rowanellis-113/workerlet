@@ -378,7 +378,10 @@ Without that call the handler echoed the message and closed with code 1000.
 | [Request cleanup](../design/runtime/module-worker-runtime.md#cancellation-and-cleanup) | Return the request token on all five cancellation and timeout paths. | `module_worker_tail_lifecycle` repeats requests beyond the 64 cached slots. |
 | [Local Host](../guides/run-application.md#run-the-local-host) | Reject a symbolic link passed as `--app-dir` on POSIX even when the path ends in a slash. | `host_local_workerlet_policy` |
 
-Try the [WebSocket example](../guides/use-websockets.md#important-inbound-behaviors).
+[Run the upgrade and path tests](../guides/run-tests.md#check-an-upgrade-with-background-work)
+to check the fixes. The [echo example](../guides/use-websockets.md#important-inbound-behaviors)
+shows the normal connection lifecycle. The [Linux stream tests](benchmarks.md#websocket-and-sse-stability)
+measure delivery, memory and descriptor cleanup separately.
 
 [Run the Host checks](../guides/run-tests.md#managed-host) ·
 [Platform requirements](platform-support.md) ·

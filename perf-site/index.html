@@ -985,7 +985,14 @@
   }
   .archive-download:hover { border-color: var(--brand-border); background: var(--brand-bg); text-decoration: none; }
   #stability-table th, #stability-table td { text-align: left; white-space: normal; vertical-align: top; line-height: 1.5; }
-  #stability-table th.num, #stability-table td.num { text-align: right; white-space: nowrap; }
+  #stability .chart .scroll-x { margin-top: auto; }
+  @media (max-width: 700px) {
+    #stability .chart svg text { font-size: 16px; }
+    #stability-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    #stability-table tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--border); }
+    #stability-table td { display: block; padding: 2px 0; border: 0; }
+    #stability-table td:nth-child(2) { color: var(--text-3); }
+  }
   details:not(.fold-card) > summary {
     cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-2);
     padding: 8px 12px; border-radius: 8px; background: var(--surface-2);
@@ -1507,24 +1514,24 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
   <!-- ================= 03b. WebSocket & SSE Long-Running Stability ================= -->
   <section id="stability">
     <div class="eyebrow">Long-Running Stability &middot; WebSocket &amp; SSE</div>
-    <h2>Memory during long-lived streams</h2>
-    <p class="lede">This separate Linux stability run used <b id="stability-source"></b>.
-      It tracks the live QuickJS heap, process memory and file descriptors during
-      streaming and after close. Selecting a benchmark record leaves this run unchanged.</p>
+    <h2>Memory during streaming</h2>
+    <p class="lede">These Linux tests used <b id="stability-source"></b>.
+      Compare memory during delivery with the readings after close.
+      This section stays on the same build when you select another record.</p>
 
     <div class="kpis" id="stability-kpis" style="margin-bottom:18px"></div>
 
     <div class="grid-2">
       <div class="card chart">
-        <h3>30-minute continuous SSE soak (Managed Host)</h3>
-        <div class="sub">18,000 events with a memory sample every 600 events, about once per minute</div>
+        <h3>30 minutes of server-sent events</h3>
+        <div class="sub">One worker delivered 18,000 events. PSS changes compare minutes 1 and 30.</div>
         <div class="legend" id="stability-sse-legend"></div>
         <div class="scroll-x" id="stability-sse-chart"></div>
       </div>
 
       <div class="card chart">
-        <h3>80,000-chunk open-stream heap retention</h3>
-        <div class="sub">Live QuickJS heap (MiB) at 0k &ndash; 80k open vs post-EOF &middot; workerlet pipelines vs deliberate retain control</div>
+        <h3>JavaScript heap over 80,000 chunks</h3>
+        <div class="sub">Growth from 20k to 80k chunks. The control retains every chunk.</div>
         <div class="legend" id="stability-stream-legend"></div>
         <div class="scroll-x" id="stability-stream-chart"></div>
       </div>
@@ -1533,12 +1540,17 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
     <div class="card" style="margin-top:14px">
       <div class="card-head">
         <div>
-          <h3>WebSocket, SSE &amp; long-stream stability scorecard</h3>
+          <h3>Delivery and cleanup</h3>
           <div class="sub">The first echo run supplies the memory samples. Five further runs measure throughput.</div>
         </div>
       </div>
       <div class="scroll-x" id="stability-table"></div>
       <div class="footnote" id="stability-note"></div>
+      <div class="footnote">
+        <a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/data/stability-v073.json">View samples</a> &middot;
+        <a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/reference/benchmarks.md#websocket-and-sse-stability">Read the test conditions</a> &middot;
+        <a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/run-tests.md#streaming-and-websockets">Run the checks</a>
+      </div>
     </div>
   </section>
 
@@ -4354,7 +4366,7 @@ function renderMatchedComparison() {
 
 /* ============ WebSocket and SSE stability ============ */
 function renderStability() {
-  var st = typeof window !== "undefined" ? (window.WORKERLET_PERF_STABILITY || window.WORKERLET_PERF_STABILITY) : null;
+  var st = window.WORKERLET_PERF_STABILITY;
   var sec = $("stability");
   if (!st || !sec) return;
   $("stability-source").textContent = "workerlet " + st.version + " at " + st.commit.slice(0, 8) + " on " + st.measuredDateUTC;
@@ -4371,21 +4383,21 @@ function renderStability() {
   if (kpiEl) {
     var kpis = [
       {
-        label: "80k Open-Stream Heap Growth",
+        label: "Live heap growth",
         badge: s80.totalRuns + " runs",
         val: fmt(s80.maxOpenExcursionBytes),
         unit: "B",
-        sub: "20k to 80k chunks · retention control <b>+" + fmt(s80.retainControlDetectedBytes / 1048576, 1) + " MiB</b>"
+        sub: "20k–80k chunks · control <b>+" + fmt(s80.retainControlDetectedBytes / 1048576, 1) + " MiB</b>"
       },
       {
-        label: "30-Min SSE Open PSS Delta",
+        label: "SSE memory change",
         badge: "Worker · 1–30 min",
         val: fmtSignedKiB(sse.workerPssDeltaOpen1mTo30mKiB || 0),
         unit: "KiB",
-        sub: "<b>" + fmt(sse.totalEvents || 0, 0) + "</b> events · Worker " + fmt((sse.workerPssOpen30mKiB || 0) / 1024, 2) + " MiB · Host " + fmt((sse.hostPssOpen30mKiB || 0) / 1024, 2) + " MiB"
+        sub: "<b>" + fmt(sse.totalEvents || 0, 0) + "</b> events · worker " + fmt(sse.workerPssOpen1mKiB) + " → " + fmt(sse.workerPssOpen30mKiB) + "&nbsp;KiB"
       },
       {
-        label: "80k WebSocket Duplex Echo",
+        label: "WebSocket echo",
         badge: echoRuns.framesPerSec.length + "-run median",
         val: fmt(echoRuns.medianFramesPerSec, 1),
         unit: "frames/s",
@@ -4393,7 +4405,7 @@ function renderStability() {
       },
       {
         label: "WebSocket churn",
-        badge: wsChurn.totalLifecycles + " closes",
+        badge: wsChurn.totalLifecycles + " connections",
         val: fmt(wsChurn.hostFdDelta),
         unit: "net host FDs",
         sub: "Worker FD change " + fmt(wsChurn.workerFdDelta) + " · " + wsConc.clients +
@@ -4422,7 +4434,9 @@ function renderStability() {
       '<span><i style="background:' + colHostLine + '"></i>Host PSS (MiB)</span>';
     var W = 540, H = 220, ml = 46, mr = 32, mt = 18, mb = 34;
     var pw = W - ml - mr, ph = H - mt - mb;
-    var pts = sse.timeline;
+    // Plot elapsed time while the response is open. The table reports the settled sample.
+    var pts = sse.timeline.slice(0, -1);
+    var lastOpen = pts[pts.length - 1];
     var minMib = Infinity, maxMib = -Infinity;
     for (var ti = 0; ti < pts.length; ti++) {
       var wm = pts[ti].workerPssKiB / 1024;
@@ -4432,34 +4446,31 @@ function renderStability() {
       if (wm > maxMib) maxMib = wm;
       if (hm > maxMib) maxMib = hm;
     }
-    var yMin = Math.min(5.0, Math.floor(minMib));
-    var yMax = Math.max(9.0, Math.ceil(maxMib));
-    if (minMib - yMin < 0.4) yMin -= 1.0;
-    if (yMax - maxMib < 0.4) yMax += 1.0;
-    function xAt(i) { return ml + (i / (pts.length - 1)) * pw; }
+    var yMin = Math.floor(minMib * 10 - 0.5) / 10;
+    var yMax = Math.ceil(maxMib * 10 + 0.5) / 10;
+    function xAt(seconds) { return ml + (seconds / lastOpen.elapsedSec) * pw; }
     function yAt(mib) { return mt + ph - ((mib - yMin) / (yMax - yMin)) * ph; }
     var grid = "";
     var yTicks = [];
-    for (var tv = yMin; tv <= yMax + 0.001; tv += 1.0) yTicks.push(tv);
+    for (var tv = yMin; tv <= yMax + 0.001; tv += 0.1) yTicks.push(tv);
     yTicks.forEach(function (v) {
       var y = yAt(v);
       grid += '<line x1="' + ml + '" y1="' + y.toFixed(1) + '" x2="' + (W - mr) + '" y2="' + y.toFixed(1) + '" stroke="' + AX + '" stroke-dasharray="3,3"/>';
       grid += '<text x="' + (ml - 8) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" fill="' + TK + '" font-size="10" font-family="ui-monospace,monospace">' + v.toFixed(1) + "</text>";
     });
-    var wPath = pts.map(function (p, i) { return (i ? "L" : "M") + xAt(i).toFixed(1) + "," + yAt(p.workerPssKiB / 1024).toFixed(1); }).join(" ");
-    var hPath = pts.map(function (p, i) { return (i ? "L" : "M") + xAt(i).toFixed(1) + "," + yAt(p.hostPssKiB / 1024).toFixed(1); }).join(" ");
+    var wPath = pts.map(function (p, i) { return (i ? "L" : "M") + xAt(p.elapsedSec).toFixed(1) + "," + yAt(p.workerPssKiB / 1024).toFixed(1); }).join(" ");
+    var hPath = pts.map(function (p, i) { return (i ? "L" : "M") + xAt(p.elapsedSec).toFixed(1) + "," + yAt(p.hostPssKiB / 1024).toFixed(1); }).join(" ");
     var xTicks = [
       [xAt(0), "idle", "start"],
-      [xAt(10), "10m", "middle"],
-      [xAt(20), "20m", "middle"],
-      [xAt(30) - 18, "30m open", "end"],
-      [W - 6, "post-EOF", "end"]
+      [xAt(600), "10m", "middle"],
+      [xAt(1200), "20m", "middle"],
+      [xAt(lastOpen.elapsedSec), "30m", "end"]
     ];
     var labels = xTicks.map(function (t) {
       return '<text x="' + t[0].toFixed(1) + '" y="' + (H - 10) + '" text-anchor="' + t[2] + '" fill="' + TK + '" font-size="10" font-family="ui-monospace,monospace">' + t[1] + "</text>";
     }).join("");
-    var endW = pts[pts.length - 2].workerPssKiB / 1024;
-    var endH = pts[pts.length - 2].hostPssKiB / 1024;
+    var endW = lastOpen.workerPssKiB / 1024;
+    var endH = lastOpen.hostPssKiB / 1024;
     var hostLabelDy = endH >= endW ? -6 : 14;
     var workerLabelDy = endW >= endH ? -6 : 14;
     var hostDeltaSse = fmtSignedKiB(sse.hostPssDeltaOpen1mTo30mKiB || 0);
@@ -4489,9 +4500,9 @@ function renderStability() {
     var pt4Ex = pt4 && pt4.maxOpenExcursionBytes != null ? pt4.maxOpenExcursionBytes : 0;
     var dirEx = dir && dir.maxOpenExcursionBytes != null ? dir.maxOpenExcursionBytes : 0;
     strLeg.innerHTML =
-      '<span><i style="background:' + colCapLine + '"></i>workerlet pipeThrough-4 (' + pt4Ex + ' B \u0394)</span>' +
-      '<span><i style="background:' + C.fastapi + '"></i>workerlet direct (' + dirEx + ' B \u0394)</span>' +
-      '<span><i style="background:' + colRetLine + '"></i>Retain sensitivity control (+' + retMib + ' MiB)</span>';
+      '<span><i style="background:' + colCapLine + '"></i>4 transforms (' + pt4Ex + ' B \u0394)</span>' +
+      '<span><i style="background:' + C.fastapi + '"></i>Direct (' + dirEx + ' B \u0394)</span>' +
+      '<span><i style="background:' + colRetLine + '"></i>Control (+' + retMib + ' MiB)</span>';
     var W2 = 540, H2 = 220, ml2 = 46, mr2 = 32, mt2 = 18, mb2 = 34;
     var pw2 = W2 - ml2 - mr2, ph2 = H2 - mt2 - mb2;
     var yMax2 = 48.0;
@@ -4507,7 +4518,7 @@ function renderStability() {
     function lineFor(arr) {
       return arr.map(function (p, i) { return (i ? "L" : "M") + x2(i).toFixed(1) + "," + y2(p.memoryUsedSize / 1048576).toFixed(1); }).join(" ");
     }
-    var xNames = ["idle", "0k", "20k", "40k", "60k", "80k open", "post-EOF"];
+    var xNames = ["idle", "0", "20k", "40k", "60k", "80k", "closed"];
     var labels2 = xNames.map(function (lbl, i) {
       var anc = i === 0 ? "start" : (i === xNames.length - 1 ? "end" : "middle");
       var xPos = i === xNames.length - 1 ? (W2 - 6) : x2(i);
@@ -4522,8 +4533,8 @@ function renderStability() {
       '<path d="' + lineFor(dir.heapSeries || []) + '" fill="none" stroke="' + C.fastapi + '" stroke-width="2.2" stroke-linejoin="round"/>' +
       '<path d="' + lineFor(pt4.heapSeries || []) + '" fill="none" stroke="' + colCapLine + '" stroke-width="2.6" stroke-linejoin="round"/>' +
       '<circle cx="' + x2(5).toFixed(1) + '" cy="' + y2(ret[5].memoryUsedSize / 1048576).toFixed(1) + '" r="3.5" fill="' + colRetLine + '"/>' +
-      '<text x="' + (x2(5) - 6).toFixed(1) + '" y="' + (y2(ret[5].memoryUsedSize / 1048576) - 6).toFixed(1) + '" text-anchor="end" fill="' + colRetLine + '" font-size="10" font-weight="600" font-family="ui-monospace,monospace">' + retPeakMib + " MiB (caught)</text>" +
-      '<text x="' + (x2(5) - 6).toFixed(1) + '" y="' + (y2((pt4.heapSeries[5].memoryUsedSize) / 1048576) - 8).toFixed(1) + '" text-anchor="end" fill="' + colCapLine + '" font-size="10" font-weight="600" font-family="ui-monospace,monospace">workerlet ' + pt4PeakMib + " MiB (" + pt4Ex + " B \u0394)</text>" +
+      '<text x="' + (x2(5) - 6).toFixed(1) + '" y="' + (y2(ret[5].memoryUsedSize / 1048576) - 6).toFixed(1) + '" text-anchor="end" fill="' + colRetLine + '" font-size="10" font-weight="600" font-family="ui-monospace,monospace">' + retPeakMib + " MiB retained</text>" +
+      '<text x="' + (x2(5) - 6).toFixed(1) + '" y="' + (y2((pt4.heapSeries[5].memoryUsedSize) / 1048576) - 8).toFixed(1) + '" text-anchor="end" fill="' + colCapLine + '" font-size="10" font-weight="600" font-family="ui-monospace,monospace">4 transforms · ' + pt4PeakMib + " MiB</text>" +
       labels2 +
       "</svg>";
   }
@@ -4534,28 +4545,34 @@ function renderStability() {
     var sseHDelta = sse.hostPssDeltaOpen1mTo30mKiB || 0;
     var wsEchoDelta = wsEcho.workerPssDelta40kTo80kKiB || 0;
     var wsChurnPssDelta = wsChurn.hostPssDeltaKiB;
-    var sseDeltaStr = (sseWDelta === 0 && sseHDelta === 0)
-      ? "0 KiB Worker & Host PSS"
-      : fmtSignedKiB(sseWDelta) + " / " + fmtSignedKiB(sseHDelta) + " KiB (1m\u219230m)";
+    var sseDeltaStr = "Worker " + fmtSignedKiB(sseWDelta) + " KiB · Host " + fmtSignedKiB(sseHDelta) + " KiB";
     var wsSamples = wsEcho.samples;
     var wsOpenFds = wsSamples[wsSamples.length - 2].hostFds;
-    var wsSettledFds = wsSamples[wsSamples.length - 1].hostFds;
+    var wsSettled = wsSamples[wsSamples.length - 1];
     var minimum = Math.min.apply(null, s80.pipelines.map(function (pipe) { return pipe.minSettledDeltaBytes; }));
     var maximum = Math.max.apply(null, s80.pipelines.map(function (pipe) { return pipe.maxSettledDeltaBytes; }));
     var rows = [
-      ["Web Streams", s80.totalRuns + " runs of " + fmt(s80.chunksPerRun) + " chunks", fmt(s80.maxOpenExcursionBytes) + " B growth (20k–80k)", "Settled heap change across pipelines " + fmt(minimum) + " to " + fmt(maximum) + " bytes"],
-      ["SSE delivery", "Local and managed Hosts", "—", fmt(st.sseGated.local.received) + " local and " + fmt(st.sseGated.managed.received) + " managed chunks delivered on the same worker per run"],
-      ["30-Min Managed SSE Soak", fmt(sse.totalEvents || 0, 0) + " paced events (" + fmt((sse.activeStreamingSec || 0) / 60, 1) + " min active / " + fmt((sse.totalOpenSec || 0) / 60, 1) + " min open)", sseDeltaStr, "Worker " + fmt(sse.workerPssOpen30mKiB || 0, 0) + "\u2192" + fmt(sse.workerPssSettledKiB || 0, 0) + " KiB · exact SHA-256 · same PID"],
-      ["80k WebSocket Duplex Echo", "First run · " + fmt(wsEcho.framesPerSec, 1) + " frames/s", fmtSignedKiB(wsEchoDelta) + " KiB (40k–80k)", "Worker " + fmt(wsEcho.workerPssOpen80kKiB) + " KiB · host FDs " + wsOpenFds + " → " + wsSettledFds],
-      ["Echo repeats", echoRuns.framesPerSec.map(function (v) { return fmt(v, 1); }).join(" / ") + " frames/s", "—", "Median " + fmt(echoRuns.medianFramesPerSec, 1) + " frames/s including setup, close and a 300 ms wait"],
-      ["Concurrent WebSockets", wsConc.clients + " connections × " + wsConc.framesPerClient + " frames", fmt(wsConc.workerPssOpenAllKiB) + " KiB with all open", "Host FDs " + wsConc.hostFdsBefore + " → " + wsConc.hostFdsOpenAll + " → " + wsConc.hostFdsAfter],
-      ["WebSocket churn", wsChurn.cleanClose + " clean closes and " + wsChurn.abortiveRst + " resets", fmtSignedKiB(wsChurnPssDelta) + " KiB host PSS change", "FD change · host " + wsChurn.hostFdDelta + " / worker " + wsChurn.workerFdDelta],
-      ["Paused reader", fmt(wsBp.totalFrames) + " messages of " + (wsBp.frameSizeBytes / 1024) + " KiB", "—", "Producer paused at " + fmt(wsBp.stalledProduced) + " and delivered " + fmt(wsBp.received) + " after the reader resumed"]
+      ["Web Streams", s80.totalRuns + " runs of " + fmt(s80.chunksPerRun) + " chunks",
+        "Live heap grew by " + fmt(s80.maxOpenExcursionBytes) + " B from 20k to 80k chunks. After close it was " + fmt(minimum) + " to " + fmt(maximum) + " bytes above baseline."],
+      ["SSE delivery", "Local and managed Hosts",
+        "Delivered " + fmt(st.sseGated.local.received) + " local and " + fmt(st.sseGated.managed.received) + " managed chunks on one worker per run."],
+      ["30-Min Managed SSE Soak", fmt(sse.totalEvents) + " events on one worker",
+        "PSS from minute 1 to 30 · " + sseDeltaStr + ". After close · worker " + fmt(sse.workerPssSettledKiB) + " KiB · Host " + fmt(sse.hostPssSettledKiB) + " KiB."],
+      ["80k WebSocket Duplex Echo", "First run · " + fmt(wsEcho.framesPerSec, 1) + " frames/s",
+        "Worker PSS changed by " + fmtSignedKiB(wsEchoDelta) + " KiB from 40k to 80k frames and settled at " + fmt(wsSettled.workerPssKiB) + " KiB. Host FDs fell from " + wsOpenFds + " to " + wsSettled.hostFds + "."],
+      ["Echo repeats", echoRuns.framesPerSec.map(function (v) { return fmt(v, 1); }).join(" / ") + " frames/s",
+        "Median " + fmt(echoRuns.medianFramesPerSec, 1) + " frames/s including setup, close and a 300 ms wait."],
+      ["Concurrent WebSockets", wsConc.clients + " connections × " + wsConc.framesPerClient + " frames",
+        "Worker PSS reached " + fmt(wsConc.workerPssOpenAllKiB) + " KiB with all sockets open. Host FDs " + wsConc.hostFdsBefore + " → " + wsConc.hostFdsOpenAll + " → " + wsConc.hostFdsAfter + "."],
+      ["WebSocket churn", wsChurn.cleanClose + " clean closes and " + wsChurn.abortiveRst + " resets",
+        "Host PSS changed by " + fmtSignedKiB(wsChurnPssDelta) + " KiB. Net FD change was " + wsChurn.hostFdDelta + " for the Host and " + wsChurn.workerFdDelta + " for the worker."],
+      ["Paused reader", fmt(wsBp.totalFrames) + " messages of " + (wsBp.frameSizeBytes / 1024) + " KiB",
+        "The producer paused after " + fmt(wsBp.stalledProduced) + " messages. The reader resumed and received " + fmt(wsBp.received) + " in total."]
     ];
     tblEl.innerHTML =
-      '<table><thead><tr><th>Scenario</th><th>Workload</th><th class="num">Memory result</th><th>After the test</th></tr></thead><tbody>' +
+      '<table><thead><tr><th>Scenario</th><th>Workload</th><th>Result</th></tr></thead><tbody>' +
       rows.map(function (r) {
-        return "<tr><td><b>" + esc(r[0]) + "</b></td><td>" + esc(r[1]) + '</td><td class="num mono">' + esc(r[2]) + "</td><td>" + esc(r[3]) + "</td></tr>";
+        return "<tr><td><b>" + esc(r[0]) + "</b></td><td>" + esc(r[1]) + "</td><td>" + esc(r[2]) + "</td></tr>";
       }).join("") +
       "</tbody></table>";
   }

@@ -32,6 +32,14 @@ three-byte prefix and end the first response. A second request checks the
 reader, metadata, locks and backing buffers. A third checks that the worker
 can still serve traffic. The tests track frame credits and natural exit.
 
+### Check delivery and cleanup
+
+[Run the stream tests](../guides/run-tests.md#streaming-and-websockets) to
+check delivery and worker reuse. To measure memory, compare samples from
+the same phase. The [Linux results](benchmarks.md#websocket-and-sse-stability)
+report the live JavaScript heap, process PSS and open file descriptors
+separately. A flat heap alone cannot show whether a connection closed.
+
 ## Upgrade fallback gzip
 
 A fetch request with `Upgrade: websocket` can receive an ordinary HTTP response.

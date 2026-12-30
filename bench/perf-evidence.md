@@ -13,14 +13,16 @@ with the summaries. A `cells.txt` file alone cannot establish that a run passed.
 See the [recorded results](../docs/reference/benchmarks.md) for the exact
 build covered by each record.
 
-Keep supplemental comparisons and stream soaks outside the three
-archives. The [session review](../docs/data/performance-review-v073.json)
-records the current `v0.7.3` session provenance, while the
-[v0.7.0 review](../docs/data/performance-review-v070.json)
-identifies the two builds used for the fixed-bundle comparison. The
-[stability record](../docs/data/stability-v073.json) (and the earlier
-[v0.7.0 stability record](../docs/data/stability-v070.json)) keeps the original
-echo timeline and the later throughput samples separate.
+The [v0.7.3 session review](../docs/data/performance-review-v073.json)
+identifies the build and checksums for the three archives. The
+[v0.7.0 review](../docs/data/performance-review-v070.json) identifies
+the two builds used for the fixed-bundle comparison.
+
+Keep the [stability record](../docs/data/stability-v073.json) outside
+the three archives. Match the Host and worker hashes to the measured
+build. Use the first echo run for memory and the five additional runs
+for throughput. The [earlier record](../docs/data/stability-v070.json)
+keeps its own samples. See [how to read the SSE timeline](../docs/guides/run-tests.md#reading-the-30-minute-sse-record).
 
 The [independent application benchmark](app-density.md) records PSS at
 fixed app counts. Its [trial summaries](../docs/data/app-density-v073.json)

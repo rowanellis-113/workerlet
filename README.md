@@ -105,11 +105,11 @@ curl -fsS 'http://127.0.0.1:8080/?name=Ada'
 <details>
 <summary>Debug with Chrome DevTools in Docker</summary>
 
-Stop the running server and restart it with the inspector enabled.
+Stop the server. In Bash, create the private network once, then start
+the inspector. On Windows, use the [PowerShell commands](docs/guides/run-application.md#debug-with-chrome-devtools-ghcriorowanellis-113workerlet).
 
-```sh
-# Use a dedicated bridge. Omit -u in PowerShell or CMD.
-docker network create workerlet-dev 2>/dev/null || true
+```bash
+docker network create workerlet-dev
 docker run --rm -it --network workerlet-dev -u "$(id -u):$(id -g)" \
   -e WORKERLET_CONTAINER_INSPECT_BRIDGE=1 \
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:9229:9229 \
@@ -332,13 +332,11 @@ when running potentially malicious code. Its managed service adds other isolatio
 
 ### Run the standard benchmarks
 
-For a quick throughput check on Linux, run the native CLI. It uses a
-local installation or downloads the published release into `bench/.cache/`.
-To test v0.7.3, point it at your [local build](docs/guides/build-from-source.md)
-with `--build-dir ./build-release`.
+From the repository root on Linux, run a short throughput test.
+`--release` selects the v0.7.3 binaries even if another version is on `PATH`.
 
 ```sh
-python3 bench/bench.py
+python3 bench/bench.py --release v0.7.3
 ```
 
 On a dedicated machine, this privileged container runs throughput and
@@ -413,12 +411,12 @@ In v0.7.3 a WebSocket stays open when a `ctx.waitUntil()` task finishes
 before the upgrade response. See the [echo handler](docs/guides/use-websockets.md#important-inbound-behaviors)
 for the lifetime rules.
 
-On the **v0.7.3** (`4ea55c6c`) Linux build, one worker delivered 18,000 SSE
-events over 30 minutes. Its PSS rose 1 KiB between minutes 1 and 30
-(7,648 to 7,649 KiB). With 32 WebSockets open, the Host used
-49 file descriptors and returned to 17 after close. The
-[stability results](docs/reference/benchmarks.md#websocket-and-sse-stability)
-include the first echo run and all five repeats.
+On Linux at `4ea55c6c`, one worker delivered **18,000 SSE events in 30 minutes**.
+Its PSS rose from 7,648 to 7,649 KiB between minutes 1 and 30.
+
+With **32 WebSockets** open, the Host held 49 file descriptors. Closing
+the sockets brought the count back to 17. In a separate echo test, five
+runs of 80,000 frames reached a median of **39,408.9 frames/s**.
 
 <a href="https://rowanellis-113.github.io/workerlet/#stability">
   <picture>
@@ -428,7 +426,7 @@ include the first echo run and all five repeats.
   </picture>
 </a>
 
-[Raw receipt](docs/data/stability-v073.json) · [SSE soak test](tests/test_long_stream_sse_managed.mjs) · [WebSocket soak test](tests/test_long_stream_ws_managed.mjs) · [Interactive timeline ↗](https://rowanellis-113.github.io/workerlet/#stability)
+[Measurements](docs/data/stability-v073.json) · [Test conditions](docs/reference/benchmarks.md#websocket-and-sse-stability) · [Run the stream checks](docs/guides/run-tests.md#streaming-and-websockets) · [Interactive timeline ↗](https://rowanellis-113.github.io/workerlet/#stability)
 
 ## Architecture & C/C++ Embedding
 

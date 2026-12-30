@@ -229,5 +229,5 @@ for text conversion, `Blob` sends, close codes and `bufferedAmount`.
 [Web conformance](../web-conformance.md) records differences from the
 [frozen comparison](../../../tests/wpt/workerd-default-profile-v2.json).
 
-[Run the tests](../../guides/run-tests.md) · [Release evidence](../release-status.md) ·
+[Run the connection tests](../../guides/run-tests.md#streaming-and-websockets) · [Linux measurements](../benchmarks.md#websocket-delivery-and-cleanup) · [Release evidence](../release-status.md) ·
 [Original measurements](../../history/archives/2026-11-17/workerd-websocket-semantics.md.txt)

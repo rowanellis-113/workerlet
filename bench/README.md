@@ -1,22 +1,22 @@
 # Run workerlet benchmarks
 
-Run these commands from the repository root on Linux. Start with a short
-throughput test. The runner uses workerlet on your path or downloads and
-verifies the latest Linux release in `bench/.cache/`. It also tests
-reference runtimes it finds locally. For v0.7.3, [build the measured
-revision](../docs/guides/build-from-source.md#reproduce-the-linux-benchmark-revision)
-and add `--build-dir ./build-release` to the command.
+Run these commands from the repository root on Linux. For a short
+throughput test, select v0.7.3 explicitly. The runner verifies the
+download in `bench/.cache/` and looks for reference runtimes locally.
 
 ```sh
-python3 bench/bench.py
+python3 bench/bench.py --release v0.7.3
 ```
+
+Without `--release`, the runner looks for a local build or installation
+first and downloads the latest release if the binaries are missing.
 
 To compare the pinned runtimes, run all three standard lanes. Throughput
 and startup cover seven stacks. Density compares copies of one app on
 workerlet and workerd.
 
 ```sh
-python3 bench/bench.py --bootstrap-all --lanes all
+python3 bench/bench.py --release v0.7.3 --bootstrap-all --lanes all
 ```
 
 The default quick profile tests the 10K bundle at 512 MiB with 20
@@ -24,8 +24,9 @@ requests per warm copy. Add `--full` for 10K, 100K and 1M at 2 GiB with
 100 requests per warm copy. Both profiles check service PSS after traffic.
 Run [independent apps](#measure-independent-applications) separately.
 
-To measure your own [Release build](../docs/guides/build-from-source.md),
-select its directory and disable downloads.
+To measure a [local build](../docs/guides/build-from-source.md), replace
+`--release` with `--build-dir`. Use [`4ea55c6c`](../docs/guides/build-from-source.md#reproduce-the-linux-benchmark-revision)
+to match the source of the published Linux measurements.
 
 ```sh
 python3 bench/bench.py --build-dir ./build-release --lanes all --no-bootstrap
@@ -123,6 +124,9 @@ ctest --test-dir BUILD --no-tests=error --output-on-failure \
 The build creates `BUILD/benchmark-tools/loadgen` and `BUILD/cold-start`.
 The separate A/B tests in `tests/test_host_single_worker_ab_evidence.mjs`
 use `run-ab.sh` and fake components to check how the harness handles errors.
+
+For SSE and WebSockets, [run the stream checks](../docs/guides/run-tests.md#streaming-and-websockets)
+separately. The three standard lanes do not measure long connections.
 
 ## Compare builds
 

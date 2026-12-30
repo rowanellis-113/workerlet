@@ -71,6 +71,12 @@ try {
       ),
       'The independent app measurements keep their own source when the record changes',
     );
+    assert.ok(
+      (await page.locator('#stability-source').textContent()).includes(
+        status.performance.sourceCommit.slice(0, 8),
+      ),
+      'The stream tests keep their measured build when the record changes',
+    );
     const comparison = page.locator('#matched-table');
     await comparison.waitFor({ state: 'visible' });
     assert.equal(
@@ -152,6 +158,11 @@ try {
         };
       });
       const context = JSON.stringify({ width, ...metrics });
+      assert.equal(
+        await page.locator('#stability-table').evaluate((el) => el.scrollWidth - el.clientWidth),
+        0,
+        `Stream results overflow at ${width}px in ${theme} mode`,
+      );
       assert.equal(metrics.theme, theme, context);
       assert.equal(metrics.inner, width, context);
       assert.ok(metrics.viewport >= width - 30 && metrics.viewport <= width, context);

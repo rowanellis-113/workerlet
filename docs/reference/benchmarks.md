@@ -292,30 +292,55 @@ remain separate from the seven-stack results.
 
 ## WebSocket and SSE stability
 
-The [stability record](../data/stability-v073.json) covers the Linux managed
-Host on the `v0.7.3` (`4ea55c6c`) build (earlier [`v0.7.0` record](../data/stability-v070.json)). The SSE run sampled the same worker every 600 events
-and held the response open for five seconds after the final event. That test
-used `workerlet/app-v4` with a 2,700-second request timeout.
+The [v0.7.3 record](../data/stability-v073.json) uses the same Host and
+worker binaries as the Linux benchmarks at `4ea55c6c`. The tests measure
+three different things. PSS covers a process’s share of memory. The
+QuickJS heap covers live JavaScript allocations. File descriptors show
+whether the Host released sockets.
+
+### One SSE response over 30 minutes
+
+One worker delivered **18,000 events** at 100 ms intervals. The managed
+Host used `workerlet/app-v4` and a 2,700-second request timeout. The driver
+sampled both processes every 600 events, kept the response open for five
+seconds after the last event and verified the response digest.
+
+| Process PSS | Warm idle | Minute 1 | Minute 30, still open | After close |
+| --- | ---: | ---: | ---: | ---: |
+| Worker | 7,420 KiB | 7,648 KiB | 7,649 KiB | 7,649 KiB |
+| Host | 7,527 KiB | 7,550 KiB | 7,551 KiB | 7,551 KiB |
+
+Each process grew **1 KiB from minute 1 to minute 30**. That interval
+excludes the first minute. After close, worker PSS was 229 KiB above
+warm idle and Host PSS was 24 KiB above warm idle.
+
+### WebSocket delivery and cleanup
 
 | Test | While open | After completion |
 | --- | --- | --- |
-| 18,000 SSE events in 30 minutes | Minutes 1 to 30, worker PSS 7,648 → 7,649 KiB and Host PSS 7,550 → 7,551 KiB | Digest matched. Worker settled at 7,649 KiB and Host at 7,551 KiB. |
-| 80,000 WebSocket frames | Worker and Host PSS both changed by 0 KiB from frame 40,000 to 80,000 | Host descriptors returned to 17. |
-| 32 simultaneous WebSockets | 16,000 frames, worker PSS 8,271 KiB with all sockets open | Host descriptors 17 → 49 → 17. Worker stayed at 10. |
-| 150 clean closes and 50 resets | Repeated connection churn | Net descriptor change was zero in both processes. |
-| Paused TCP reader | The sender paused at 1,779 of 4,000 messages of 4 KiB each | All messages arrived after the reader resumed. |
-| Five Web Streams pipelines | 25 runs of 80,000 chunks. Maximum measured JS heap growth from 20k to 80k was 0 bytes. | The deliberate retention control detected 32,460,000 bytes. |
+| 80,000 echoes, half text and half binary | Worker and Host PSS each changed by 0 KiB from frame 40,000 to 80,000. | Host descriptors fell from 18 to 17. The worker held 10 throughout. |
+| 32 concurrent sockets | Each client exchanged 500 frames. Worker PSS was 8,271 KiB with all sockets open. | Host descriptors went from 17 to 49 and back to 17. |
+| 150 clean closes and 50 resets | The driver opened and closed 200 connections. | Neither process gained file descriptors. |
+| Paused TCP reader | The producer stalled after sending 1,779 of 4,000 messages of 4 KiB each. | The reader resumed and received all 4,000 messages in total. |
 
-The local and managed SSE tests each delivered all 80,000 chunks on
-one worker. Across the five Web Streams pipelines, the settled heap
-remained 5,320 to 24,981 bytes above the initial reading. The table
-reports growth while the streams were open.
+The first echo run supplied the memory samples and reached 39,408.9
+frames/s. Five additional runs ranged from **39,215.7 to 39,604.0 frames/s**,
+with a median of **39,408.9 frames/s**.
+The Node.js 24.14.0 driver includes connection setup, close and a 300 ms
+wait. The [v0.7.0 median](../data/stability-v070.json) was 38,647.3 frames/s,
+about 2% lower.
 
-The first WebSocket echo run measured **39,408.9 frames/s**. Five additional
-runs ranged from **39,215.7 to 39,604.0**, with a median of **39,408.9**
-versus **38,647.3** for `v0.7.0` (+2.0%). The Node.js 24.14.0
-driver includes setup, close and a 300 ms wait. The first run supplies
-the memory timeline. The repeat median describes throughput.
+### Web Streams and SSE delivery
+
+Across five pipelines and five runs per pipeline, the largest measured
+increase in live JS heap between chunks 20,000 and 80,000 was **0 bytes**.
+After completion, the heap remained 5,320 to 24,981 bytes above its
+initial reading. A control that deliberately retained chunks grew by
+32,460,000 bytes over the same 20,000-to-80,000 interval.
+
+The local and managed SSE delivery tests each received all 80,000 chunks
+on a single worker. [Run these checks](../guides/run-tests.md#streaming-and-websockets)
+separately from the timed SSE measurement.
 
 ## Evidence and replay
 
@@ -328,9 +353,11 @@ the memory timeline. The repeat median describes throughput.
 - The [archive index](../../perf-site/archive-index.json) lists the three
   bundles for each verified record. [Replay them locally](../../perf-site/README.md#restore-and-independently-check-an-existing-point)
   to check the results without rerunning workloads.
+- The [stability record](../data/stability-v073.json) contains the timed
+  SSE samples, stream heap readings and WebSocket results. The three
+  archives do not include these tests.
 - The [independent app trials](../data/app-density-v073.json) have their own
-  [replay command](../../bench/app-density.md#run-and-replay). The three
-  archives exclude these trials.
+  [replay command](../../bench/app-density.md#run-and-replay).
 - Choose an earlier record in the [interactive charts](https://rowanellis-113.github.io/workerlet/)
   to see its original measurements and inputs. Independent app and stability
   charts retain their own version labels.
@@ -338,19 +365,20 @@ the memory timeline. The repeat median describes throughput.
 ## Reproducing Benchmarks Locally
 
 For a quick comparison on Linux, run the CLI from the repository root.
-The first command uses a local installation or downloads the latest release
-into `bench/.cache/`. The second adds the pinned runtimes, cold start and
+The first command downloads and verifies v0.7.3 in `bench/.cache/`.
+The second adds the pinned reference runtimes, cold start and
 single-application pools. To measure different apps under traffic, run
 [the independent app benchmark](../../bench/app-density.md#run-and-replay) separately.
 
 ```sh
-python3 bench/bench.py
-python3 bench/bench.py --bootstrap-all --lanes all
+python3 bench/bench.py --release v0.7.3
+python3 bench/bench.py --release v0.7.3 --bootstrap-all --lanes all
 ```
 
 The quick density profile uses the 10K fixture, 512 MiB of service PSS
 and 20 requests per warm copy. For all three sizes, 2 GiB and 100 requests
-per warm copy, use `--full`. To test the current checkout, select its build directory.
+per warm copy, use `--full`. For a local build, replace `--release` with
+`--build-dir`. The CLI rejects combining the two.
 
 ```sh
 python3 bench/bench.py --build-dir ./build-release --lanes all --full

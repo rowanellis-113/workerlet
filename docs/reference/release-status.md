@@ -12,7 +12,11 @@ Use the same tag for the SDK, Docker images and source checkout.
 | Debug an application | `workerlet:v0.7.3` | [Docker with Chrome DevTools](../guides/run-application.md#debug-with-chrome-devtools-ghcriorowanellis-113workerlet) |
 | Measure local performance | `workerlet-bench:v0.7.3` | [Run the benchmarks](benchmarks.md#reproducing-benchmarks-locally) |
 | Inspect the Linux measurements | v0.7.3 at `4ea55c6c` | [Startup, memory and throughput](benchmarks.md) |
-| Check the extended SSE and WebSocket run | v0.7.3 at `4ea55c6c` | [Stability measurements](benchmarks.md#websocket-and-sse-stability) |
+| Check long connections | v0.7.3 at `4ea55c6c` | [SSE memory and WebSocket cleanup](benchmarks.md#websocket-and-sse-stability) · [Local tests](../guides/run-tests.md#streaming-and-websockets) |
+
+The Linux benchmarks and stream tests used one local Release build with LTO.
+The [stability record](../data/stability-v073.json) identifies the Host
+and worker by SHA-256. Check the SDK you install separately.
 
 ## Verify the published build
 

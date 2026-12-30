@@ -439,14 +439,37 @@ try {
       }
     }
   }
-  assert.match(elements.get('stability-sse-chart').innerHTML, /<svg/);
+  const stability = dataContext.window.WORKERLET_PERF_STABILITY;
+  assert.equal(stability.commit, acceptedPoint.git.commit);
+  const { sse30m, websocket } = stability;
+  const echoMedian = websocket.echoRepeats[stability.version].medianFramesPerSec.toLocaleString(
+    'en-US',
+    { minimumFractionDigits: 1 },
+  );
+  for (const page of [guide, readme, notes]) {
+    for (const value of [
+      sse30m.totalEvents,
+      sse30m.workerPssOpen1mKiB,
+      sse30m.workerPssOpen30mKiB,
+    ]) {
+      assert.ok(page.includes(value.toLocaleString('en-US')), 'Missing SSE measurement ' + value);
+    }
+    assert.ok(page.includes(echoMedian + ' frames/s'));
+  }
+  const sseChart = elements.get('stability-sse-chart').innerHTML;
+  assert.match(sseChart, /<svg/);
+  assert.doesNotMatch(sseChart, /post-EOF/);
+  const afterClose = sse30m.timeline.at(-1);
+  for (const value of [afterClose.workerPssKiB, afterClose.hostPssKiB]) {
+    assert.ok(elements.get('stability-table').innerHTML.includes(value.toLocaleString('en-US')));
+  }
   assert.match(elements.get('stability-stream-chart').innerHTML, /<svg/);
   assert.match(elements.get('stability-table').innerHTML, /30-Min Managed SSE Soak/);
   assert.match(elements.get('stability-table').innerHTML, /80k WebSocket Duplex Echo/);
   assert.match(elements.get('hero-kpis').innerHTML, /62\.76 ms/);
   assert.doesNotMatch(elements.get('hero-kpis').innerHTML, /Leanest/);
-  assert.match(elements.get('stability-table').innerHTML, /39,408\.9/);
-  assert.match(elements.get('stability-kpis').innerHTML, /39,408\.9/);
+  assert.ok(elements.get('stability-table').innerHTML.includes(echoMedian));
+  assert.ok(elements.get('stability-kpis').innerHTML.includes(echoMedian));
   assert.equal(elements.get('matched-comparison').hidden, true);
   assert.equal(elements.get('matched-table').innerHTML, '');
   const { runtime } = dataContext.window.WORKERLET_SITE_STATUS;

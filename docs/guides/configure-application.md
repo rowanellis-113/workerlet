@@ -420,6 +420,12 @@ and integers for counts. These settings apply per app unless noted.
 | `request.tailTimeout` | Time for `ctx.waitUntil()` after the response | Up to 30s. Use `"0s"` to disable tail work. |
 | `pool.queueRequests` and `pool.queueTimeout` | Number of waiting requests and how long they may wait | Separate from the worker request deadline |
 
+For a long SSE response, set `request.timeout` to cover the whole stream.
+If the Host sets `maximums.request.timeout`, the app must stay within it.
+The [30-minute test](../reference/benchmarks.md#websocket-and-sse-stability)
+used `"2700s"` (45 minutes). `request.tailTimeout` only covers background
+work after the response ends.
+
 For a **fixed pool**, set `pool.workers` to the number of workers you need.
 Local `--workers 2` overrides the pool with two workers within the Host limit.
 

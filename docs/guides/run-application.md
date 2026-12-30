@@ -120,14 +120,14 @@ docker run --rm -it --network workerlet-dev `
     --app-dir /app --listen 0.0.0.0:8080 --strict-sandbox off --inspect-brk on
 ```
 
-Then open `chrome://inspect` in Chrome/Edge and attach to `127.0.0.1:9229`.
-On Linux with `--network=host`, omit `WORKERLET_CONTAINER_INSPECT_BRIDGE` so
-`workerlet` stays strictly loopback-only with no relay. When opting in to
-`WORKERLET_CONTAINER_INSPECT_BRIDGE=1`, isolate the container on a dedicated bridge
-without untrusted peer containers and bind port `9229` strictly to `127.0.0.1`
-on the host; see
-[Single-Worker Developer CDP Debugger](../design/debugger/single-worker-cdp.md)
-for all `--inspect*` flags and Binding target options.
+Open `chrome://inspect` and add `127.0.0.1:9229` under **Configure**.
+Attach to the worker and resume execution. `--inspect-brk on` pauses at
+startup. Use `--inspect on` to start serving requests before you attach.
+
+Keep the debugger bridge private and publish port 9229 only on loopback.
+If you use `--network=host` on Linux, omit `WORKERLET_CONTAINER_INSPECT_BRIDGE`
+so the inspector listens on loopback without a relay. See
+[Debugger options](../design/debugger/single-worker-cdp.md) for Binding targets.
 
 ## Troubleshooting
 

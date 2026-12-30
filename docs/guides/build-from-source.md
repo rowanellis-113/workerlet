@@ -72,9 +72,11 @@ cd workerlet
 
 ### Reproduce the Linux benchmark revision
 
-The [Linux measurements](../reference/benchmarks.md) used commit
-`4ea55c6c`. For that comparison, start in an empty directory and run
-this block instead of the tagged checkout above.
+The [Linux benchmarks](../reference/benchmarks.md) and [stream tests](../reference/benchmarks.md#websocket-and-sse-stability)
+used the same binaries at `4ea55c6c`. To match the source, start in an
+empty directory and run this block instead of the tagged checkout.
+Check the [build settings](../reference/benchmarks.md#latest-accepted-record-workerlet-perf-lane-v5)
+before comparing results.
 
 ```sh
 git init workerlet

@@ -20,9 +20,11 @@ use one policy across systems and supply local paths at startup.
 
 ## New in v0.7.3
 
-- **Request lifetime.** A settled `waitUntil()` task can finish before a
-  [WebSocket upgrade](docs/guides/use-websockets.md#important-inbound-behaviors).
-  Cancellation and timeouts release request slots for reuse.
+- **Request lifetime.** If a `ctx.waitUntil()` task finishes before a
+  [WebSocket upgrade](docs/guides/use-websockets.md#important-inbound-behaviors),
+  the socket stays open. Cancellation and timeouts release request slots.
+- **Long connections.** The [Linux measurements](docs/reference/benchmarks.md#websocket-and-sse-stability)
+  track memory during a 30-minute SSE response and descriptor counts after WebSockets close.
 - **npm apps.** [Node timer handles, async hooks, stream adapters and compression](docs/guides/use-nodejs-compat.md#nodejs-changes-in-v073)
   use the existing flag. We test [npm bundles and upstream APIs](docs/guides/run-tests.md#nodejs-compatibility) separately.
 - **Deployment.** [On-demand modules](docs/design/runtime/nodejs-compat.md#startup-and-memory)

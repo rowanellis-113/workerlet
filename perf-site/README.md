@@ -57,7 +57,7 @@ Three panels have their own scope.
 | --- | --- |
 | Independent apps | Fixed v0.7.3 run at `4ea55c6c`. The [16 trials](../docs/data/app-density-v073.json) measure 32, 128 and 256 apps. The dashed lines are estimates. |
 | Fixed-bundle throughput | Select v0.7.0 at `2a1a5f8f` to compare two builds using the same Hono bundle. |
-| Stability | Fixed v0.7.3 SSE and WebSocket runs at `4ea55c6c`, visible across all records. The chart separates the first echo run and five repeats. |
+| Stability | The [v0.7.3 tests](../docs/reference/benchmarks.md#websocket-and-sse-stability) use the same binaries at `4ea55c6c`. The first echo run supplies memory samples. Five more runs supply the throughput median. |
 
 [Refresh the app chart](../bench/app-density.md#refresh-the-charts) with
 a full run using the same binaries as the density test.
@@ -103,10 +103,16 @@ maps original files to the GitHub Release downloads. See the
 [archive contract](../bench/perf-evidence.md#compressed-publication-transport)
 for extraction limits and checksum rules.
 
-The archive replay excludes independent app trials. Use
-[`app-density.py --verify`](../bench/app-density.md#run-and-replay) to
-check the original observations. The documentation checks above rebuild
-the curves from the [trial summaries](../docs/data/app-density-v073.json).
+The archive replay excludes the stability tests and independent app trials.
+
+- **Streams.** The [stability record](../docs/data/stability-v073.json)
+  supplies the SSE timeline, heap samples and WebSocket results. The chart
+  shows memory during delivery. The table includes the readings after
+  close. [Run the local checks](../docs/guides/run-tests.md#streaming-and-websockets)
+  to verify delivery and cleanup.
+- **Apps.** Use [`app-density.py --verify`](../bench/app-density.md#run-and-replay)
+  to check the original observations. The documentation checks rebuild
+  the curves from the [trial summaries](../docs/data/app-density-v073.json).
 
 Before publishing, run the browser check with `playwright-core` and Chrome
 installed. It checks example line lengths and page width in both themes.

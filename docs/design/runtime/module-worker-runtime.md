@@ -165,6 +165,7 @@ post-update count before scheduling another request.
 
 - [Entry and context](../../../tests/test_module_worker_entry_ctx.cc)
 - [Task admission, settlement and cancellation](../../../tests/test_module_worker_tail_lifecycle.cc)
+- [Check a 101 upgrade with settled and delayed tasks](../../guides/run-tests.md#check-an-upgrade-with-background-work)
 - [Host scheduling and idle detection](../../../tests/test_module_worker_host_lifecycle.cc)
 - [Wire format and ABI](../../../tests/test_module_worker_wire_abi.cc)
 

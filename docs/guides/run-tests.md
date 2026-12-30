@@ -43,7 +43,7 @@ The offline `benchmark_app_density` test checks the runner with fixtures.
 
 ## Node.js compatibility
 
-Use the [v0.7.3 checkout](build-from-source.md#build-the-v073-candidate) with `BUILD_TESTING=ON`. The
+Use the [v0.7.3 checkout](build-from-source.md#build-v073) with `BUILD_TESTING=ON`. The
 commands below assume `build-release` and the repository's locked npm
 dependencies. Use Node.js 24.14.0 to match CI.
 

@@ -1,9 +1,9 @@
 # Getting started
 
-Run one app at `127.0.0.1:8080` with the [v0.7.3 candidate](build-from-source.md#build-the-v073-candidate)
-or [published SDK](install-packages.md). The example needs two files.
-Check `workerlet --version` and `workerlet-core --version` before starting.
-Use executables from the same build.
+Run one app at `127.0.0.1:8080` with the [v0.7.3 SDK](install-packages.md)
+or [build v0.7.3 from source](build-from-source.md#build-v073). The example
+needs two files. Check that `workerlet --version` and `workerlet-core --version`
+both report `0.7.3` before starting.
 
 For several apps on one listener, use [managed mode](deploy-managed.md).
 For local debugging, use the [Docker image](#debug-with-chrome-devtools-ghcriorowanellis-113workerlet).
@@ -90,10 +90,10 @@ The Docker debugger below disables strict mode. Use it only with trusted code.
 
 ## Debug with Chrome DevTools (`ghcr.io/rowanellis-113/workerlet`)
 
-The published SDK has the inspector disabled. To debug v0.7.3, [build
-with CDP](build-from-source.md#optional-single-worker-cdp-debugger).
-The commands below use the published v0.7.2 image. Stop the previous Host
-and start Docker from your app directory. Publish both ports on loopback.
+The v0.7.3 Docker image includes the inspector. Stop the previous Host
+and run Docker from your app directory. Publish both ports on loopback.
+For native debugging, [build with CDP](build-from-source.md#optional-single-worker-cdp-debugger).
+The SDK ships with the inspector disabled.
 
 Create the dedicated `workerlet-dev` network once. Skip the first command
 if you already created it.
@@ -105,7 +105,7 @@ docker network create workerlet-dev
 docker run --rm -it --network workerlet-dev -u "$(id -u):$(id -g)" \
   -e WORKERLET_CONTAINER_INSPECT_BRIDGE=1 \
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:9229:9229 \
-  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.2 \
+  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.3 \
   --app-dir /app --listen 0.0.0.0:8080 --strict-sandbox off --inspect-brk on
 ```
 
@@ -116,7 +116,7 @@ docker network create workerlet-dev
 docker run --rm -it --network workerlet-dev `
     -e WORKERLET_CONTAINER_INSPECT_BRIDGE=1 `
     -p 127.0.0.1:8080:8080 -p 127.0.0.1:9229:9229 `
-    -v "${PWD}:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.2 `
+    -v "${PWD}:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.3 `
     --app-dir /app --listen 0.0.0.0:8080 --strict-sandbox off --inspect-brk on
 ```
 

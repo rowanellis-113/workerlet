@@ -449,9 +449,14 @@ try {
   assert.match(elements.get('stability-kpis').innerHTML, /38,647\.3/);
   assert.equal(elements.get('matched-comparison').hidden, true);
   assert.equal(elements.get('matched-table').innerHTML, '');
-  const { stable } = dataContext.window.WORKERLET_SITE_STATUS;
+  const { runtime } = dataContext.window.WORKERLET_SITE_STATUS;
+  const tag = 'v' + runtime.version;
   assert.ok(
-    elements.get('release-context').innerHTML.includes(`href="${stable.url}">${stable.tag}</a>`),
+    elements
+      .get('release-context')
+      .innerHTML.includes(
+        `href="https://github.com/rowanellis-113/workerlet/releases/tag/${tag}">${tag}</a>`,
+      ),
   );
   assert.match(
     elements.get('release-context').innerHTML,

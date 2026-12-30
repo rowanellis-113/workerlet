@@ -5,10 +5,9 @@ If an npm dependency imports `node:buffer`, `node:stream` or another
 that app. Bundle the package before deployment. QuickJS-Turbo runs the
 bundle inside the worker process.
 
-The Base64 and Hono examples work with the [published SDK](install-packages.md)
-and the [v0.7.3 candidate](build-from-source.md#build-the-v073-candidate).
-For Brotli, Zstandard or Node timer handles, run `workerlet --version`
-and `workerlet-core --version` first. Both should report `0.7.3`.
+Use the [v0.7.3 SDK](install-packages.md) for all examples, including
+Brotli and Node timer handles. Check that `workerlet --version` and
+`workerlet-core --version` both report `0.7.3`.
 
 ## Run a Worker
 
@@ -151,10 +150,10 @@ For upstream coverage, [run the Node.js test suite](run-tests.md#nodejs-compatib
 The npm tests check complete bundles. The upstream tests exercise individual
 APIs inside the worker.
 
-## What changes in a source build
+## Node.js changes in v0.7.3
 
 v0.7.3 uses the same `nodejs_compat` flag. Keep your compatibility date.
-Check these behaviors when updating an app from v0.7.2.
+Check these behaviors when updating an existing app.
 
 | API | What to check |
 | --- | --- |
@@ -185,7 +184,7 @@ export default {
 };
 ```
 
-Restart the source-built Host. In another terminal, use curl with Brotli
+Restart the Host. In another terminal, use curl with Brotli
 support to request and decode the response.
 
 ```sh
@@ -228,9 +227,8 @@ accepts bare names such as `buffer`.
 
 `process.getBuiltinModule(name)` returns `undefined` for an unavailable
 module. `module.isBuiltin(name)` also recognizes reserved names. Test the
-operation you need on the build you ship. For example, v0.7.2 exports
-`createBrotliCompress` as a function but calling it throws
-`ERR_ZLIB_UNSUPPORTED`.
+operation you need on the build you ship. For example, run the
+[Brotli example](#stream-a-brotli-response) to check compression end to end.
 
 ## Port a fetch listener
 

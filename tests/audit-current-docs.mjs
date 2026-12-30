@@ -537,7 +537,7 @@ const profileV2 = JSON.parse(
 );
 assert.equal(currentStatus.developmentBranch, 'main');
 assert.equal(currentStatus.stable.channel, 'stable');
-assert.equal(currentStatus.stable.tag, 'v0.7.2');
+assert.equal(currentStatus.stable.tag, `v${currentStatus.stable.runtimeVersion}`);
 assert.equal(currentStatus.stable.draft, false);
 assert.equal(currentStatus.stable.prerelease, false);
 assert.equal(currentStatus.stable.githubLatest, true);
@@ -546,22 +546,21 @@ assert.equal(currentStatus.githubLatest.tag, currentStatus.stable.tag);
 const { repository } = JSON.parse(
   await readFile(path.join(root, 'docs/data/release-status.json'), 'utf8'),
 );
-const targetVersion = currentStatus.stable.runtimeVersion;
-const targetTag = currentStatus.stable.tag;
-assert.equal(targetTag, `v${targetVersion}`);
+// The installation guide ships in the SDK before its GitHub release exists.
+const targetVersion = currentStatus.runtime.version;
+const targetTag = `v${targetVersion}`;
 assert.ok(platformContract.includes(`workerlet ${currentStatus.runtime.version}`));
 const targetReleaseUrl = `https://github.com/${repository}/releases/tag/${targetTag}`;
 const releaseDownloadBase = `https://github.com/${repository}/releases/download/${targetTag}`;
 const installerUrl = `${releaseDownloadBase}/install.sh`;
-const sdkTag = `v${currentStatus.runtime.version}`;
 assert.ok(readme.includes('](docs/guides/install-packages.md)'));
 assert.ok(readme.includes('](docs/guides/build-from-source.md)'));
 const sdkHeader = await readFile(path.join(root, 'include/workerlet/runtime.h'), 'utf8');
 const abiVersion = sdkHeader.match(/^#define WORKERLET_ABI_VERSION (\d+)u$/m)[1];
-assert.ok(readme.includes(`The ${sdkTag} SDK uses C ABI v${abiVersion}.`));
+assert.ok(readme.includes(`The ${targetTag} SDK uses C ABI v${abiVersion}.`));
 const embeddingApi = documents.get('docs/reference/embedding-api.md');
 assert.ok(
-  embeddingApi.includes(`The ${sdkTag} SDK uses ABI v${abiVersion},`),
+  embeddingApi.includes(`The ${targetTag} SDK uses ABI v${abiVersion},`),
   `docs/reference/embedding-api.md banner must match WORKERLET_ABI_VERSION=${abiVersion}`,
 );
 assert.ok(
@@ -574,16 +573,8 @@ assert.ok(
 );
 const installGuide = documents.get('docs/guides/install-packages.md');
 assert.ok(
-  installGuide.includes(`| Official release (\`Latest\`) | [${targetTag}](${targetReleaseUrl}) |`),
-  `docs/guides/install-packages.md must identify ${targetTag} as Official release (Latest)`,
-);
-assert.ok(
-  installGuide.includes(`\`${currentStatus.stable.sourceCommit}\``),
-  `docs/guides/install-packages.md must record the qualified commit for ${currentStatus.stable.tag}`,
-);
-assert.ok(
-  installGuide.includes(`Current official release (\`${targetTag}\`):`),
-  `docs/guides/install-packages.md install section must advertise ${targetTag}`,
+  installGuide.includes(`[${targetTag}](${targetReleaseUrl})`),
+  `docs/guides/install-packages.md must link to the ${targetTag} SDK`,
 );
 const archivePrefix = 'workerlet';
 const repoEnvVar = 'WORKERLET_REPO';
@@ -632,12 +623,24 @@ for (const archiveName of [
     `docs/guides/install-packages.md must list release archive ${archiveName}`,
   );
 }
-for (const [, version] of installGuide.matchAll(/releases\/(?:download|tag)\/(v[\d.]+)/g)) {
-  assert.equal(version, targetTag, 'Every installation link must select the verified release');
+for (const [name, page] of [
+  ['README.md', readme],
+  ['perf-site/index.html', perfIndex],
+  ['bench/README.md', documents.get('bench/README.md')],
+  ['docs/guides/install-packages.md', installGuide],
+  ['docs/guides/run-application.md', documents.get('docs/guides/run-application.md')],
+  ['docs/reference/benchmarks.md', performanceGuide],
+]) {
+  const images = [...page.matchAll(/ghcr\.io\/rowanellis-113\/workerlet(?:-bench)?:([\w.-]+)/g)];
+  assert.ok(images.length, `${name} must include a versioned image`);
+  for (const [, tag] of images) assert.equal(tag, targetTag, `${name} image version`);
+  for (const [, tag] of page.matchAll(/workerlet\/releases\/(?:download|tag)\/(v[\d.]+)/g)) {
+    assert.equal(tag, targetTag, `${name} download version`);
+  }
 }
 const buildFromSourceGuide = documents.get('docs/guides/build-from-source.md');
 assert.ok(
-  buildFromSourceGuide.includes('git clone --recurse-submodules') &&
+  buildFromSourceGuide.includes(`git clone --recurse-submodules --branch ${targetTag}`) &&
     buildFromSourceGuide.includes('--branch <tag>'),
   'The source guide must explain how to clone submodules and select a release tag',
 );
@@ -724,7 +727,7 @@ assert.equal(currentStatus.checkout.releaseQualificationInherited, false);
 assert.equal(currentStatus.runtime.version, '0.7.3');
 assert.equal(
   currentStatus.runtime.sourceScope,
-  `qualified stable interface baseline (${targetTag}); current checkout has declared vendor, build, and runtime changes`,
+  `qualified stable interface baseline (${currentStatus.stable.tag}); current checkout has declared vendor, build, and runtime changes`,
 );
 assert.equal(currentStatus.conformance.referenceProfile, profileV2.id);
 assert.deepEqual(

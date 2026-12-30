@@ -6,7 +6,7 @@
 
 [![Testing](https://github.com/rowanellis-113/workerlet/actions/workflows/testing-validity.yml/badge.svg)](https://github.com/rowanellis-113/workerlet/actions/workflows/testing-validity.yml)
 [![Formatting](https://github.com/rowanellis-113/workerlet/actions/workflows/format.yml/badge.svg)](https://github.com/rowanellis-113/workerlet/actions/workflows/format.yml)
-[![workerlet v0.7.3 candidate](https://img.shields.io/badge/workerlet-v0.7.3_candidate-2563eb)](release-notes/v0.7.3.md)
+[![workerlet v0.7.3](https://img.shields.io/badge/workerlet-v0.7.3-2563eb)](release-notes/v0.7.3.md)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-perf--site-10b981)](https://rowanellis-113.github.io/workerlet/)
 [![C ABI](https://img.shields.io/badge/C_ABI-v8-0f766e)](docs/reference/embedding-api.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -38,10 +38,9 @@ Run user scripts and AI-generated JavaScript on your own servers.
 
 ## Quick Start
 
-Start in an empty directory on Linux, macOS or WSL. This Docker example
-uses the [published v0.7.2 image](docs/guides/install-packages.md).
-To try [v0.7.3](release-notes/v0.7.3.md), [build the candidate](docs/guides/build-from-source.md#build-the-v073-candidate)
-and run the same files with the native Host below.
+Start in an empty directory on Linux, macOS or WSL. Run the Docker
+example below or [install the v0.7.3 SDK](docs/guides/install-packages.md)
+and use the same two files with the native Host.
 
 ```sh
 cat > workerlet.json <<'JSON'
@@ -60,7 +59,7 @@ JS
 
 docker run --rm -it -u "$(id -u):$(id -g)" \
   -p 127.0.0.1:8080:8080 \
-  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.2 \
+  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.3 \
   --app-dir /app --listen 0.0.0.0:8080 --ready-fd 1
 ```
 
@@ -114,7 +113,7 @@ docker network create workerlet-dev 2>/dev/null || true
 docker run --rm -it --network workerlet-dev -u "$(id -u):$(id -g)" \
   -e WORKERLET_CONTAINER_INSPECT_BRIDGE=1 \
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:9229:9229 \
-  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.2 \
+  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.3 \
   --app-dir /app --listen 0.0.0.0:8080 --strict-sandbox off --inspect on
 ```
 
@@ -277,14 +276,14 @@ In another terminal, run `curl -fsS http://127.0.0.1:8080/`. Expect `d29ya2VybGV
 
 **New in v0.7.3.** Use [Brotli or Zstandard](docs/guides/use-nodejs-compat.md#stream-a-brotli-response)
 to compress a response. Global timers now return Node `Timeout` handles
-when the flag is on. Check the [porting notes](docs/guides/use-nodejs-compat.md#what-changes-in-a-source-build)
+when the flag is on. Check the [porting notes](docs/guides/use-nodejs-compat.md#nodejs-changes-in-v073)
 for stream defaults, async hooks and key generation.
 
 [Bundle TypeScript](docs/guides/use-nodejs-compat.md#bundle-a-typescript-app) · [Port a fetch listener](docs/guides/use-nodejs-compat.md#port-a-fetch-listener) · [Check Node.js test coverage](docs/guides/run-tests.md#nodejs-compatibility)
 
 ## Benchmarks
 
-We measured the [v0.7.3 candidate](docs/reference/benchmarks.md) at `4ea55c6c`
+We measured a [Linux build of v0.7.3](docs/reference/benchmarks.md) at `4ea55c6c`
 on WSL2 Linux with the strict sandbox on and `nodejs_compat` off.
 
 ### Independent application density
@@ -349,7 +348,7 @@ quick throughput check.
 
 ```sh
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:latest --lanes all --full
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.3 --lanes all --full
 ```
 
 [Check the current inputs](docs/reference/benchmarks.md#current-benchmark-inputs)

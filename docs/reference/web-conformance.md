@@ -214,7 +214,7 @@ For example, `stream` covers Web Streams adapters and stream consumers.
 | Skipped at runtime | 5 | Memory requirements, DES3 wrap, a Windows-only test, TTY support and Intl. |
 | Expected limit rejection | 4 | Two deep async stacks and two oversized Buffer cases. Each must fail with a recognized limit error. |
 
-We ran these tests on Linux with the [v0.7.3 candidate](https://github.com/rowanellis-113/workerlet/commit/4ea55c6cbfc5b74bc9f62a61466f31ceb11cfbf5)
+We ran these tests on Linux with the [v0.7.3 test build](https://github.com/rowanellis-113/workerlet/commit/4ea55c6cbfc5b74bc9f62a61466f31ceb11cfbf5)
 at `4ea55c6c`. The runner counts the four expected limit errors under
 `fail` and verifies each cause. No unexpected failures occurred. This run
 does not cover macOS, Windows or distributed binaries.
@@ -232,7 +232,7 @@ The table below covers the [Node compatibility contract](../design/runtime/nodej
 with `nodejs_compat` enabled. The [worker regression suite](../../tests/test_nodejs_compat.cc)
 checks request isolation and resource limits alongside the upstream groups.
 
-| Contract | Published v0.7.2 | v0.7.3 candidate | Permanent check |
+| Contract | Published v0.7.2 | v0.7.3 | Permanent check |
 | --- | --- | --- | --- |
 | Global timers | Numeric IDs | `Timeout` handles support `ref()`, `unref()`, `refresh()` and numeric conversion. Web-only handlers keep numeric IDs. | `TIMER-ISO-01` and `timers` |
 | Node streams | 16 KiB byte high-water mark. A bare `Transform` forwarded input. | 64 KiB. Supply a transform or use `PassThrough`. Adapters handle BYOB reads. | `PROTO-ISO-01` and `stream` |

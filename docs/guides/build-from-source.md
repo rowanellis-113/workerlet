@@ -1,11 +1,8 @@
 # Build workerlet from source
 
-Build v0.7.3 to use the [new Node.js APIs](use-nodejs-compat.md#what-changes-in-a-source-build)
-and the [WebSocket upgrade fix](use-websockets.md#important-inbound-behaviors).
-The commands below pin the revision used for the Linux benchmarks.
-For ready-to-run binaries, [install the published SDK](install-packages.md).
-Windows users can follow the [MSVC instructions](build-on-windows.md)
-after selecting a revision.
+Use the v0.7.3 tag to build the Host and worker together. For ready-to-run
+binaries, [install the SDK](install-packages.md). On Windows, follow the
+[MSVC instructions](build-on-windows.md) after selecting a revision.
 
 CMake builds zlib, Brotli and Zstandard from `vendor/` for `node:zlib`.
 No system codecs are required. The Host still needs the networking
@@ -62,10 +59,22 @@ See [testing](run-tests.md) and the
 
 ## 1. Prepare a Checkout
 
-### Build the v0.7.3 candidate
+### Build v0.7.3
 
-Use a new directory. Fetch the measured revision, then check out the
-engine versions it records. Both the Host and worker should report `0.7.3`.
+Clone the release tag with both engine submodules. Use `--branch <tag>`
+to select a different release.
+
+```sh
+git clone --recurse-submodules --branch v0.7.3 \
+  https://github.com/rowanellis-113/workerlet.git
+cd workerlet
+```
+
+### Reproduce the Linux benchmark revision
+
+The [Linux measurements](../reference/benchmarks.md) used commit
+`4ea55c6c`. For that comparison, start in an empty directory and run
+this block instead of the tagged checkout above.
 
 ```sh
 git init workerlet
@@ -75,17 +84,6 @@ git fetch origin 4ea55c6cbfc5b74bc9f62a61466f31ceb11cfbf5
 git checkout --detach FETCH_HEAD
 git submodule update --init --recursive
 git rev-parse HEAD
-```
-
-### Build a published tag
-
-To reproduce the source of a published SDK, use `--branch <tag>` in a
-fresh directory. This example selects the current [official release](install-packages.md).
-
-```sh
-git clone --recurse-submodules --branch v0.7.2 \
-  https://github.com/rowanellis-113/workerlet.git
-cd workerlet
 ```
 
 ### Prepare the dependencies

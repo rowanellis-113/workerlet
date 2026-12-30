@@ -21,9 +21,11 @@ const guide = readFileSync(
   new URL('../docs/guides/build-from-source.md', import.meta.url),
   'utf8',
 ).replaceAll('\r\n', '\n');
-const checkout = guide.match(/```sh\n(git init workerlet\n[\s\S]*?)\n```/);
-assert.ok(checkout, 'The build guide must include the candidate checkout commands');
-assert.ok(checkout[1].includes('git fetch origin ' + status.performance.sourceCommit));
+const tag = 'v' + status.runtime.version;
+const checkout = guide.match(/```sh\n(git clone --recurse-submodules\b[\s\S]*?)\n```/);
+assert.ok(checkout, 'The build guide must include the release checkout commands');
+assert.ok(checkout[1].includes('--branch ' + tag));
+assert.ok(guide.includes('git fetch origin ' + status.performance.sourceCommit));
 const browser = await chromium.launch({ executablePath, headless: true });
 try {
   for (const width of [320, 375, 390, 431, 1280]) {
@@ -42,7 +44,7 @@ try {
     await page.goto(pathToFileURL(resolve(index)).href);
     for (const [tab, command] of [
       ['manual', checkout[1]],
-      ['docker', 'docker pull ghcr.io/rowanellis-113/workerlet:' + status.stable.tag],
+      ['docker', 'docker pull ghcr.io/rowanellis-113/workerlet:' + tag],
     ]) {
       await page.locator('#hero-inst-' + tab).click();
       assert.equal(await page.locator('#install-cmd').textContent(), command);

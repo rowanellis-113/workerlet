@@ -30,15 +30,16 @@ reports readiness before the first deployment.
   features independently of the selected benchmark.
 - **Check which runtime ran the code.** The charts compare standalone
   Node.js v26.15.1 with a Web-only worker. The Node.js examples run inside
-  workerlet. v0.7.2 and v0.7.3 both run the Base64 handler. For Brotli, use the
-  [v0.7.3 candidate](../docs/guides/build-from-source.md#build-the-v073-candidate). The [v24.14.0 test selection](../docs/reference/web-conformance.md#nodejs-test-coverage)
+  workerlet. Use the [v0.7.3 SDK](../docs/guides/install-packages.md)
+  for both the Base64 and Brotli examples.
+  The [v24.14.0 test selection](../docs/reference/web-conformance.md#nodejs-test-coverage)
   measures API behavior and reports skips and limit checks separately.
 
 ## What the default record measures
 
 | Input | Recorded value |
 | --- | --- |
-| Source | workerlet 0.7.3 candidate, `4ea55c6c`, 2026-12-30 UTC |
+| Source | workerlet 0.7.3, `4ea55c6c`, 2026-12-30 UTC |
 | Build | WSL2 Linux, CPUs 0–3, local Release with LTO, debugger and mimalloc off |
 | Engine | txiki.js v26.11.0 and QuickJS-Turbo v0.18.0-turbo.4 at `c5b166d0` |
 | Worker | Strict Linux sandbox, Web APIs, `nodejs_compat` off |

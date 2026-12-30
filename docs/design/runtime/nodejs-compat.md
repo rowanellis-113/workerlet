@@ -173,7 +173,7 @@ with an empty flag list. In workerlet, the date alone never enables Node APIs.
 | `FetchEvent.passThroughOnException()` | Return an explicit response on failure. workerlet has no implicit upstream origin. |
 | `process.version` and Web globals | `process.version` reports `'v22.14.0'` (`process.versions.node === '22.14.0'`) while built-in behavior is verified against the Node.js v24.14.0 `test/parallel` selection. Startup captures Web Streams and `URLPattern` primordials (`PROTO-ISO-01`) and installs Node-compatible global adapters on `URLSearchParams`, `URL.prototype`, `URLPattern` (preserving `[Symbol.toStringTag]: 'URLPattern'`), `console`, `Event` and `SubtleCrypto.prototype.decrypt`. |
 | `process.env` and `AsyncLocalStorage` | Move writes and `enterWith()` into request scope. Top-level environment reads are allowed. |
-| Global timers | In v0.7.3, enable `nodejs_compat` before calling `.unref()` or `.refresh()`. The Web profile and published v0.7.2 SDK return numeric IDs. |
+| Global timers | In v0.7.3, enable `nodejs_compat` before calling `.unref()` or `.refresh()`. The Web profile returns numeric IDs. |
 | Windows paths | `path.win32.normalize()` and `join()` handle reserved Windows device names on every OS. Path operations grant no filesystem access. |
 | `Buffer.allocUnsafe()` | The buffer is zero-filled and has independent backing storage. |
 

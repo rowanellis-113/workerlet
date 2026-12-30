@@ -52,9 +52,8 @@ You can call `ctx.waitUntil()` before returning the 101 response, even
 if the promise has already settled. The echo handler above needs no
 background task to stay connected.
 
-On the published v0.7.2 Linux and Windows x86_64 builds, omit that call
-during the upgrade. An immediately resolved promise can interrupt the
-connection. See the [lifetime rules](../reference/protocol/websocket-semantics.md#close-and-lifetime).
+See the [lifetime rules](../reference/protocol/websocket-semantics.md#close-and-lifetime)
+and [upgrade tests](../reference/web-conformance.md#v073-request-lifetime-and-local-paths).
 
 | Task | Behavior |
 | --- | --- |

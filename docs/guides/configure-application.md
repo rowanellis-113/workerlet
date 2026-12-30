@@ -239,7 +239,7 @@ manifest above. To accept global fetch listeners as well, add
 The flag lets an app import `node:buffer` without adding it to
 `permissions.modules`. Files, network access and environment entries
 still need their own grants. See [supported imports](use-nodejs-compat.md#check-your-dependencies)
-and [changes since the published SDK](use-nodejs-compat.md#what-changes-in-a-source-build).
+and [Node.js changes in v0.7.3](use-nodejs-compat.md#nodejs-changes-in-v073).
 
 ## Module permissions (`permissions.modules`)
 

@@ -17,7 +17,7 @@
         "qualifiedGitObject": "dfadff8ca048146d903e446cb5cc453ddcd7264d"
       },
       "cmake/ValidatePackageMetadata.cmake": {
-        "currentGitObject": "0fabb9574dfb96cb3c8e6c4f6e790d55710319c1",
+        "currentGitObject": "e269ca6215aab4845cb602f63e33ac31182b47df",
         "qualifiedGitObject": "611ac4b846988fa157ccbb36e01948b8000549eb"
       },
       "cmake/build_host.cmake": {
@@ -37,7 +37,7 @@
         "qualifiedGitObject": "8c0789cd43124906538cb48c3f25b05afa9610f7"
       }
     },
-    "changeScope": "The v0.7.3 candidate fixes WebSocket upgrades and releases request slots after cancellation or timeout. It adds Node timer handles, request-scoped hooks, stream adapters, stream transfer, key generation, Brotli and Zstandard. Tests cover selected Node.js v24.14.0 APIs in 20 groups. Workers load built-ins on demand. Release builds reduce executable size and the debugger reports the runtime version.",
+    "changeScope": "v0.7.3 validates installation instructions against the package version. It fixes WebSocket upgrades and releases request slots after cancellation or timeout. It adds Node timer handles, request-scoped hooks, stream adapters, stream transfer, key generation, Brotli and Zstandard. Tests cover selected Node.js v24.14.0 APIs in 20 groups. Workers load built-ins on demand. Release builds reduce executable size and the debugger reports the runtime version.",
     "headerSHA256": "b01cecec8841e1c792af4c9643ee7629276dcd12c9c789fa433f2576d3792171",
     "inputManifest": "docs/data/runtime-source-manifest.json",
     "kind": "runtime-feature-successor",
@@ -1398,7 +1398,7 @@
     "version": "0.7.3"
   },
   "schema": 1,
-  "sourceChangeScope": "The v0.7.3 candidate fixes WebSocket upgrades and releases request slots after cancellation or timeout. It adds Node timer handles, request-scoped hooks, stream adapters, stream transfer, key generation, Brotli and Zstandard. Tests cover selected Node.js v24.14.0 APIs in 20 groups. Workers load built-ins on demand. Release builds reduce executable size and the debugger reports the runtime version.",
+  "sourceChangeScope": "v0.7.3 validates installation instructions against the package version. It fixes WebSocket upgrades and releases request slots after cancellation or timeout. It adds Node timer handles, request-scoped hooks, stream adapters, stream transfer, key generation, Brotli and Zstandard. Tests cover selected Node.js v24.14.0 APIs in 20 groups. Workers load built-ins on demand. Release builds reduce executable size and the debugger reports the runtime version.",
   "stable": {
     "assets": [
       {

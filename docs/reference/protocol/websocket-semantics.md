@@ -160,8 +160,7 @@ free to finish within its own deadline. `module_worker_tail_lifecycle`
 checks these orderings in cases D–F.
 
 The [inbound example](../../guides/use-websockets.md#important-inbound-behaviors)
-omits `waitUntil()` so it also works on v0.7.2 Linux and Windows x86_64
-packages affected by the earlier upgrade failure.
+needs no `waitUntil()` call to keep the connection open.
 
 Retained local incoming owners after transport EOF use the optional v4 lifetime
 extension. Physical network reservations and local async liveness are separate,

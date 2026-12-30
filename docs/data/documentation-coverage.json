@@ -24,16 +24,16 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "c2b3e7636467a8ec3af834df85a43d10bc282925c2969f475daf7b5941d5efd5",
+      "sha256": "135d7af9725c51fa5368b25de054f4769fc4b73ec4bd3ee6959c377862074a93",
       "review": "Start a worker, configure app permissions and Node.js support, manage versions and interpret the Linux charts.",
-      "lineCount": 490
+      "lineCount": 489
     },
     {
       "path": "ROADMAP.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "44b16f4af798f70a2a8ce0f48ab18c5bf4d922cc35b2d7655c0043163ef368d1",
+      "sha256": "ed589fd3d539daa7e403690f0a8ba890d900026902a2fe3ed55496a17a53a4ce",
       "review": "Current v0.7 capabilities, proposed v0.8\u2013v1.0 milestones, acceptance criteria and exclusions.",
       "lineCount": 113
     },
@@ -51,7 +51,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "41b724e63c567b891116eba055350b4f711238fd5818e2fd5298afe4486c39a5",
+      "sha256": "8e8460224d9614d2d227675d07a96ce113083c000dd8f4c65b26f97127790eef",
       "review": "Local benchmark entry points, including separate commands for independent applications and replicas of one application.",
       "lineCount": 150
     },
@@ -87,7 +87,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "376a9522013118b2acca9137674058d16e428e68f76fd66ea74a080d933fdd9e",
+      "sha256": "685bfd5e1fd0f952df54f304a24c51d72cdb2b89352ce61ea11e5b60208ac036",
       "review": "Find the app, operator and Binding setup paths for workerlet 0.7."
     },
     {
@@ -222,7 +222,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "ede6c2c6b9ddbfbf54b763c23b210928ce52dd51ddffa30c678b7d524973a950",
+      "sha256": "1481e8aae288cfbc6ee9f640440a54d71cfc919d0b33ee8b22f981bc81f3cdc7",
       "review": "Built-in lookup, request lifetime, Node timers, compression quotas and cryptographic operations."
     },
     {
@@ -246,7 +246,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "5e6624a3b88bebfedc946279934c1fde3b01d1796f3544a3cbfbfcd10dcffb5c",
+      "sha256": "8f48e12a2901a1bf715c9a4a76d91ce5499255bcc2803d8c29a8f22de7a15e6b",
       "review": "Request-local timers, User Timing, body and form conversions, console formatting and dynamic code policy.",
       "lineCount": 83
     },
@@ -569,7 +569,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "32f7b87a95edfed6b17d09c4301e5d4882a149643660f732de4963573d552c6d",
+      "sha256": "d8f0ff96deb77e739374cb8a73cc3cd0ae2e3ba87c6428e3187a52ae6cbd7c4c",
       "review": "Guides grouped by application, integration and development task."
     },
     {
@@ -577,9 +577,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "f9a4664b0c425d71d933efefc81199315b72d421ed050c6fe6b8f7b093f918a7",
-      "review": "Check out the measured v0.7.3 revision or a published tag, install dependencies and build for the chosen platform.",
-      "lineCount": 299
+      "sha256": "9557b175e518da53ff193d6782ed10163a1818ab355f0575d4aa160d311f14a1",
+      "review": "Build the v0.7.3 tag or check out the specific revision used for Linux performance measurements.",
+      "lineCount": 297
     },
     {
       "path": "docs/guides/build-on-windows.md",
@@ -594,7 +594,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "21fb08db6a974416f81803bd1b6b78a42ecee78c6c8840dd217fc447e4c1e06c",
+      "sha256": "89fd0485bcf9d1b9889b352c519d3c95cd70a4f1eb2fce26ba9aa8cfbf31bc11",
       "review": "Configure app v4 and Host v3, authorize resources and connect installed Binding v2 packages."
     },
     {
@@ -602,7 +602,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "17611f91b420367789b86a6a7688cf39ab0a6be9d9ba98823afc22ad25c739b0",
+      "sha256": "8e44dfe8599f73589d6d10569ed7fa40d39d86eeab88638eeb16ccae9f1d74af",
       "review": "Prepare a private data directory, deploy two versions, roll back and verify persistent retirement on a managed Host."
     },
     {
@@ -618,16 +618,16 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "a88d38350fc60864948d23ef5ca8d7ee0446a0cf1645011c53ef1c1212119ff5",
-      "review": "Install a verified SDK on Linux, macOS or Windows and check the version required for managed mode.",
-      "lineCount": 136
+      "sha256": "ffb0f003f7ba5addb53220d0f0024c5b997f5b0aa56e786ead67ae93a957e5d6",
+      "review": "Install and verify v0.7.3 archives and select the matching Docker images for applications or benchmarks.",
+      "lineCount": 131
     },
     {
       "path": "docs/guides/run-application.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "f7b1fd21452a1bca8a5f544e851f7635a72c681d1cf31ce07ca16041f0ab1279",
+      "sha256": "94a0402fd422f10051c496e9f1746227f20ea453c0c9666e32d62a5f410cfefe",
       "review": "How to start a local Host, check readiness, send a request, enable strict mode and attach DevTools.",
       "lineCount": 151
     },
@@ -636,7 +636,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "b4bf1c03f11a5f6144c058560e0ae86a2c9713cd5ccceb248219226a1aef9f1c",
+      "sha256": "f1ada32920955047f2fabff196044aa24021e06e98258206f1a9034d27f05deb",
       "review": "Run documentation, npm package, upstream Node.js, worker and platform checks and interpret expected limits.",
       "archivedSource": "docs/history/archives/2026-11-17/testing.md.txt"
     },
@@ -654,17 +654,17 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "1f2a8f7e1b5e7a0999d526cc1ccc6e263c1a767b80f499011325055b7814807e",
-      "review": "Run Base64 and Brotli examples, select flags, bundle npm dependencies and check API availability on each build."
+      "sha256": "8a7ecc6f0489de00e10587d6e452516f88c9a0eec2caf86979b3de3ad9adcc00",
+      "review": "Use v0.7.3 to run Base64 and Brotli examples, select flags and bundle npm dependencies."
     },
     {
       "path": "docs/guides/use-websockets.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "a4ff290ea247efc8edf844d519590d1135a460ca7c6fdeecf63d36794a681c88",
+      "sha256": "521f2f78cec11a541a1780839bec125fa065350a9a7c1c33b11bb7275f603a9c",
       "review": "How to accept, send and close WebSocket connections and grant outbound access.",
-      "lineCount": 157
+      "lineCount": 156
     },
     {
       "path": "docs/history/README.md",
@@ -917,7 +917,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "ef88d2f5d350cddfe92d1ef330ab545dfc7e79b0185b53196b85ed501c887c0a",
+      "sha256": "7aaa88f95c1c30d17f4b72a98cf96f653f31d07506d25e82a20fd2028c3b276d",
       "review": "Compare v0.7.3 Linux startup, memory and HTTP results, independent apps, earlier stability runs and separate module and size tests.",
       "archivedSource": "docs/history/archives/2026-11-17/performance-benchmarks.md.txt",
       "lineCount": 379
@@ -936,7 +936,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "440053e439d3da26a0d00bd0509fa0a6d0abdd77221ef2271ebece7180c82db1",
+      "sha256": "b65f36f9c2199183be5e648dc39df0b5bd12baf15ab82e9355e4e65f14fcf505",
       "review": "The framework fixture matrix, pinned dependencies, focused tests and limits of each comparison."
     },
     {
@@ -1017,19 +1017,19 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "2e70d2c7bbd6fab58517a6bbf76957ac5716b2ff9a299f8cd2780d2321982649",
+      "sha256": "40ccb60a260d25f563679fd4cca4d37bd46d8bc11a706ee4875b5e91e891555b",
       "review": "WebSocket state, message ownership, outbound connections and close behavior.",
       "archivedSource": "docs/history/archives/2026-11-17/workerd-websocket-semantics.md.txt",
-      "lineCount": 234
+      "lineCount": 233
     },
     {
       "path": "docs/reference/release-status.md",
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "6f1d55bcb5f73a70eff5d9336d8d6164f1e3ad7556ba8d8019f2cd939e3a2041",
-      "review": "Select the v0.7.3 candidate, published SDK or measured builds and check their evidence.",
-      "lineCount": 76
+      "sha256": "5d15017e740384d5885df7baab99aac50b85bbf2f08636c48447c47e70e71336",
+      "review": "Install the v0.7.3 SDK, verify its version and distinguish the measured builds from release packages.",
+      "lineCount": 52
     },
     {
       "path": "docs/reference/runtime-behavior.md",
@@ -1085,7 +1085,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "8bb98ec17ed590e3d2975f6d412766af6f164b4fb63b59a7e66eec746cff75f6",
+      "sha256": "16f5dc52c878bd7f50a1b0588c7461da26166cbcf809acefa176257ecdaf03ac",
       "review": "Web API reference profiles, exceptions and Node.js qualification results for source and release builds.",
       "lineCount": 476
     },
@@ -1158,9 +1158,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "cec24660b09808d816267e3c2f59ac3a3343e1f973909602765015648c7b2c65",
+      "sha256": "ef08c7b483c1a5c56a1472efd69f2e09ece964a001efa188b1dc0c3b0fb4b4c5",
       "review": "Run the site, distinguish application examples from benchmark evidence and replay archived measurements.",
-      "lineCount": 165
+      "lineCount": 166
     },
     {
       "path": "release-notes/v0.2.0-rc.07.md",

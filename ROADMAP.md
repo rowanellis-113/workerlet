@@ -4,7 +4,7 @@ workerlet 0.7.3 runs Fetch apps in separate processes on Linux, macOS and
 Windows. The managed Host deploys and recovers app versions. Operators can
 use one policy across systems and supply local paths at startup.
 
-[Build v0.7.3](docs/guides/build-from-source.md#build-the-v073-candidate) · [Release notes](release-notes/v0.7.3.md) · [Published builds](docs/reference/release-status.md)
+[Build v0.7.3](docs/guides/build-from-source.md#build-v073) · [Release notes](release-notes/v0.7.3.md) · [Install v0.7.3](docs/guides/install-packages.md)
 
 ## What works in v0.7
 
@@ -18,12 +18,12 @@ use one policy across systems and supply local paths at startup.
 | Embed a worker and verify its sandbox | [C/C++ API](docs/reference/embedding-api.md) and [platform guarantees](docs/reference/platform-support.md) |
 | Plan Linux capacity | [Memory for independent apps under traffic](docs/reference/benchmarks.md#independent-application-density) and [copies of a single app after warmup](docs/reference/benchmarks.md#copies-of-one-application-in-2-gib) |
 
-## v0.7.3 candidate
+## New in v0.7.3
 
 - **Request lifetime.** A settled `waitUntil()` task can finish before a
   [WebSocket upgrade](docs/guides/use-websockets.md#important-inbound-behaviors).
   Cancellation and timeouts release request slots for reuse.
-- **npm apps.** [Node timer handles, async hooks, stream adapters and compression](docs/guides/use-nodejs-compat.md#what-changes-in-a-source-build)
+- **npm apps.** [Node timer handles, async hooks, stream adapters and compression](docs/guides/use-nodejs-compat.md#nodejs-changes-in-v073)
   use the existing flag. We test [npm bundles and upstream APIs](docs/guides/run-tests.md#nodejs-compatibility) separately.
 - **Deployment.** [On-demand modules](docs/design/runtime/nodejs-compat.md#startup-and-memory)
   reduce the code loaded by individual workers. The [build comparison](docs/reference/benchmarks.md#what-changed-between-builds)

@@ -14,7 +14,7 @@ a `ReadableStream`, `WritableStream` or `TransformStream` without
 stream. Transferring locks the original endpoint. A locked stream or
 duplicate endpoint raises `DataCloneError` (`STR-02` in `tools/check-public-api.mjs`).
 `MessagePort.prototype.postMessage` continues to reject stream transfer with
-`DataCloneError`. In v0.7.2 both operations reject stream transfer. See the [qualification results](../../reference/web-conformance.md#nodejs-test-coverage).
+`DataCloneError`. See the [qualification results](../../reference/web-conformance.md#nodejs-test-coverage).
 
 ## Timers and request lifetime
 

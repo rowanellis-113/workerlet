@@ -4,7 +4,7 @@ Run these commands from the repository root on Linux. Start with a short
 throughput test. The runner uses workerlet on your path or downloads and
 verifies the latest Linux release in `bench/.cache/`. It also tests
 reference runtimes it finds locally. For v0.7.3, [build the measured
-revision](../docs/guides/build-from-source.md#build-the-v073-candidate)
+revision](../docs/guides/build-from-source.md#reproduce-the-linux-benchmark-revision)
 and add `--build-dir ./build-release` to the command.
 
 ```sh
@@ -38,7 +38,7 @@ Append `--lanes all --full` for all workloads and rounds.
 
 ```sh
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:latest
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.3
 ```
 
 Each command produces a local observation. See the [published results](../docs/reference/benchmarks.md)

@@ -9,9 +9,8 @@ The `--data-dir` argument tells the Host where to find this machine's files.
 
 ## Prepare two versions
 
-Use the [v0.7.3 candidate](build-from-source.md#build-the-v073-candidate)
-or [published SDK](install-packages.md). Put the matching Host and worker
-on `PATH`. In your checkout, switch to [`examples/configuration`](../../examples/configuration).
+[Install the v0.7.3 SDK](install-packages.md) or [build from source](build-from-source.md#build-v073).
+Put the matching Host and worker on `PATH`. In your checkout, switch to [`examples/configuration`](../../examples/configuration).
 Choose a short, private path for the data directory. Run both terminals
 as the same user and leave port 8080 free.
 

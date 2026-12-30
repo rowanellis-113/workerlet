@@ -330,8 +330,7 @@ function(workerlet_validate_package_metadata root source basename)
         message(FATAL_ERROR "SBOM relationship inventory differs")
     endif()
 
-    # Verify the installed installation guide matches the source tree and advertises the
-    # recorded official release tag, installer URL/arguments, and platform archive names.
+    # The bundled guide must match the source tree and the SDK being packaged.
     set(installed_guide "${root}/share/doc/workerlet/docs/guides/install-packages.md")
     set(source_guide "${source}/docs/guides/install-packages.md")
     if(NOT EXISTS "${installed_guide}")
@@ -346,30 +345,21 @@ function(workerlet_validate_package_metadata root source basename)
     endif()
     file(READ "${source}/docs/data/release-status.json" release_status_json)
     string(JSON release_repo GET "${release_status_json}" repository)
-    # An unreleased build still ships instructions for the published SDK.
-    string(JSON expected_tag GET "${release_status_json}" stable tag)
-    string(JSON stable_version GET "${release_status_json}" stable runtimeVersion)
-    if(NOT expected_tag STREQUAL "v${stable_version}" OR stable_version STREQUAL "")
-        message(FATAL_ERROR "stable release tag and runtimeVersion disagree")
-    endif()
+    set(expected_tag "v${source_version}")
     set(expected_dl_base "https://github.com/${release_repo}/releases/download/${expected_tag}")
-    # Transition gate (v0.7.1 rename): pre-v0.7.1 official releases published
-    # under the legacy archive prefix and repository env var; v0.7.1+ releases
-    # publish under workerlet-* and WORKERLET_REPO.
-    if(stable_version VERSION_LESS "0.7.1")
-        string(CONCAT expected_archive_prefix "cap" "sid")
-        string(CONCAT expected_repo_env "CAP" "SID_REPO")
-    else()
-        set(expected_archive_prefix "workerlet")
-        set(expected_repo_env "WORKERLET_REPO")
-    endif()
     foreach(needle
-            "Current official release (`${expected_tag}`):"
+            "[${expected_tag}](https://github.com/${release_repo}/releases/tag/${expected_tag})"
             "curl -fsSL ${expected_dl_base}/install.sh"
-            "| ${expected_repo_env}=${release_repo} bash -s -- ${expected_tag}"
-            "${expected_archive_prefix}-${stable_version}-linux-gnu-x86_64.tar.gz"
-            "${expected_archive_prefix}-${stable_version}-linux-musl-x86_64.tar.gz"
-            "${expected_archive_prefix}-${stable_version}-windows-x86_64.zip")
+            "| WORKERLET_REPO=${release_repo} bash -s -- ${expected_tag}"
+            "workerlet-${source_version}-linux-gnu-x86_64.tar.gz"
+            "workerlet-${source_version}-linux-gnu-arm64.tar.gz"
+            "workerlet-${source_version}-linux-musl-x86_64.tar.gz"
+            "workerlet-${source_version}-linux-musl-arm64.tar.gz"
+            "workerlet-${source_version}-darwin-arm64.tar.gz"
+            "workerlet-${source_version}-darwin-x86_64.tar.gz"
+            "workerlet-${source_version}-windows-x86_64.zip"
+            "ghcr.io/${release_repo}:${expected_tag}"
+            "ghcr.io/${release_repo}-bench:${expected_tag}")
         string(FIND "${installed_guide_lf}" "${needle}" needle_pos)
         if(needle_pos EQUAL -1)
             message(FATAL_ERROR "installed install-packages.md is missing expected release reference: ${needle}")

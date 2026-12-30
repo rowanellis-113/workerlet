@@ -1,6 +1,6 @@
 # workerlet benchmarks
 
-We measured the [v0.7.3 candidate](../guides/build-from-source.md#build-the-v073-candidate)
+We measured the [v0.7.3 source](../guides/build-from-source.md#reproduce-the-linux-benchmark-revision)
 at `4ea55c6c` on WSL2 Linux. Choose the test that matches your deployment.
 
 | Question | Observed result |
@@ -355,17 +355,17 @@ per warm copy, use `--full`. To test the current checkout, select its build dire
 python3 bench/bench.py --build-dir ./build-release --lanes all --full
 ```
 
-The published v0.7.2 benchmark image includes its own binaries. Use
-`--build-dir` above for the v0.7.3 candidate. The image requires a
+The v0.7.3 benchmark image includes its own binaries. Use `--build-dir`
+to measure a local build. The image requires a
 privileged Linux container with a private cgroup namespace. Use a dedicated
 benchmark machine. The ordinary application image has different requirements.
 
 ```sh
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:v0.7.2
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.3
 
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:v0.7.2 --lanes all --full
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.3 --lanes all --full
 ```
 
 Check the versions in the output. A local run, even with `--full`, produces

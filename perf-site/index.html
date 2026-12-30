@@ -1132,13 +1132,13 @@
           <a class="install-rel-link" id="hero-inst-link" href="https://github.com/rowanellis-113/workerlet/pkgs/container/workerlet" target="_blank" rel="noopener">GHCR &rarr;</a>
         </div>
         <div class="install-bar">
-          <code><span class="prompt" id="install-prompt">$</span><span id="install-cmd">docker pull ghcr.io/rowanellis-113/workerlet:v0.7.2</span></code>
+          <code><span class="prompt" id="install-prompt">$</span><span id="install-cmd">docker pull ghcr.io/rowanellis-113/workerlet:v0.7.3</span></code>
           <button type="button" class="copy-btn" id="copy-install-btn">Copy</button>
         </div>
       </div>
 
       <p class="build-choice">
-        <a href="https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2">Stable v0.7.2</a>
+        <a href="https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.3">Download v0.7.3</a>
         <span aria-hidden="true">&middot;</span>
         <a href="https://github.com/rowanellis-113/workerlet/blob/main/release-notes/v0.7.3.md">What’s new in v0.7.3 &rarr;</a>
       </p>
@@ -1328,7 +1328,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
   <section id="overview">
     <div class="eyebrow">Linux benchmarks</div>
     <h2>Cold start, throughput and memory</h2>
-    <p class="lede">The default record measures a local Linux build of the v0.7.3 candidate.
+    <p class="lede">The default record measures a local Linux build of v0.7.3.
       The Node.js rows run standalone processes. The workerlet app uses Web APIs with
       <a href="#nodejs"><code>nodejs_compat</code></a> off.</p>
 
@@ -1683,14 +1683,13 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
         <div aria-live="polite">
           <div class="node-notes" id="node-base64-notes">
             <h3>Encode text with Buffer</h3>
-            <p>Works with the <a href="https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2">v0.7.2 SDK</a> and v0.7.3.
+            <p>Use the <a href="https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.3">v0.7.3 SDK</a>.
               Save both files in an empty directory and start the Host there.</p>
             <p>Open <a href="http://127.0.0.1:8080/">127.0.0.1:8080</a>. Expect <code>d29ya2VybGV0</code>, the Base64 encoding of <code>workerlet</code>.</p>
           </div>
           <div class="node-notes" id="node-brotli-notes" hidden>
             <h3>Stream a compressed response</h3>
-            <p>Use the <a href="https://github.com/rowanellis-113/workerlet/blob/main/docs/guides/build-from-source.md#build-the-v073-candidate">v0.7.3 candidate</a>.
-              Check that <code>workerlet --version</code> reports <code>0.7.3</code>.
+            <p>Check that <code>workerlet --version</code> reports <code>0.7.3</code>.
               Save both files together. Restart the Host after switching handlers.</p>
             <p>Use curl with Brotli support in a second terminal. It decodes the stream and prints <code>hello workerlet</code>.</p>
           </div>
@@ -1792,11 +1791,11 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
         </div>
         <div class="qs-term">
           <div class="qs-term-bar">
-            <span class="qs-term-title"><span class="dot-s"></span><span id="qs-t1-label">Docker &middot; ghcr.io/rowanellis-113/workerlet:v0.7.2</span></span>
+            <span class="qs-term-title"><span class="dot-s"></span><span id="qs-t1-label">Docker &middot; ghcr.io/rowanellis-113/workerlet:v0.7.3</span></span>
             <button type="button" class="step-copy" id="copy-step-1">Copy</button>
           </div>
-          <pre class="qs-code" id="step-code-1-docker"><span class="tok-f">docker</span> pull <span class="tok-s">ghcr.io/rowanellis-113/workerlet:v0.7.2</span>
-<span class="tok-f">docker</span> run --rm <span class="tok-s">ghcr.io/rowanellis-113/workerlet:v0.7.2</span> --version</pre>
+          <pre class="qs-code" id="step-code-1-docker"><span class="tok-f">docker</span> pull <span class="tok-s">ghcr.io/rowanellis-113/workerlet:v0.7.3</span>
+<span class="tok-f">docker</span> run --rm <span class="tok-s">ghcr.io/rowanellis-113/workerlet:v0.7.3</span> --version</pre>
           <pre class="qs-code is-hidden" id="step-code-1-unix"><span class="tok-c"># Check the Host and worker on your PATH</span>
 <span class="tok-f">workerlet</span> --version
 <span class="tok-f">workerlet-core</span> --version</pre>
@@ -1869,7 +1868,7 @@ workerlet::Worker <span class="tok-f">worker</span>(config);</pre>
             </div>
             <pre class="qs-code" id="step-code-3-docker"><span class="tok-f">docker</span> run --rm -it -u <span class="tok-s">"$(id -u):$(id -g)"</span> \
   -p <span class="tok-s">127.0.0.1:8080:8080</span> \
-  -v <span class="tok-s">"$PWD:/app:ro"</span> <span class="tok-s">ghcr.io/rowanellis-113/workerlet:v0.7.2</span> \
+  -v <span class="tok-s">"$PWD:/app:ro"</span> <span class="tok-s">ghcr.io/rowanellis-113/workerlet:v0.7.3</span> \
   --app-dir /app --listen <span class="tok-s">0.0.0.0:8080</span> --ready-fd 1</pre>
             <pre class="qs-code is-hidden" id="step-code-3-unix"><span class="tok-f">workerlet</span> --app-dir . --listen <span class="tok-s">127.0.0.1:8080</span> --ready-fd <span class="tok-n">1</span></pre>
             <pre class="qs-code is-hidden" id="step-code-3-win"><span class="tok-f">workerlet.exe</span> --app-dir . --listen <span class="tok-s">127.0.0.1:8080</span> --ready-fd <span class="tok-n">1</span></pre>
@@ -2003,7 +2002,7 @@ $core = (Get-Command $exe).Path
   }
 }</pre>
           <pre class="qs-code is-hidden" id="step-code-bc-docker"><span class="tok-f">docker</span> run --rm -u <span class="tok-s">"$(id -u):$(id -g)"</span> -v <span class="tok-s">"$PWD:/app"</span> -w /app \
-  <span class="tok-s">ghcr.io/rowanellis-113/workerlet:v0.7.2</span> workerlet-compile \
+  <span class="tok-s">ghcr.io/rowanellis-113/workerlet:v0.7.3</span> workerlet-compile \
   --source ./bundle.mjs \
   --source-name <span class="tok-s">"file://hello/v1/bundle.qjsb"</span> \
   --application hello --version <span class="tok-n">v1</span> --key-id release-key-1 \
@@ -2036,11 +2035,11 @@ $core = (Get-Command $exe).Path
   --outfile=bundle.mjs</pre>
           <pre class="qs-code is-hidden" id="step-code-bench"><span class="tok-c"># Quick check on a dedicated benchmark machine</span>
 <span class="tok-f">docker</span> run --rm --privileged --cgroupns=private \
-  <span class="tok-s">ghcr.io/rowanellis-113/workerlet-bench:v0.7.2</span>
+  <span class="tok-s">ghcr.io/rowanellis-113/workerlet-bench:v0.7.3</span>
 <span class="tok-c"># Add --lanes all --full for startup and single-app pools.</span></pre>
           <pre class="qs-code is-hidden" id="step-code-bench-win"><span class="tok-c"># Quick check on a dedicated benchmark machine</span>
 <span class="tok-f">docker</span> run --rm --privileged --cgroupns=private `
-  <span class="tok-s">ghcr.io/rowanellis-113/workerlet-bench:v0.7.2</span>
+  <span class="tok-s">ghcr.io/rowanellis-113/workerlet-bench:v0.7.3</span>
 <span class="tok-c"># Add --lanes all --full for startup and single-app pools.</span></pre>
         </div>
       </div>
@@ -2448,7 +2447,7 @@ function initInteractiveChrome() {
   var HERO_INST_CMDS = {
     docker: {
       prompt: "$",
-      cmd: "docker pull ghcr.io/rowanellis-113/workerlet:v0.7.2"
+      cmd: "docker pull ghcr.io/rowanellis-113/workerlet:v0.7.3"
     },
     unix: {
       prompt: "$",
@@ -2461,13 +2460,9 @@ function initInteractiveChrome() {
     manual: {
       prompt: "$",
       cmd: [
-        "git init workerlet",
-        "cd workerlet",
-        "git remote add origin https://github.com/rowanellis-113/workerlet.git",
-        "git fetch origin 4ea55c6cbfc5b74bc9f62a61466f31ceb11cfbf5",
-        "git checkout --detach FETCH_HEAD",
-        "git submodule update --init --recursive",
-        "git rev-parse HEAD"
+        "git clone --recurse-submodules --branch v0.7.3 \\",
+        "  https://github.com/rowanellis-113/workerlet.git",
+        "cd workerlet"
       ].join("\n")
     }
   };
@@ -2539,7 +2534,7 @@ function initInteractiveChrome() {
     if ($("qs-s1-desc")) {
       $("qs-s1-desc").innerHTML = isDocker
         ? 'Use a Linux, macOS or WSL shell with Docker running. The image supports amd64 and arm64.'
-        : 'Use the published SDK or build v0.7.3. Put the Host and worker on your PATH and verify that their versions match.';
+        : 'Install the v0.7.3 SDK. Put the Host and worker on your PATH and check that both report 0.7.3.';
     }
     if ($("qs-s3-title")) $("qs-s3-title").textContent = isDocker ? "Start the container" : "Launch & test";
     if ($("qs-s3-desc")) {
@@ -2550,7 +2545,7 @@ function initInteractiveChrome() {
 
     if ($("qs-t1-label")) {
       $("qs-t1-label").textContent = isDocker
-        ? "Docker \u00b7 ghcr.io/rowanellis-113/workerlet:v0.7.2"
+        ? "Docker \u00b7 ghcr.io/rowanellis-113/workerlet:v0.7.3"
         : (isWin ? "PowerShell \u00b7 Windows x86_64" : "bash \u00b7 Linux & macOS");
     }
     if ($("qs-t3-label")) {
@@ -2695,16 +2690,16 @@ function initInteractiveChrome() {
 
 /* ============ Release & Record Scope ============ */
 function renderReleaseContext() {
-  if (!STATUS) {
+  if (!STATUS || !STATUS.runtime) {
     $("release-context").textContent = "Release metadata unavailable. Do not infer a release benchmark from these numbers.";
     return;
   }
   var s = STATUS;
-  var rtVersion = s.stable.tag;
-  var rtUrl = s.stable.url;
-  var releaseSummary = "<b>Published version</b> " +
+  var rtVersion = "v" + s.runtime.version;
+  var rtUrl = "https://github.com/rowanellis-113/workerlet/releases/tag/" + rtVersion;
+  var releaseSummary = "<b>SDK</b> " +
     '<a href="' + esc(rtUrl) + '">' + esc(rtVersion) + "</a>" +
-    " (C ABI v" + esc(s.runtime && s.runtime.publicAbi || 8) + ")";
+    " (C ABI v" + esc(s.runtime.publicAbi) + ")";
   var measurement = P ? esc(pointLabel(P)) + " (" + esc(P.date) + ")" : "No record selected";
   if (VERIFIED) measurement += " &middot; local rebuild — does not measure distributed release binaries";
   $("release-context").innerHTML = "<b>Measured build</b> " + measurement + ". " +
@@ -4674,7 +4669,7 @@ function renderMethod() {
       (packed ? '<p class="footnote">Restore the bundles in a new directory to replay the checks. ' +
         '<a href="evidence-index.json">Full original file/digest index</a> · <a href="archive-index.json">Archive bundle index</a> · ' +
         '<a href="https://github.com/rowanellis-113/workerlet/blob/main/perf-site/README.md">Replay instructions</a></p>' +
-        '<p class="footnote">Run the three standard lanes locally with <span class="mono">docker run --rm --privileged --cgroupns=private ghcr.io/rowanellis-113/workerlet-bench:v0.7.2 --lanes all --full</span> or <span class="mono">python3 bench/bench.py --bootstrap-all --lanes all --full</span>. <a href="#economics">Independent apps</a> use a separate command.</p>' : "") +
+        '<p class="footnote">Run the three standard lanes locally with <span class="mono">docker run --rm --privileged --cgroupns=private ghcr.io/rowanellis-113/workerlet-bench:v0.7.3 --lanes all --full</span> or <span class="mono">python3 bench/bench.py --bootstrap-all --lanes all --full</span>. <a href="#economics">Independent apps</a> use a separate command.</p>' : "") +
       '<details style="margin-top:12px"><summary>Archive downloads and SHA-256</summary>' +
       '<ul class="archive-list">' + links + "</ul></details>" :
       '<div class="footnote" style="margin-top:20px">Historical observation: the current provenance and ' +

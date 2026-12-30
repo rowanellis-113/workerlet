@@ -10,7 +10,7 @@ on:
   workflow_call:
     inputs:
       release_tag:
-        description: 'Published workerlet release tag (e.g. v0.7.2) whose Linux release archives to package'
+        description: 'Published workerlet release tag (e.g. v0.7.3) whose Linux release archives to package'
         required: true
         type: string
       publish:
@@ -29,9 +29,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Published workerlet release tag (e.g. v0.7.2) whose Linux release archives to package'
+        description: 'Published workerlet release tag (e.g. v0.7.3) whose Linux release archives to package'
         required: true
-        default: 'v0.7.2'
+        default: 'v0.7.3'
         type: string
       publish:
         description: 'Push the multi-arch image to GHCR (false = build and smoke-test only)'

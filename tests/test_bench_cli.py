@@ -374,7 +374,12 @@ class BenchCliTests(unittest.TestCase):
         self.assertNotIn("### QPS & Memory (64 Keep-Alive Connections)", bench_source)
         self.assertIn('"connections": args.connections', bench_source)
         self.assertIn('"inflight": args.inflight', bench_source)
-        self.assertIn("workerlet-bench:latest --lanes all --full", readme)
+        status = json.loads(
+            (REPO_ROOT / "docs/data/current-status.json").read_text(encoding="utf-8")
+        )
+        tag = "v" + status["runtime"]["version"]
+        self.assertIn(f"workerlet-bench:{tag} --lanes all --full", readme)
+        self.assertIn(f"default: '{tag}'", workflow)
 
     def test_workerlet_debugger_image_and_bootstrap_contracts(self):
         debug_dockerfile = (REPO_ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")

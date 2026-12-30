@@ -1363,7 +1363,7 @@ struct NativeCipher {
     bool auth_tag_len_explicit = false;
     bool has_auth_tag = false;
     uint8_t auth_tag[16]{};
-    // ECB / AES-KW buffer
+    // AES-ECB partial-block buffer (AES-KW/KWP operates per update() slice)
     std::vector<uint8_t> ecb_buf;
     std::vector<uint8_t> kw_key;
     std::vector<uint8_t> kw_iv;

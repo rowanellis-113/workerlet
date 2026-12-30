@@ -486,6 +486,8 @@ For `bindings.<id>.permissions.net.allow`, the installed Binding manifest
 must grant every port. The app can combine ports from separate manifest
 entries into a single comma-separated list.
 
+<a id="trusted-bindings-bindings"></a>
+
 ## Trusted Bindings (`bindings.<id>`)
 
 The operator installs a `workerlet/binding-v2` package. The app uses

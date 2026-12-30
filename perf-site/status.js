@@ -6,11 +6,11 @@ window.WORKERLET_SITE_STATUS = {
     "branch": "main",
     "buildInputChanges": {
       "CMakeLists.txt": {
-        "currentGitObject": "99efbce0ab3f3a4b620a5a5c9d63a33315e170a7",
+        "currentGitObject": "d46b60e66e0095d23f6bf25749341496c630b4fb",
         "qualifiedGitObject": "5c6bc3e8fdfd18e68bb4d4c25e37ec8a43374ece"
       },
       "cmake/GeneratePackageArtifacts.cmake": {
-        "currentGitObject": "83dfbed6cdcb192afc1625ba14e4236e985ae89b",
+        "currentGitObject": "e170dbaaa1d2dc35648d9e84b99427b84e2f9342",
         "qualifiedGitObject": "67b50d44af602567ed8b158827af7ec34150a0e8"
       },
       "cmake/NativeProviderMetadata.cmake": {
@@ -18,11 +18,11 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "dfadff8ca048146d903e446cb5cc453ddcd7264d"
       },
       "cmake/ValidatePackageMetadata.cmake": {
-        "currentGitObject": "ac84cb86c4a4e507e68a8704a532d54af839fcbe",
+        "currentGitObject": "0fabb9574dfb96cb3c8e6c4f6e790d55710319c1",
         "qualifiedGitObject": "611ac4b846988fa157ccbb36e01948b8000549eb"
       },
       "cmake/build_host.cmake": {
-        "currentGitObject": "957c41da136f75eab4c67ee637768fc187d494dc",
+        "currentGitObject": "e9a6e453059fdac7a0dcf3effb0539913db437d2",
         "qualifiedGitObject": "b3e717885f44a3eea94b49fe53cc151de27b9861"
       },
       "cmake/build_tests.cmake": {
@@ -38,7 +38,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "8c0789cd43124906538cb48c3f25b05afa9610f7"
       }
     },
-    "changeScope": "v0.7.3 candidate over the v0.7.2 baseline: fixes inbound 101 WebSocket upgrades with pre-settled ctx.waitUntil() tails and 5-branch cancel/timeout RequestToken reclamation, adds Node.js v24.14.0 test/parallel parity across 20 isolate-safe built-in groups (stateful zlib/Brotli/Zstandard, Web/Node stream adapters and structuredClone transfer, request-scoped async_hooks, expanded node:crypto, timer handles, and CVE-2025-27210 path hardening), splits node_compat_core into 8 lazy .rodata bytecode slices, and shrinks shipped binaries via Release section GC, cold -Os, CPack strip, and lightweight qjs+mbedcrypto workerlet-compile.",
+    "changeScope": "v0.7.3 candidate over the v0.7.2 baseline: fixes inbound 101 WebSocket upgrades with pre-settled ctx.waitUntil() tails and 5-branch cancel/timeout RequestToken reclamation, adds Node.js v24.14.0 test/parallel parity across 20 isolate-safe built-in groups (stateful zlib/Brotli/Zstandard, Web/Node stream adapters and structuredClone transfer, request-scoped async_hooks, expanded node:crypto, timer handles, and CVE-2025-27210 path hardening), splits node_compat_core into 8 lazy .rodata bytecode slices, propagates WORKERLET_RUNTIME_VERSION to Host CDP metadata, and shrinks shipped binaries via Release section GC, cold -Os, CPack strip, and lightweight qjs+mbedcrypto workerlet-compile.",
     "headerSHA256": "b01cecec8841e1c792af4c9643ee7629276dcd12c9c789fa433f2576d3792171",
     "inputManifest": "docs/data/runtime-source-manifest.json",
     "kind": "runtime-feature-successor",
@@ -78,7 +78,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "94333f65c33cd304fbf5caa40a0d32cb925fc97f"
       },
       "js/node/globals.js": {
-        "currentGitObject": "648e612c6acfd8c9ae031cc371de8aad9069e645",
+        "currentGitObject": "a2586b4f43109af7efcf72cf2ecc32f54dc0b633",
         "qualifiedGitObject": "048bb43c5541e5e7aeba693330baa28d34d59748"
       },
       "js/node/misc_modules.js": {
@@ -126,7 +126,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "8490edbd2bbac7151f1d17a56bbba57eaba92096"
       },
       "js/node/url_whatwg_node.js": {
-        "currentGitObject": "c59af9426da212374277f6bb8b6f8b2f418875a1",
+        "currentGitObject": "7eb6ad968feb94927a01536e4d8441d4aebafca0",
         "qualifiedGitObject": null
       },
       "js/node/util.js": {
@@ -140,6 +140,10 @@ window.WORKERLET_SITE_STATUS = {
       "src/common/win32_compat.h": {
         "currentGitObject": "a4443aae86eb3af31ff7f6dd31808334d68a95a1",
         "qualifiedGitObject": "96730e627dd067e9302f3964804f6762a5c2219d"
+      },
+      "src/host/inspector_service.h": {
+        "currentGitObject": "1b869f3181e741f2221414401d9d77ec3bb792b0",
+        "qualifiedGitObject": "1a8792e1f6bf5ee0090fb70a6979171db12a12b1"
       },
       "src/host/local_bytecode_cache.cc": {
         "currentGitObject": "a0bd6f10e2d42cf009e1a7db588d033050189029",
@@ -178,7 +182,7 @@ window.WORKERLET_SITE_STATUS = {
         "qualifiedGitObject": "c7e9722e3feb54024152242861339546a9dcf3b5"
       },
       "src/worker/node_crypto.cc": {
-        "currentGitObject": "7aeb7c855961e368265aa0d9fe5217acb9107f8a",
+        "currentGitObject": "b9bc8dc7eeccee86aba4616f056cb789c169f351",
         "qualifiedGitObject": "91e47aab642aba5f8e32174c18d9b50e0713ace8"
       },
       "src/worker/node_crypto.h": {
@@ -220,6 +224,10 @@ window.WORKERLET_SITE_STATUS = {
       "src/worker/worker_stream_pump.cc": {
         "currentGitObject": "920ac7332e14c222e22d8e698ee305e59b3aaf4b",
         "qualifiedGitObject": "7931141df3b9e814e2a5b81e3592b2021b3ae977"
+      },
+      "tools/workerlet-compile.cc": {
+        "currentGitObject": "711cedb9f15c4110cad3f7019316a6b8f9e9c317",
+        "qualifiedGitObject": "49f72fa201ed8a9cf6a9579f6ae4a734b9d3faa3"
       }
     },
     "vendorPatchChanges": {
@@ -1359,7 +1367,7 @@ window.WORKERLET_SITE_STATUS = {
     "sdkPatchCount": 10,
     "sourceCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
     "sourceManifest": "docs/data/runtime-source-manifest.json",
-    "sourceScope": "qualified stable interface baseline (v0.7.2); current checkout has declared engine, build, and runtime changes",
+    "sourceScope": "qualified stable interface baseline (v0.7.2); current checkout has declared vendor, build, and runtime changes",
     "sourceTree": "90743b1ac9615054accc74754b776586cf235592",
     "txiki": {
       "commit": "5133e8a48d57d0634705915537247c8abcc4d6de",
@@ -1382,7 +1390,7 @@ window.WORKERLET_SITE_STATUS = {
     "version": "0.7.3"
   },
   "schema": 1,
-  "sourceChangeScope": "v0.7.3 candidate over the v0.7.2 baseline: fixes inbound 101 WebSocket upgrades with pre-settled ctx.waitUntil() tails and 5-branch cancel/timeout RequestToken reclamation, adds Node.js v24.14.0 test/parallel parity across 20 isolate-safe built-in groups (stateful zlib/Brotli/Zstandard, Web/Node stream adapters and structuredClone transfer, request-scoped async_hooks, expanded node:crypto, timer handles, and CVE-2025-27210 path hardening), splits node_compat_core into 8 lazy .rodata bytecode slices, and shrinks shipped binaries via Release section GC, cold -Os, CPack strip, and lightweight qjs+mbedcrypto workerlet-compile.",
+  "sourceChangeScope": "v0.7.3 candidate over the v0.7.2 baseline: fixes inbound 101 WebSocket upgrades with pre-settled ctx.waitUntil() tails and 5-branch cancel/timeout RequestToken reclamation, adds Node.js v24.14.0 test/parallel parity across 20 isolate-safe built-in groups (stateful zlib/Brotli/Zstandard, Web/Node stream adapters and structuredClone transfer, request-scoped async_hooks, expanded node:crypto, timer handles, and CVE-2025-27210 path hardening), splits node_compat_core into 8 lazy .rodata bytecode slices, propagates WORKERLET_RUNTIME_VERSION to Host CDP metadata, and shrinks shipped binaries via Release section GC, cold -Os, CPack strip, and lightweight qjs+mbedcrypto workerlet-compile.",
   "stable": {
     "assets": [
       {

@@ -6,7 +6,7 @@ After warmup, **1,007 copies** of that app fit within 2 GiB of service PSS.
 A separate test measured **726.89 MiB** while **256 different apps** served traffic.
 
 The measurements below use the Linux build at `2a1a5f8f`. They cover
-neither the [0.7.2 binaries](release-status.md) nor macOS and Windows.
+neither the [0.7.2 or 0.7.3 binaries](release-status.md) nor macOS and Windows.
 Use the [managed deployment guide](../guides/deploy-managed.md) for the
 current startup commands.
 

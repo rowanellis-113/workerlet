@@ -691,6 +691,7 @@ assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(),
   'js/node/util.js',
   'js/node/zlib.js',
   'src/common/win32_compat.h',
+  'src/host/inspector_service.h',
   'src/host/local_bytecode_cache.cc',
   'src/host/local_dev_host.cc',
   'src/host/managed_fs.cc',
@@ -711,6 +712,7 @@ assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(),
   'src/worker/worker_runtime.cc',
   'src/worker/worker_runtime_internal.h',
   'src/worker/worker_stream_pump.cc',
+  'tools/workerlet-compile.cc',
 ]);
 const vendorPatchKeys = Object.keys(currentStatus.checkout.vendorPatchChanges).sort();
 assert.equal(vendorPatchKeys.length, 182);
@@ -722,7 +724,7 @@ assert.equal(currentStatus.checkout.releaseQualificationInherited, false);
 assert.equal(currentStatus.runtime.version, '0.7.3');
 assert.equal(
   currentStatus.runtime.sourceScope,
-  `qualified stable interface baseline (${targetTag}); current checkout has declared engine, build, and runtime changes`,
+  `qualified stable interface baseline (${targetTag}); current checkout has declared vendor, build, and runtime changes`,
 );
 assert.equal(currentStatus.conformance.referenceProfile, profileV2.id);
 assert.deepEqual(

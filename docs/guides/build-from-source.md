@@ -2,7 +2,8 @@
 
 Build this checkout to try the [Node.js compatibility changes](use-nodejs-compat.md#what-changes-in-a-source-build).
 To reproduce the [published SDK](install-packages.md), use the `v0.7.2`
-tag. Both report `0.7.2`. Record `git rev-parse HEAD` before comparing
+tag. Published packages report `0.7.2`; source builds from this checkout
+report `0.7.3`. Record `git rev-parse HEAD` before comparing
 builds. On Windows, follow the [MSVC instructions](build-on-windows.md).
 
 CMake builds zlib, Brotli and Zstandard from `vendor/` for `node:zlib`.
@@ -21,7 +22,7 @@ configure time and reports all missing or outdated toolchains in a single summar
 | C / C++ Compiler | GCC `12+`, Clang `16+`, AppleClang `15+`, or MSVC `19.38+` (VS 2022 17.8+) | **GCC `13+`** on Linux, Clang on macOS, MSVC on Windows | First-party Host requires C++20; Linux `quickjs-turbo` native register-frame ASM VM requires **GCC `13+`** + GNU binutils (`readelf`, `objdump`) + CMake `3.20+` (GCC 12 and Linux Clang compile cleanly using the portable C VM) |
 | Python 3 | `3.10+` | `3.12.3` | Used by `quickjs-turbo` VM code generation and build/test scripts |
 | JavaScript tooling | Node.js `20.19.0+` / npm | Node.js `24.14.0` | Required at build time so `esbuild` from root `package.json` bundles the worker JS prelude |
-| OpenSSL | `3.0+` | `3.5.10` (static) | Default `WORKERLET_STATIC_PROVIDERS=ON` links static archives (`libssl.a`/`libcrypto.a`); pass `-DWORKERLET_STATIC_PROVIDERS=OFF` for local dynamic-library dev builds on distros without `.a` packages |
+| OpenSSL | `3.0+` | `3.5.10` (static) | Required when `WORKERLET_BUILD_HOST=ON` (`workerlet-core` and `workerlet-compile` use vendored `mbedcrypto`). Default `WORKERLET_STATIC_PROVIDERS=ON` links static archives (`libssl.a`/`libcrypto.a`); pass `-DWORKERLET_STATIC_PROVIDERS=OFF` for local dynamic-library dev builds on distros without `.a` packages |
 | Boost (Asio + Beast + System) | `1.81+` (with `<boost/beast/http.hpp>`) | `1.83+` / `1.87.0` header-only | Required when `WORKERLET_BUILD_HOST=ON` |
 | c-ares | `1.27.0+` | `1.34.9` (static) | Required when `WORKERLET_BUILD_HOST=ON` |
 | Linux Kernel (runtime strict sandbox) | `5.13+` (Landlock ABI v1) + unified cgroup v2 | `6.1+` / `6.8+` | Older kernels (such as Ubuntu 20.04 GA `5.4`) lack Landlock; upgrade to HWE `5.15+` + unified cgroup v2 for strict sandbox or pass `--strict-sandbox off` for trusted local dev |

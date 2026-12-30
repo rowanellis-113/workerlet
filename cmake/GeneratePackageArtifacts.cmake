@@ -243,6 +243,18 @@ foreach(_comp_entry IN ITEMS
     endif()
 endforeach()
 
+set(_node_lic "${WORKERLET_SBOM_PREFIX}/share/licenses/workerlet/nodejs/LICENSE")
+if(EXISTS "${_node_lic}")
+    string(APPEND WORKERLET_GPA_PACKAGES
+        ",{\"SPDXID\":\"SPDXRef-Package-NodeJS\",\"name\":\"nodejs\","
+        "\"versionInfo\":\"24.14.0\",\"licenseConcluded\":\"MIT\","
+        "\"downloadLocation\":\"NOASSERTION\",\"copyrightText\":\"NOASSERTION\"}")
+    string(APPEND WORKERLET_GPA_EXTRA_RELS
+        ",{\"spdxElementId\":\"SPDXRef-Package-workerlet\","
+        "\"relatedSpdxElement\":\"SPDXRef-Package-NodeJS\","
+        "\"relationshipType\":\"DEPENDS_ON\"}")
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/ReadPackageNativeProviders.cmake")
 workerlet_read_package_native_providers("${WORKERLET_SBOM_PREFIX}" "")
 if(WORKERLET_PACKAGE_HAS_OPENSSL)
@@ -348,6 +360,16 @@ foreach(WORKERLET_GPA_ENTRY IN LISTS WORKERLET_GPA_ENTRIES)
         "fileName" "\"/${WORKERLET_GPA_REL}\"")
     string(JSON WORKERLET_GPA_FILE_OBJ SET "${WORKERLET_GPA_FILE_OBJ}"
         "licenseConcluded" "\"Apache-2.0\"")
+    if(WORKERLET_GPA_REL MATCHES "^share/licenses/workerlet/zlib/")
+        string(JSON WORKERLET_GPA_FILE_OBJ SET "${WORKERLET_GPA_FILE_OBJ}"
+            "licenseConcluded" "\"Zlib\"")
+    elseif(WORKERLET_GPA_REL MATCHES "^share/licenses/workerlet/zstd/")
+        string(JSON WORKERLET_GPA_FILE_OBJ SET "${WORKERLET_GPA_FILE_OBJ}"
+            "licenseConcluded" "\"BSD-3-Clause\"")
+    elseif(WORKERLET_GPA_REL MATCHES "^share/licenses/workerlet/(sqlite-vec|brotli|nodejs|web-streams-polyfill|c-ares)/")
+        string(JSON WORKERLET_GPA_FILE_OBJ SET "${WORKERLET_GPA_FILE_OBJ}"
+            "licenseConcluded" "\"MIT\"")
+    endif()
     string(REGEX REPLACE "^bin/" "" WORKERLET_GPA_DLL "${WORKERLET_GPA_REL}")
     if(WORKERLET_GPA_REL STREQUAL "bin/${WORKERLET_GPA_DLL}" AND
             WORKERLET_GPA_DLL IN_LIST WORKERLET_PACKAGE_RUNTIME_FILES)

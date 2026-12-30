@@ -114,22 +114,25 @@ The build limits native modules. The loader also checks the calling runtime
 and its grants. A module available to a trusted Binding may be absent from
 the application surface.
 
-The v0.7.2 worker uses QuickJS-Turbo `v0.18.0-turbo.4` (`c5b166d0`) and
+The v0.7.3 worker uses QuickJS-Turbo `v0.18.0-turbo.4` (`c5b166d0`) and
 txiki.js `v26.11.0` (`5133e8a4`). CMake prepares the vendor overlay in the
 build directory, applies the txiki.js patches, then applies workerlet patches
-`0001` through `0010`. The worker also includes libuv, WAMR, Web APIs and
+`0001` through `0010`. The worker also includes libuv, WAMR, vendored zlib,
+Brotli and Zstandard, Web APIs and
 the network client for `fetch()` and `EventSource`. mimalloc remains optional
 and off by default.
 
-QBC v2 lets the worker defer function loading. Selected Web APIs and Binding
+QBC v2 lets the worker defer function loading. In the default Web profile,
+selected Web APIs and Binding
 stream support initialize on first use. Startup garbage collection runs
 within a bounded window. The worker still evaluates the application before
 READY. A request that first uses a deferred API can pay its initialization
 cost.
 
 The Host can enable [Node.js built-ins and legacy fetch listeners](nodejs-compat.md)
-for `workerlet/app-v4` applications. With `nodejs_compat` the worker loads
-built-ins on demand. The [request lifecycle](nodejs-compat.md#request-isolation)
+for `workerlet/app-v4` applications. With `nodejs_compat` the worker captures
+Web Streams and `URLPattern` primordials at startup (`PROTO-ISO-01`) and loads
+built-in module slices on demand. The [request lifecycle](nodejs-compat.md#request-isolation)
 determines when it removes hooks, timers and mutable defaults.
 
 A worker without Bindings skips the Binding RPC bridge.

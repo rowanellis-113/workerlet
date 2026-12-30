@@ -330,7 +330,7 @@ not exposed to JavaScript. See:
 
 ## Zero-dependency embedding and single-binary self-spawn
 
-External C/C++ embedders can build workerlet with **zero external dependencies** (no Boost, OpenSSL, c-ares, or Jansson):
+External C/C++ embedders can build workerlet (and `workerlet-compile`) with **zero external library dependencies** (no Boost, OpenSSL, or c-ares; Jansson and mbedcrypto are vendored):
 
 ```bash
 cmake -S . -B build-embed -G Ninja \

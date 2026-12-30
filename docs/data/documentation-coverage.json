@@ -88,7 +88,7 @@
       "reviewed": true,
       "hashMode": "canonical-lf-text",
       "sha256": "713221d970b24f1ae9331021c4c3f7799304bd364be00a34990bebb51360e5e6",
-      "review": "Find the app, operator and Binding setup paths for workerlet 0.7.2."
+      "review": "Find the app, operator and Binding setup paths for workerlet 0.7."
     },
     {
       "path": "docs/design/README.md",
@@ -222,7 +222,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "be14b7f001f75a01a1a94f0ae5e5b8f0e3e2886ebd23e7ade0bdeec37fa3e376",
+      "sha256": "00fb3a2e83394538e3a3457e535a161b43fa8ad3bac230e710eba0d14b41bfba",
       "review": "Built-in lookup, request lifetime, Node timers, compression quotas and cryptographic operations."
     },
     {
@@ -230,7 +230,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "f425b72ca4a65d48f3192e0262be89e540024443376dcd0c36a02f335180961f",
+      "sha256": "42c4f6161b348c786b6fa1075b9da34996dbb43c518c175200b71093daa4f1d4",
       "review": "Worker startup, QBC v2 loading, runtime ownership and platform controls."
     },
     {
@@ -246,9 +246,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "106f2cd65b417651fb9e464398d50bba215138e8bb1add32fcaf54470a301d8f",
+      "sha256": "f2bf2adf50342148a2bb05b618079796d50ef0f00badca2b5730e5d62c9c4626",
       "review": "Request-local timers, User Timing, body and form conversions, console formatting and dynamic code policy.",
-      "lineCount": 83
+      "lineCount": 85
     },
     {
       "path": "docs/design/runtime/worker-sunk-cross-platform-sandbox.md",
@@ -561,7 +561,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "364bdd71b9e989b51f09914e5705ed95747c739b7eabff79b32c0100619cf353",
+      "sha256": "6fc7f9e3b96fa38b31a80e872344a1ca758bd4cf4c02de085ea58787c5147989",
       "review": "Local baseline comparison, permanent assertions, contract counts and outstanding release evidence."
     },
     {
@@ -577,9 +577,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "c272b2eac5b50f4c2a05202bda0af086697991c476f366d579539b0a437efe78",
+      "sha256": "aac1151c135c1519acefa8ea5c807307e2cdca7ec5ab3ef0ce31c25ede5f9e12",
       "review": "Source checkout, platform requirements, development and Release builds, and install checks.",
-      "lineCount": 279
+      "lineCount": 280
     },
     {
       "path": "docs/guides/build-on-windows.md",
@@ -594,7 +594,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "fba9379d2e4780c754c10d384636eba16e2fc9aaf4b0690719511a16b0d51e6e",
+      "sha256": "21fb08db6a974416f81803bd1b6b78a42ecee78c6c8840dd217fc447e4c1e06c",
       "review": "Configure app v4 and Host v3, authorize resources and connect installed Binding v2 packages."
     },
     {
@@ -917,7 +917,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "a20fc0644780bf23b422d8a18e39817249dffdfcb7b0fb76bdf0a9a10efe382b",
+      "sha256": "5585fd4d67c49b28c0d09983ab8d902f1089b13844f96c89c2e163be56a10d20",
       "review": "Seven runtimes, startup, independent app memory, same-application pools, fixed-bundle comparisons, stream tests and replay.",
       "archivedSource": "docs/history/archives/2026-11-17/performance-benchmarks.md.txt",
       "lineCount": 317
@@ -927,7 +927,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "f1b0f07a7778d1c72e4c46c6bba531e7331a7be8f1d89fe189fe9c3ddd0364aa",
+      "sha256": "6877316ab661a29ae8c1daf2c9a1ff7605f27ef8d7ca01d5c4eb75de7dbb096a",
       "review": "C ABI v8 startup, request and event lifetimes, cancellation, resource limits and self-spawn options.",
       "lineCount": 539
     },
@@ -1017,7 +1017,7 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "49da1fc2492c2c45b62950f89b8db89be9116fb3ac00af8084bac1f7dbd1bf13",
+      "sha256": "e7dc8d2b1a451f6ef3acc1cf61b26f978136552d55596d2fe4a510e31f87522a",
       "review": "WebSocket state, message ownership, outbound connections and close behavior.",
       "archivedSource": "docs/history/archives/2026-11-17/workerd-websocket-semantics.md.txt",
       "lineCount": 230
@@ -1085,9 +1085,9 @@
       "kind": "current-reference",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "ba058b3e9f563c4a4a27abff2918f1b8d15a11923a27934b74b58949e498028e",
+      "sha256": "4c2bb4b34c8c557e8933719a5b2133bbf945702f5421a9d34c958b4ec45596fb",
       "review": "Web API reference profiles, exceptions and Node.js qualification results for source and release builds.",
-      "lineCount": 465
+      "lineCount": 473
     },
     {
       "path": "examples/README.md",
@@ -1343,7 +1343,7 @@
       "kind": "release-history",
       "reviewed": true,
       "hashMode": "canonical-lf-text",
-      "sha256": "cc6cae7a4a77a5fef0b19c368e6b30de5c568a45892f706f694e1498195b8bd3",
+      "sha256": "ed846820471d8ae32169937fa8f8e0210bbee79fb0588acc3fe2d371d9689111",
       "review": "Release notes for workerlet v0.7.3 WebSocket/cancellation fixes, Node.js v24.14.0 parity, lazy bytecode slices, and binary size reduction."
     }
   ]

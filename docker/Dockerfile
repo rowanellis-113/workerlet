@@ -80,7 +80,14 @@ RUN set -eux; \
     cd "openssl-${OPENSSL_VERSION}"; \
     python3 /opt/provider-prep/tools/apply-native-provider-patches.py \
       --provider openssl --source "$PWD" > /tmp/openssl-source.json; \
-    ./config --prefix=/opt/workerlet-providers --openssldir=/opt/workerlet-providers --libdir=lib no-shared no-tests; \
+    ./config --prefix=/opt/workerlet-providers --openssldir=/opt/workerlet-providers --libdir=lib \
+      no-shared no-tests no-apps no-docs \
+      no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 \
+      no-sm2 no-sm3 no-sm4 no-aria no-bf no-camellia no-cast no-des \
+      no-idea no-md2 no-md4 no-mdc2 no-ocb no-rc2 no-rc4 no-rc5 \
+      no-rmd160 no-scrypt no-seed no-siphash no-whirlpool \
+      no-cms no-ts no-srp no-ocsp no-comp no-gost \
+      no-nextprotoneg no-psk no-ssl3 no-tls1 no-tls1_1; \
     make -j"${BUILD_JOBS}"; \
     make install_sw; \
     python3 /opt/provider-prep/tools/record-native-provider-install.py \
@@ -151,6 +158,7 @@ RUN set -eux; \
        /tmp/workerlet-build/workerlet-core \
        /tmp/workerlet-build/workerlet-compile \
        /out/; \
+    strip /out/workerlet /out/workerlet-core /out/workerlet-compile; \
     chmod 0755 /out/workerlet /out/workerlet-core /out/workerlet-compile; \
     rm -rf /tmp/workerlet-build
 

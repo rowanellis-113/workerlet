@@ -214,7 +214,7 @@ For example, `stream` covers Web Streams adapters and stream consumers.
 | Skipped at runtime | 5 | Memory requirements, DES3 wrap, a Windows-only test, TTY support and Intl. |
 | Expected limit rejection | 4 | Two deep async stacks and two oversized Buffer cases. Each must fail with a recognized limit error. |
 
-These counts come from a Linux run at [`3c1875ee`](https://github.com/rowanellis-113/workerlet/commit/3c1875ee26f1c1a69c9b1330de5ba1d5123b7cb3).
+These counts come from a Linux run at [`018751d8`](https://github.com/rowanellis-113/workerlet/commit/018751d848f34ee9c9ac5d8d8055bd10f8e1a5dc).
 The run covers the source build only. It provides no results for macOS,
 Windows or the published SDK.
 
@@ -237,15 +237,19 @@ checks request isolation and resource limits alongside the upstream groups.
 | Node streams | 16 KiB byte high-water mark. A bare `Transform` forwarded input. | 64 KiB. Supply a transform or use `PassThrough`. Adapters handle BYOB reads. | `PROTO-ISO-01` and `stream` |
 | Compression | Buffered input with miniz. Brotli, Zstandard, dictionaries and `Z_BLOCK` were unavailable. | Incremental codecs pause on backpressure. `maxOutputLength` raises `ERR_BUFFER_TOO_LARGE` instead of `ERR_BUFFER_OUT_OF_BOUNDS`. A one-byte `Unzip` at EOF raises `Z_BUF_ERROR`. | `ZLIB-STREAM-01`, `ZLIB-QUOTA-01` and `zlib` |
 | Buffers | `equals` and `concat` accepted `DataView`. A `NaN` length threw. | `DataView` raises `ERR_INVALID_ARG_TYPE`. `Buffer.from(ab, 0, NaN)` returns an empty buffer. `SlowBuffer` emits `DEP0030`. | `BUF-ISO-01` and `buffer` |
-| Cryptography | Signing and verification with supplied keys. Key generation threw `ERR_UNSUPPORTED_OPERATION`. | Adds [key generation, key agreement, SHAKE and AES key wrap](../design/runtime/nodejs-compat.md#cryptographic-operations-crypto-sec-01). | `CRYPTO-QUOTA-01` and `crypto` |
+| Cryptography | Signing and verification with supplied keys. Key generation threw `ERR_UNSUPPORTED_OPERATION`. | Adds [key generation, DiffieHellman and Weierstrass ECDH key agreement, SHAKE, RFC 3394/5649 AES key wrap and multi-chunk AES-ECB](../design/runtime/nodejs-compat.md#cryptographic-operations-crypto-sec-01). | `CRYPTO-SEC-01` and `crypto` |
 | Async hooks | Calling `createHook()` threw `ERR_UNSUPPORTED_OPERATION`. | Hooks belong to the enabling request. `AsyncResource` preserves the originating generation. | `HOOK-ISO-01` and `async_hooks` |
-| Windows paths | `win32.normalize()` lacked checks for reserved device names. | `normalize()` and `join()` handle reserved names and extended device paths. `matchesGlob()` bounds brace translation. | `path` and the Windows device-name cases in the worker suite |
+| Windows paths | `win32.normalize()` lacked checks for reserved device names. | `normalize()` and `join()` handle reserved names and extended device paths. `matchesGlob()` bounds brace translation. | `PATH-ISO-01`, `path` and the Windows device-name cases in the worker suite |
 | Mutable defaults | Some listeners and defaults persisted across requests. | [Request-scoped state](../design/runtime/nodejs-compat.md#state-shared-across-requests) includes console counters, process listeners and handler subscriptions. | `events`, `console`, `process`, `diagnostics_channel`, `util` and `perf_hooks` |
+| `process.version` and Web globals | `URLPattern` wrapper omitted `Symbol.toStringTag`. | `process.version` remains `'v22.14.0'` (`process.versions.node === '22.14.0'`) alongside the v24.14.0 test selection. `nodejs_compat` adapts `URLSearchParams`, `URL.prototype`, `URLPattern` (preserving `[Symbol.toStringTag]: 'URLPattern'`), `console`, `Event` and `SubtleCrypto.prototype.decrypt`. | `PROTO-ISO-01`, `url` and `worker_nodejs_compat_contract` |
 
 **Web stream transfer also changes with the flag off.** In the published
 SDK, transferring a readable stream with `structuredClone()` raises
 `DataCloneError`. The source build supports readable, writable and transform
-streams under the [Streams transfer rules](https://streams.spec.whatwg.org/#rs-transfer).
+streams under the [Streams transfer rules](https://streams.spec.whatwg.org/#rs-transfer)
+(`STR-02` in `tools/check-public-api.mjs`, `43/43` standards and `47/47` design
+checks). `MessagePort.prototype.postMessage` continues to reject stream transfer
+with `DataCloneError`.
 The worker suite checks invalid brands, duplicate endpoints and transfer
 of both ends of a transform. See [stream ownership](../design/runtime/web-platform-core.md#transfer-a-stream).
 
@@ -366,7 +370,11 @@ require explicit [Module Worker negotiation](embedding-api.md).
 to the inbound 101 echo handler caused `terminal continuation leak`. The same
 handler without that call echoed data and closed with code 1000. `0.7.3`
 defers published tail termination until HTTP settlement and locks the behavior
-in `worker_module_tail_lifecycle` (Subcases D–F). See the
+in `module_worker_tail_lifecycle` (Subcases D–F). `0.7.3` also repairs
+`RequestToken` release across all five cancellation and request-timeout
+branches (`module_worker_tail_lifecycle` beyond the 64-slot `token_pool_`
+free-list) and rejects POSIX `--app-dir` symbolic-link paths carrying a
+trailing slash (`host_local_workerlet_policy`). See the
 [WebSocket example](../guides/use-websockets.md#important-inbound-behaviors).
 
 [Run the Host checks](../guides/run-tests.md#managed-host) ·

@@ -59,7 +59,17 @@ def derive(root):
     assert abi == 8 and wire == 4
     # Bind the API/source description to its declared release, rather than just
     # relabeling a changed runtime tree with the old qualified commit.
-    source_paths = ["src", "include", "js", "patches", "cmake", "CMakeLists.txt", "vendor"]
+    source_paths = [
+        "src",
+        "include",
+        "js",
+        "patches",
+        "cmake",
+        "CMakeLists.txt",
+        "vendor",
+        "tools/workerlet-compile.cc",
+        "tools/bytecode_publish.h",
+    ]
     source_manifest = load(root / "docs/data/runtime-source-manifest.json")
     assert source_manifest["schema"] == 2
     assert source_manifest["sourceCommit"] == publication["productCheckout"]
@@ -317,18 +327,25 @@ def derive(root):
         "sourceScope": f"qualified {published['channel']} interface baseline ({published['tag']}); "
         + (
             "current checkout has declared engine, build, and runtime changes"
-            if actual_vendor_patch_changes
+            if any(
+                name.startswith(("patches/", "vendor/txiki.js", "vendor/quickjs-turbo"))
+                for name in actual_vendor_patch_changes
+            )
             else (
-                "current checkout has declared build and runtime changes"
-                if actual_runtime_changes and actual_build_changes
+                "current checkout has declared vendor, build, and runtime changes"
+                if actual_vendor_patch_changes
                 else (
-                    "current checkout has declared JS runtime changes"
-                    if actual_runtime_changes
-                    and checkout["kind"] == "runtime-optimization-successor"
+                    "current checkout has declared build and runtime changes"
+                    if actual_runtime_changes and actual_build_changes
                     else (
-                        "current checkout has declared runtime changes"
+                        "current checkout has declared JS runtime changes"
                         if actual_runtime_changes
-                        else "current checkout runtime inputs match"
+                        and checkout["kind"] == "runtime-optimization-successor"
+                        else (
+                            "current checkout has declared runtime changes"
+                            if actual_runtime_changes
+                            else "current checkout runtime inputs match"
+                        )
                     )
                 )
             )

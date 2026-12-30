@@ -106,9 +106,12 @@ bool read_source(const char* path, std::vector<std::uint8_t>* out) {
 }
 
 bool sha256_hex(const std::uint8_t* data, std::size_t size, std::string* out) {
+    if (size > 0 && data == nullptr) {
+        return false;
+    }
     unsigned char digest[32];
     static const std::uint8_t kEmpty = 0;
-    if (mbedtls_sha256(size > 0 && data != nullptr ? data : &kEmpty, size, digest, 0) != 0) {
+    if (mbedtls_sha256(size > 0 ? data : &kEmpty, size, digest, 0) != 0) {
         return false;
     }
     static constexpr char kHex[] = "0123456789abcdef";

@@ -6,7 +6,7 @@ window.WORKERLET_SITE_STATUS = {
     "branch": "main",
     "buildInputChanges": {
       "CMakeLists.txt": {
-        "currentGitObject": "d46b60e66e0095d23f6bf25749341496c630b4fb",
+        "currentGitObject": "0ecd27fd34e345246fe0a16890d2df622d0e2ce9",
         "qualifiedGitObject": "5c6bc3e8fdfd18e68bb4d4c25e37ec8a43374ece"
       },
       "cmake/GeneratePackageArtifacts.cmake": {

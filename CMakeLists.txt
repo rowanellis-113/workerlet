@@ -151,6 +151,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Alpine Linux musl ships standalone fortify-headers (/usr/include/fortify/stdio.h)
+# whose extern always_inline wrappers (e.g. vsnprintf passed by pointer in
+# libstdc++ __to_xstring) fail GCC LTO WPA inlining with:
+# "inlining failed in call to 'always_inline' 'vsnprintf': function body can be
+# overwritten at link time". Disable fortify-headers under LTO on Alpine/musl.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND WORKERLET_ENABLE_LTO AND
+   EXISTS "/usr/include/fortify/stdio.h")
+    add_compile_options(-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
+endif()
+
 set(WORKERLET_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(WORKERLET_CAPABILITY_MANIFEST
     "${CMAKE_CURRENT_SOURCE_DIR}/docs/data/capability-manifest.json")
@@ -386,7 +396,8 @@ function(workerlet_apply_release_size_opts target)
            CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
         target_compile_options("${target}" PRIVATE
             "$<$<CONFIG:Release>:-ffunction-sections;-fdata-sections>")
-        if(OPT_COLD)
+        get_target_property(_target_ipo "${target}" INTERPROCEDURAL_OPTIMIZATION)
+        if(OPT_COLD AND NOT (_target_ipo AND (CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")))
             target_compile_options("${target}" PRIVATE "$<$<CONFIG:Release>:-Os>")
         endif()
         if(OPT_NO_UNWIND)

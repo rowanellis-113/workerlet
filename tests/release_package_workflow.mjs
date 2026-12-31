@@ -256,6 +256,21 @@ export function auditReleasePackages(releaseWorkflow) {
     /^  workflow_dispatch:\s*$/m,
     'manual package preflight is available',
   );
+  const publishReleaseJob = releaseWorkflow
+    .split(/\r?\n  publish_release:\r?\n/)[1]
+    ?.split(/\r?\n  [a-z][a-z_-]+:\r?\n/)[0];
+  const publishReleaseHeader = publishReleaseJob?.split(/\r?\n    steps:\r?\n/)[0];
+  assert.ok(
+    publishReleaseHeader,
+    'release workflow publishes atomically after all package jobs succeed',
+  );
+  assert.ok(
+    publishReleaseHeader.includes('needs: [validation, package]') &&
+      publishReleaseHeader.includes(
+        "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')",
+      ),
+    'atomic release publisher requires validation + all 7 package jobs and stable tag push',
+  );
   const publishPackage = releaseStep('Publish package to GitHub Release');
   assert.ok(
     publishPackage.includes(
@@ -266,13 +281,13 @@ export function auditReleasePackages(releaseWorkflow) {
   const benchImageJob = releaseWorkflow
     .split(/\r?\n  bench_image:\r?\n/)[1]
     ?.split(/\r?\n  [a-z][a-z_-]+:\r?\n/)[0];
-  assert.ok(benchImageJob, 'release workflow invokes bench_image after package matrix');
+  assert.ok(benchImageJob, 'release workflow invokes bench_image after atomic release publication');
   assert.ok(
-    benchImageJob.includes('needs: package') &&
+    benchImageJob.includes('needs: [package, publish_release]') &&
       benchImageJob.includes(
         "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')",
       ) &&
       benchImageJob.includes('uses: ./.github/workflows/bench-image.yml'),
-    'bench_image publishes only on stable tag pushes after all package jobs succeed',
+    'bench_image publishes only on stable tag pushes after atomic release publication succeeds',
   );
 }

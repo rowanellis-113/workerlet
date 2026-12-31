@@ -346,17 +346,17 @@ class BenchCliTests(unittest.TestCase):
         ):
             self.assertIn(required, workflow)
 
-        # Verify release.yml invokes bench-image.yml and workerlet-image.yml after package matrix
-        # finishes on stable tags, and packages static Linux bench helper tools.
+        # Verify release.yml invokes bench-image.yml and workerlet-image.yml after atomic release
+        # publication finishes on stable tags, and packages static Linux bench helper tools.
         self.assertRegex(
             release_workflow,
-            r"  bench_image:\r?\n    needs: package\r?\n"
+            r"  bench_image:\r?\n    needs: \[package, publish_release\]\r?\n"
             r"    if: \$\{\{ github\.event_name == 'push' && startsWith\(github\.ref, 'refs/tags/v'\) && !contains\(github\.ref_name, '-'\) \}\}\r?\n"
             r"    uses: \./\.github/workflows/bench-image\.yml",
         )
         self.assertRegex(
             release_workflow,
-            r"  workerlet_image:\r?\n    needs: package\r?\n"
+            r"  workerlet_image:\r?\n    needs: \[package, publish_release\]\r?\n"
             r"    if: \$\{\{ github\.event_name == 'push' && startsWith\(github\.ref, 'refs/tags/v'\) && !contains\(github\.ref_name, '-'\) \}\}\r?\n"
             r"    uses: \./\.github/workflows/workerlet-image\.yml",
         )

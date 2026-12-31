@@ -83,9 +83,9 @@ RUN set -eux; \
     ./config --prefix=/opt/workerlet-providers --openssldir=/opt/workerlet-providers --libdir=lib \
       no-shared no-tests no-apps no-docs \
       no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 \
-      no-sm2 no-sm3 no-sm4 no-aria no-bf no-camellia no-cast no-des \
+      no-sm2 no-sm3 no-bf no-cast no-des \
       no-idea no-md2 no-md4 no-mdc2 no-ocb no-rc2 no-rc4 no-rc5 \
-      no-rmd160 no-scrypt no-seed no-siphash no-whirlpool \
+      no-rmd160 no-scrypt no-siphash no-whirlpool \
       no-cms no-ts no-srp no-ocsp no-comp no-gost \
       no-nextprotoneg no-psk no-ssl3 no-tls1 no-tls1_1; \
     make -j"${BUILD_JOBS}"; \

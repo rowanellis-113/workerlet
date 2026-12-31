@@ -156,10 +156,12 @@ jobs:
               python3 /src/tools/apply-native-provider-patches.py \
                 --provider openssl --source "$PWD" | tee /tmp/openssl-source.json
               echo "== openssl config"
+              # Keep aria/camellia/seed/sm4 enabled: patches/native-providers/openssl-qualified-corrections.patch
+              # includes their typed *_dispatch.h headers unconditionally.
               ./config --prefix=/opt/openssl35 --openssldir=/opt/openssl35 no-shared no-tests \
-                no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 no-sm4 \
-                no-aria no-bf no-camellia no-cast no-des no-idea no-md2 no-md4 no-mdc2 \
-                no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-seed no-siphash \
+                no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 \
+                no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 \
+                no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-siphash \
                 no-whirlpool no-cms no-ts no-srp no-ocsp no-comp no-gost no-nextprotoneg \
                 no-psk no-ssl3 no-tls1 no-tls1_1 no-apps no-docs
               echo "== openssl make"
@@ -275,9 +277,9 @@ jobs:
                 --provider openssl --source "$PWD" | tee /tmp/openssl-source.json
               echo "== openssl config"
               ./config --prefix=/opt/openssl35 --openssldir=/opt/openssl35 --libdir=lib no-shared no-tests \
-                no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 no-sm4 \
-                no-aria no-bf no-camellia no-cast no-des no-idea no-md2 no-md4 no-mdc2 \
-                no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-seed no-siphash \
+                no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 \
+                no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 \
+                no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-siphash \
                 no-whirlpool no-cms no-ts no-srp no-ocsp no-comp no-gost no-nextprotoneg \
                 no-psk no-ssl3 no-tls1 no-tls1_1 no-apps no-docs
               echo "== openssl make"
@@ -424,9 +426,9 @@ jobs:
             python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
               --provider openssl --source "$PWD" | tee "${RUNNER_TEMP}/openssl-source.json"
             ./config --prefix=/opt/openssl35 --openssldir=/opt/openssl35 no-shared no-tests \
-              no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 no-sm4 \
-              no-aria no-bf no-camellia no-cast no-des no-idea no-md2 no-md4 no-mdc2 \
-              no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-seed no-siphash \
+              no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 \
+              no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 \
+              no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-siphash \
               no-whirlpool no-cms no-ts no-srp no-ocsp no-comp no-gost no-nextprotoneg \
               no-psk no-ssl3 no-tls1 no-tls1_1 no-apps no-docs
             make -j2
@@ -617,9 +619,9 @@ jobs:
               "--prefix=$prefix" `
               "--openssldir=$prefix\ssl" `
               no-shared no-tests no-apps no-docs no-asm `
-              no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 no-sm4 `
-              no-aria no-bf no-camellia no-cast no-des no-idea no-md2 no-md4 no-mdc2 `
-              no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-seed no-siphash `
+              no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 `
+              no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 `
+              no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-siphash `
               no-whirlpool no-cms no-ts no-srp no-ocsp no-comp no-gost no-nextprotoneg `
               no-psk no-ssl3 no-tls1 no-tls1_1
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

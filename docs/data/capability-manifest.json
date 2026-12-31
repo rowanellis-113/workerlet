@@ -124,7 +124,7 @@
       "ambient_authority": []
     },
     "workerlet:env": {
-      "source": "src/worker/worker_runtime.cc",
+      "source": "src/worker/worker_builtin_modules.cc",
       "source_imports": [],
       "runtime_imports": [],
       "exports": [
@@ -135,7 +135,7 @@
       ]
     },
     "workerlet:permissions": {
-      "source": "src/worker/worker_runtime.cc",
+      "source": "src/worker/worker_builtin_modules.cc",
       "source_imports": [],
       "runtime_imports": [],
       "exports": [
@@ -146,7 +146,7 @@
       ]
     },
     "workerlet:system": {
-      "source": "src/worker/worker_runtime.cc",
+      "source": "src/worker/worker_builtin_modules.cc",
       "source_imports": [],
       "runtime_imports": [],
       "exports": [
@@ -155,7 +155,7 @@
       "ambient_authority": []
     },
     "workerlet:storage": {
-      "source": "src/worker/worker_runtime.cc",
+      "source": "src/worker/worker_builtin_modules.cc",
       "source_imports": [],
       "runtime_imports": [],
       "exports": [
@@ -164,7 +164,7 @@
       "ambient_authority": []
     },
     "workerlet:stdio": {
-      "source": "src/worker/worker_runtime.cc",
+      "source": "src/worker/worker_builtin_modules.cc",
       "source_imports": [],
       "runtime_imports": [],
       "exports": [
@@ -175,7 +175,7 @@
       ]
     },
     "workerlet:fs": {
-      "source": "src/worker/worker_runtime.cc",
+      "source": "src/worker/worker_builtin_modules.cc",
       "source_imports": [],
       "runtime_imports": [],
       "exports": [

@@ -1,10 +1,13 @@
 // Internal WebIDL conversion helpers using startup-captured intrinsics so
 // application mutations of String.prototype / TypeError cannot interfere.
 
-const reflectApply = Reflect.apply;
-const IntrinsicTypeError = TypeError;
-const strToWellFormed =
-  typeof String.prototype.toWellFormed === 'function' ? String.prototype.toWellFormed : null;
+import { runtimeIntrinsics } from './runtime-intrinsics.js';
+
+const {
+  reflectApply,
+  TypeError: IntrinsicTypeError,
+  stringToWellFormed: strToWellFormed,
+} = runtimeIntrinsics;
 
 export function isObject(value) {
   return value !== null && (typeof value === 'object' || typeof value === 'function');

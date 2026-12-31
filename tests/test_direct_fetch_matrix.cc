@@ -2,6 +2,7 @@
 #include "egress_test_policy.h"
 #include "graceful_worker_exit.h"
 
+#include "common/ipc_validation.h"
 #include "common/win32_compat.h"
 #if defined(_WIN32)
 #include <ws2tcpip.h>
@@ -898,8 +899,8 @@ int main(int argc, char** argv) {
                    "load matrix bundle");
     const uint32_t sandbox_features = wait_for_ready(worker);
     if (strict) {
-        require((sandbox_features & WORKERLET_SANDBOX_FEATURE_STRICT_BASE) ==
-                    WORKERLET_SANDBOX_FEATURE_STRICT_BASE,
+        const uint32_t expected_base = workerlet::platform_strict_base_features(false);
+        require((sandbox_features & expected_base) == expected_base,
                 "strict direct-fetch worker reports mandatory sandbox features");
     }
 

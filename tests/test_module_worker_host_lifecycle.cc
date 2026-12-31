@@ -98,7 +98,7 @@ make_mw_factory(const std::string& worker_path, const std::string& bundle,
         workerlet_worker_config cfg;
         workerlet_worker_config_init(&cfg);
         cfg.worker_path = worker_path.c_str();
-        cfg.strict_sandbox = 0;
+        cfg.strict_sandbox = 1;
         cfg.max_inflight_requests = max_inflight;
         cfg.request_timeout_ms = timeout_ms;
 
@@ -254,7 +254,7 @@ export default {
         workerlet_worker_config cfg;
         workerlet_worker_config_init(&cfg);
         cfg.worker_path = worker_path;
-        cfg.strict_sandbox = 0;
+        cfg.strict_sandbox = 1;
         cfg.request_timeout_ms = 5000;
 
         workerlet_module_worker_options mw = {};

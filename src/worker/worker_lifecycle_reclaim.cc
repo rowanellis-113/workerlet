@@ -17,18 +17,10 @@ int WorkerRuntime::interrupt_handler(JSContext*, void* opaque) {
     }
 #endif
     const uint64_t now = uv_hrtime();
-    if (self->inspector_enabled_ && !self->destroying_runtimes_) {
-        if (!self->inspector_targets_.empty()) {
-            self->maybe_signal_profiler_sample(self->inspector_targets_[0], now);
-        }
-        if (!self->in_interrupt_ipc_poll_ &&
-            now >= self->inspector_last_interrupt_poll_ns_ + 2000000ULL) {
-            self->inspector_last_interrupt_poll_ns_ = now;
-            self->poll_ipc_nonblocking_from_interrupt();
-        }
+    if (self->inspector_.is_enabled() && !self->destroying_runtimes_) {
+        self->inspector_.on_user_interrupt_tick(now);
     }
-    if (self->inspector_user_terminate_requested_) {
-        self->inspector_user_terminate_requested_ = false;
+    if (self->inspector_.consume_user_terminate_requested()) {
         return 1;
     }
     // Poison is a runtime-wide terminal state. It must cap every job,
@@ -39,7 +31,7 @@ int WorkerRuntime::interrupt_handler(JSContext*, void* opaque) {
     // While paused in the debugger, request deadlines are frozen and will
     // be shifted by pause duration on resume (§7.4.5). Explicit
     // Runtime.terminateExecution is already handled above.
-    if (self->inspector_paused_count_ > 0) {
+    if (self->inspector_.is_paused()) {
         return 0;
     }
     if (self->interrupted_request_id_ != 0) {
@@ -68,58 +60,6 @@ int WorkerRuntime::interrupt_handler(JSContext*, void* opaque) {
     return 0;
 }
 
-// SQLite runs synchronously on this thread. Do not re-enter JS, poll IPC or
-// mark a cooperative database interruption as a fatal QuickJS unwind.
-uint64_t WorkerRuntime::sqlite_deadline(void* opaque) {
-    WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
-    if (self->binding_shutdown_deadline_ns_) {
-        return self->binding_shutdown_deadline_ns_;
-    }
-    if (self->binding_disposal_state_.deadline_ns) {
-        return self->binding_disposal_state_.deadline_ns;
-    }
-    if (self->poisoned_) {
-        return self->poison_deadline_ns_;
-    }
-    if (self->inspector_paused_count_ > 0) {
-        return 0;
-    }
-    // The call scope follows Promise reactions and timers, unlike the
-    // dispatch stack. A retired scope must never start more database work.
-    const BindingCallScope* scope = self->current_binding_call_scope_;
-    if (!scope) {
-        return 0;
-    }
-    if (scope->retired || scope->cancelled) {
-        return 1;
-    }
-    // Console jobs share the synthetic scope of their inspector connection.
-    if (self->active_synth_eval_scopes_.count(scope->call_id)) {
-        return 0;
-    }
-    const auto found = self->pending_binding_calls_.find(scope->call_id);
-    if (found == self->pending_binding_calls_.end() ||
-        found->second.state == BindingCallState::kCanceling) {
-        return 1;
-    }
-    return found->second.deadline_ns;
-}
-
-// A cancelled operation may still release resources and settle promises.
-// It cannot initiate more I/O. Successful calls may own live streams.
-bool WorkerRuntime::binding_io_allowed() const {
-    const BindingCallScope* scope = current_binding_call_scope_;
-    if (!scope) {
-        return true;
-    }
-    if (scope->retired || scope->cancelled) {
-        return false;
-    }
-    const auto found = pending_binding_calls_.find(scope->call_id);
-    return found == pending_binding_calls_.end() || inspector_paused_count_ ||
-           !workerlet::is_binding_call_expired(uv_hrtime(), found->second.deadline_ns);
-}
-
 // Binding v1 §5.3: the same deadline follows dispatch and async jobs.
 int WorkerRuntime::binding_interrupt_handler(JSContext* ctx, void* opaque) {
     WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
@@ -132,22 +72,11 @@ int WorkerRuntime::binding_interrupt_handler(JSContext* ctx, void* opaque) {
         self->enforce_darwin_memory_limit();
     }
 #endif
-    if (self->inspector_enabled_ && !self->destroying_runtimes_) {
-        const uint64_t poll_now = uv_hrtime();
-        for (size_t i = 0; i < self->inspector_targets_.size(); ++i) {
-            InspectorTarget* t = self->inspector_targets_[i];
-            if (t && t->kind == workerlet::protocol::kInspectorTargetBinding && t->ctx == ctx) {
-                self->maybe_signal_profiler_sample(t, poll_now);
-                break;
-            }
-        }
-        if (!self->in_interrupt_ipc_poll_ &&
-            poll_now >= self->inspector_last_interrupt_poll_ns_ + 2000000ULL) {
-            self->inspector_last_interrupt_poll_ns_ = poll_now;
-            self->poll_ipc_nonblocking_from_interrupt();
-        }
+    if (self->inspector_.is_enabled() && !self->destroying_runtimes_) {
+        self->inspector_.on_binding_interrupt_tick(ctx, uv_hrtime());
     }
-    if (self->check_and_consume_binding_terminate(ctx)) {
+    if (self->inspector_.is_enabled() &&
+        self->inspector_.check_and_consume_binding_terminate(ctx)) {
         return 1;
     }
     if (self->binding_shutdown_deadline_ns_ != 0) {
@@ -170,7 +99,7 @@ int WorkerRuntime::binding_interrupt_handler(JSContext* ctx, void* opaque) {
     }
     // Freeze Binding call deadlines while paused in the debugger (§7.4.5);
     // explicit Runtime.terminateExecution is already handled above.
-    if (self->inspector_paused_count_ > 0) {
+    if (self->inspector_.is_paused()) {
         return 0;
     }
     const std::map<uint64_t, PendingBindingCall>::iterator found =
@@ -2083,7 +2012,7 @@ void WorkerRuntime::terminate_published_tail(uint64_t request_id, uint8_t termin
 
 void WorkerRuntime::expire_tails() {
     if (!config_.module_worker_present || published_tail_groups_.empty() ||
-        inspector_paused_count_ > 0) {
+        inspector_.is_paused()) {
         return;
     }
     const uint64_t now = uv_hrtime();
@@ -2983,7 +2912,7 @@ void WorkerRuntime::shutdown() {
         return;
     }
     shutting_down_ = true;
-    stop_inspector_timers_and_abort();
+    inspector_.stop_timers_and_abort();
     notify_event_sources_final(0);
     if (diag_enabled_ && !destroying_runtimes_ && ctx_ != NULL &&
         JS_IsFunction(ctx_, binding_init_stats_fn_)) {

@@ -1,15 +1,20 @@
 #include "worker/sandbox.h"
 #include "workerlet/runtime.h"
+#include "win32_sandbox_test_helpers.h"
 
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #if defined(__linux__) || defined(__APPLE__)
 #include <arpa/inet.h>
+#include <ctime>
 #include <dirent.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -23,6 +28,11 @@
 #include <unistd.h>
 #endif
 
+#if defined(__APPLE__)
+#include <sys/event.h>
+#include <sys/random.h>
+#endif
+
 #if defined(__linux__)
 #include <linux/openat2.h>
 #include <sys/inotify.h>
@@ -32,9 +42,7 @@
 
 #if defined(_WIN32)
 #include "common/sandbox_win32_token.h"
-#include <windows.h>
-#include <aclapi.h>
-#include <sddl.h>
+#include <bcrypt.h>
 #endif
 
 // macOS does not define SOCK_CLOEXEC; these IPC pairs do not cross exec
@@ -68,6 +76,569 @@ void require(bool condition, const char* message) {
 }
 
 #if defined(_WIN32)
+std::wstring to_win32_wide_path(const std::string& utf8) {
+    std::wstring wide;
+    if (!workerlet::win32::utf8_to_wide(utf8, &wide)) {
+        return std::wstring();
+    }
+    for (size_t i = 0; i < wide.size(); ++i) {
+        if (wide[i] == L'/') {
+            wide[i] = L'\\';
+        }
+    }
+    return wide;
+}
+
+void write_test_file_bytes(const std::string& path, const char* data) {
+    const std::wstring wpath = to_win32_wide_path(path);
+    require(!wpath.empty(), "convert test fixture path to wide");
+    HANDLE h = CreateFileW(wpath.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    require(h != INVALID_HANDLE_VALUE, "open test fixture for writing");
+    const DWORD len = static_cast<DWORD>(std::strlen(data));
+    DWORD written = 0;
+    const BOOL ok = (len == 0) || (WriteFile(h, data, len, &written, NULL) && written == len);
+    CloseHandle(h);
+    require(ok != FALSE, "write test fixture bytes");
+}
+
+int spawn_win32_binding_child(const std::string& submode, const std::string& mode_dir,
+                              bool keep_current_user, uint16_t port, std::string* out_err) {
+    char self_exe[MAX_PATH] = {};
+    require(GetModuleFileNameA(NULL, self_exe, MAX_PATH) > 0, "GetModuleFileNameA");
+    workerlet::win32_sandbox::StrictTokenOptions tok_opts;
+    tok_opts.keep_current_user = keep_current_user;
+    HANDLE primary = NULL;
+    HANDLE outer_job = NULL;
+    std::string win_err;
+    require(workerlet::win32_sandbox::create_strict_primary_token(tok_opts, &primary, &win_err),
+            "create_strict_primary_token for binding probe");
+    require(workerlet::win32_sandbox::create_strict_job_object(256ULL * 1024ULL * 1024ULL, true,
+                                                               &outer_job, &win_err),
+            "create_strict_job_object for binding probe");
+    SECURITY_ATTRIBUTES psa = {};
+    psa.nLength = sizeof(psa);
+    psa.bInheritHandle = TRUE;
+    HANDLE err_rd = NULL;
+    HANDLE err_wr = NULL;
+    require(CreatePipe(&err_rd, &err_wr, &psa, 0) != FALSE, "CreatePipe for binding probe");
+    SetHandleInformation(err_rd, HANDLE_FLAG_INHERIT, 0);
+
+    std::string cmd = std::string("\"") + self_exe + "\" --win32-binding-child " + submode + " \"" +
+                      mode_dir + "\" " + std::to_string(port);
+    STARTUPINFOA si;
+    std::memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = INVALID_HANDLE_VALUE;
+    si.hStdOutput = err_wr;
+    si.hStdError = err_wr;
+    PROCESS_INFORMATION pi;
+    std::memset(&pi, 0, sizeof(pi));
+    const BOOL ok = CreateProcessAsUserA(primary, self_exe, &cmd[0], NULL, NULL, TRUE,
+                                         DETACHED_PROCESS | CREATE_SUSPENDED, NULL, NULL, &si, &pi);
+    CloseHandle(primary);
+    CloseHandle(err_wr);
+    require(ok != FALSE, "CreateProcessAsUserA win32 binding probe");
+    require(AssignProcessToJobObject(outer_job, pi.hProcess) != FALSE,
+            "AssignProcessToJobObject win32 binding probe");
+    require(ResumeThread(pi.hThread) != static_cast<DWORD>(-1), "ResumeThread win32 binding probe");
+    CloseHandle(pi.hThread);
+    require(WaitForSingleObject(pi.hProcess, 15000) == WAIT_OBJECT_0, "wait win32 binding probe");
+    std::string child_err;
+    char ebuf[512];
+    DWORD er = 0;
+    while (ReadFile(err_rd, ebuf, sizeof(ebuf), &er, NULL) && er > 0) {
+        child_err.append(ebuf, er);
+    }
+    CloseHandle(err_rd);
+    DWORD ec = 999;
+    require(GetExitCodeProcess(pi.hProcess, &ec) != FALSE, "GetExitCodeProcess win32 binding");
+    CloseHandle(pi.hProcess);
+    CloseHandle(outer_job);
+    if (out_err != NULL) {
+        *out_err = child_err;
+    }
+    return static_cast<int>(ec);
+}
+
+int run_win32_binding_child(const std::string& submode, const std::string& mode_dir,
+                            uint16_t port) {
+    const uint32_t expected_base = workerlet::platform_strict_base_features(false);
+    auto make_cfg = [&](const std::vector<std::string>& profiles,
+                        const std::vector<std::string>& ro_paths,
+                        const std::vector<std::string>& rw_paths) {
+        workerlet::SandboxConfig cfg;
+        cfg.strict = true;
+        cfg.address_space_limit = 256ULL * 1024ULL * 1024ULL;
+        cfg.file_descriptor_limit = 64;
+        cfg.required_features = expected_base;
+        cfg.binding_profiles = profiles;
+        cfg.binding_read_paths = ro_paths;
+        cfg.binding_write_paths = rw_paths;
+        return cfg;
+    };
+    auto verify_token_restricted_low_il = [&]() -> bool {
+        bool restricted = false;
+        DWORD rid = 0xFFFFFFFFu;
+        DWORD privs = 0xFFFFFFFFu;
+        std::string terr;
+        return workerlet::win32_sandbox::query_current_token_state(&restricted, &rid, &privs,
+                                                                   &terr) &&
+               restricted && rid <= SECURITY_MANDATORY_LOW_RID && privs == 0;
+    };
+    auto check_acg_blocks_rwx = [&]() -> bool {
+#if !defined(WORKERLET_ASAN_BUILD) && !defined(WORKERLET_SANITIZER_SANDBOX)
+        void* rwx = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        if (rwx != NULL) {
+            VirtualFree(rwx, 0, MEM_RELEASE);
+            return false;
+        }
+        return GetLastError() == ERROR_DYNAMIC_CODE_BLOCKED;
+#else
+        return true;
+#endif
+    };
+    auto check_acg_blocks_rx = [&]() -> bool {
+#if !defined(WORKERLET_ASAN_BUILD) && !defined(WORKERLET_SANITIZER_SANDBOX)
+        void* rx = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READ);
+        if (rx != NULL) {
+            VirtualFree(rx, 0, MEM_RELEASE);
+            return false;
+        }
+        return GetLastError() == ERROR_DYNAMIC_CODE_BLOCKED;
+#else
+        return true;
+#endif
+    };
+
+    if (submode == "setup-error") {
+        // 1. Missing read path fails closed.
+        {
+            workerlet::SandboxConfig cfg =
+                make_cfg({"filesystem-read"}, {mode_dir + "/nonexistent"}, {});
+            uint32_t features = 0;
+            std::string err;
+            if (workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+                err.find("does not exist") == std::string::npos) {
+                std::cerr << "setup-error missing path unexpected: " << err << std::endl;
+                return 10;
+            }
+        }
+        // 2. Medium-IL writable dir without Low-IL SACL fails closed.
+        {
+            workerlet::SandboxConfig cfg =
+                make_cfg({"filesystem-write"}, {}, {mode_dir + "/medium_rw"});
+            uint32_t features = 0;
+            std::string err;
+            if (workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+                err.find("Low Mandatory Integrity Label") == std::string::npos) {
+                std::cerr << "setup-error missing Low-IL unexpected: " << err << std::endl;
+                return 11;
+            }
+        }
+        // 3. Reparse point / junction read grant fails closed (BUG-6).
+        {
+            workerlet::SandboxConfig cfg =
+                make_cfg({"filesystem-read"}, {mode_dir + "/junc_dir"}, {});
+            uint32_t features = 0;
+            std::string err;
+            if (workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+                err.find("must not be a symlink or reparse point") == std::string::npos) {
+                std::cerr << "setup-error junction read unexpected: " << err << std::endl;
+                return 12;
+            }
+        }
+        // 4. Reparse point / junction write grant fails closed (BUG-6).
+        {
+            workerlet::SandboxConfig cfg =
+                make_cfg({"filesystem-write"}, {}, {mode_dir + "/junc_dir"});
+            uint32_t features = 0;
+            std::string err;
+            if (workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+                err.find("must not be a symlink or reparse point") == std::string::npos) {
+                std::cerr << "setup-error junction write unexpected: " << err << std::endl;
+                return 13;
+            }
+        }
+        return 0;
+    }
+
+    if (submode == "write") {
+        const std::string rw = mode_dir + "/rw";
+        const std::string ro = mode_dir + "/ro";
+        workerlet::SandboxConfig cfg =
+            make_cfg({"filesystem-read", "filesystem-write"}, {ro}, {rw});
+        uint32_t features = 0;
+        std::string err;
+        if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+            (features & expected_base) != expected_base) {
+            std::cerr << "win32 write apply_sandbox failed: " << err << std::endl;
+            return 20;
+        }
+        if (!verify_token_restricted_low_il()) {
+            return 21;
+        }
+        const std::wstring created = to_win32_wide_path(rw + "/created.txt");
+        const std::wstring renamed = to_win32_wide_path(rw + "/renamed.txt");
+        HANDLE h = CreateFileW(created.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            std::cerr << "win32 rw CreateFileW failed: " << GetLastError() << std::endl;
+            return 22;
+        }
+        DWORD written = 0;
+        const BOOL wok = WriteFile(h, "ok", 2, &written, NULL) && written == 2;
+        CloseHandle(h);
+        if (!wok || !MoveFileExW(created.c_str(), renamed.c_str(), MOVEFILE_REPLACE_EXISTING) ||
+            !DeleteFileW(renamed.c_str())) {
+            return 23;
+        }
+        const std::wstring existing = to_win32_wide_path(ro + "/existing.txt");
+        HANDLE hr = CreateFileW(existing.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hr == INVALID_HANDLE_VALUE) {
+            return 24;
+        }
+        CloseHandle(hr);
+        const std::wstring denied = to_win32_wide_path(ro + "/denied.txt");
+        HANDLE hd = CreateFileW(denied.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hd != INVALID_HANDLE_VALUE) {
+            CloseHandle(hd);
+            DeleteFileW(denied.c_str());
+            return 25;
+        }
+        if (GetLastError() != ERROR_ACCESS_DENIED) {
+            return 26;
+        }
+        if (!check_acg_blocks_rwx()) {
+            return 27;
+        }
+        return 0;
+    }
+
+    if (submode == "read") {
+        const std::string ro = mode_dir + "/ro";
+        if (!verify_token_restricted_low_il()) {
+            return 30;
+        }
+        workerlet::SandboxConfig cfg = make_cfg({"filesystem-read"}, {ro}, {});
+        uint32_t features = 0;
+        std::string err;
+        if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+            (features & expected_base) != expected_base) {
+            std::cerr << "win32 read apply_sandbox failed: " << err << std::endl;
+            return 31;
+        }
+        const std::wstring data_w = to_win32_wide_path(ro + "/data.txt");
+        HANDLE hr = CreateFileW(data_w.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hr == INVALID_HANDLE_VALUE) {
+            std::cerr << "win32 read ro/data.txt failed: " << GetLastError() << std::endl;
+            return 32;
+        }
+        char buf[16] = {};
+        DWORD got = 0;
+        const BOOL rok = ReadFile(hr, buf, sizeof(buf), &got, NULL) && got > 0;
+        CloseHandle(hr);
+        if (!rok) {
+            return 33;
+        }
+        const std::wstring hack_w = to_win32_wide_path(ro + "/hack.txt");
+        HANDLE hw = CreateFileW(hack_w.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hw != INVALID_HANDLE_VALUE) {
+            CloseHandle(hw);
+            DeleteFileW(hack_w.c_str());
+            return 34;
+        }
+        if (GetLastError() != ERROR_ACCESS_DENIED) {
+            return 35;
+        }
+        return 0;
+    }
+
+    if (submode == "watch") {
+        const std::string watch_dir = mode_dir + "/watch";
+        workerlet::SandboxConfig cfg =
+            make_cfg({"filesystem-read", "filesystem-watch"}, {watch_dir}, {});
+        uint32_t features = 0;
+        std::string err;
+        if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+            (features & expected_base) != expected_base) {
+            std::cerr << "win32 watch apply_sandbox failed: " << err << std::endl;
+            return 40;
+        }
+        const std::wstring dir_w = to_win32_wide_path(watch_dir);
+        HANDLE dh =
+            CreateFileW(dir_w.c_str(), FILE_LIST_DIRECTORY,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
+        if (dh == INVALID_HANDLE_VALUE) {
+            std::cerr << "win32 watch dir open failed: " << GetLastError() << std::endl;
+            return 41;
+        }
+        char notify_buf[512] = {};
+        OVERLAPPED ov;
+        std::memset(&ov, 0, sizeof(ov));
+        ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (ov.hEvent == NULL) {
+            CloseHandle(dh);
+            return 42;
+        }
+        DWORD bytes = 0;
+        const BOOL watch_ok = ReadDirectoryChangesW(
+            dh, notify_buf, sizeof(notify_buf), FALSE,
+            FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE, &bytes, &ov, NULL);
+        const DWORD watch_err = watch_ok ? ERROR_SUCCESS : GetLastError();
+        CancelIo(dh);
+        CloseHandle(ov.hEvent);
+        CloseHandle(dh);
+        if (!watch_ok && watch_err != ERROR_IO_PENDING) {
+            std::cerr << "win32 ReadDirectoryChangesW failed: " << watch_err << std::endl;
+            return 43;
+        }
+        const std::wstring denied_w = to_win32_wide_path(watch_dir + "/denied.txt");
+        HANDLE hw = CreateFileW(denied_w.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hw != INVALID_HANDLE_VALUE) {
+            CloseHandle(hw);
+            DeleteFileW(denied_w.c_str());
+            return 44;
+        }
+        if (GetLastError() != ERROR_ACCESS_DENIED) {
+            return 45;
+        }
+        return 0;
+    }
+
+    if (submode == "sqlite") {
+        const std::string dbdir = mode_dir + "/dbdir";
+        const std::string outside = mode_dir + "/outside";
+        workerlet::SandboxConfig cfg =
+            make_cfg({"filesystem-read", "filesystem-write", "sqlite"}, {dbdir}, {dbdir});
+        uint32_t features = 0;
+        std::string err;
+        if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+            (features & expected_base) != expected_base) {
+            std::cerr << "win32 sqlite apply_sandbox failed: " << err << std::endl;
+            return 50;
+        }
+        const std::wstring db_w = to_win32_wide_path(dbdir + "/test.db");
+        const std::wstring wal_w = to_win32_wide_path(dbdir + "/test.db-wal");
+        const std::wstring shm_w = to_win32_wide_path(dbdir + "/test.db-shm");
+        HANDLE db_h = CreateFileW(db_w.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, NULL);
+        HANDLE wal_h = CreateFileW(wal_w.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS,
+                                   FILE_ATTRIBUTE_NORMAL, NULL);
+        HANDLE shm_h = CreateFileW(shm_w.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS,
+                                   FILE_ATTRIBUTE_NORMAL, NULL);
+        if (db_h == INVALID_HANDLE_VALUE || wal_h == INVALID_HANDLE_VALUE ||
+            shm_h == INVALID_HANDLE_VALUE) {
+            if (db_h != INVALID_HANDLE_VALUE)
+                CloseHandle(db_h);
+            if (wal_h != INVALID_HANDLE_VALUE)
+                CloseHandle(wal_h);
+            if (shm_h != INVALID_HANDLE_VALUE)
+                CloseHandle(shm_h);
+            return 51;
+        }
+        OVERLAPPED lov;
+        std::memset(&lov, 0, sizeof(lov));
+        const BOOL locked =
+            LockFileEx(db_h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &lov);
+        if (locked) {
+            UnlockFileEx(db_h, 0, 1, 0, &lov);
+        }
+        DWORD wn = 0;
+        const BOOL wal_ok =
+            WriteFile(wal_h, "wal", 3, &wn, NULL) && wn == 3 && FlushFileBuffers(wal_h) != FALSE;
+        LARGE_INTEGER shm_sz;
+        shm_sz.QuadPart = 32768;
+        bool shm_ok = false;
+        if (SetFilePointerEx(shm_h, shm_sz, NULL, FILE_BEGIN) && SetEndOfFile(shm_h)) {
+            HANDLE map_h = CreateFileMappingW(shm_h, NULL, PAGE_READWRITE, 0, 32768, NULL);
+            if (map_h != NULL) {
+                void* view = MapViewOfFile(map_h, FILE_MAP_ALL_ACCESS, 0, 0, 32768);
+                if (view != NULL) {
+                    static_cast<unsigned char*>(view)[0] = 0x5Au;
+                    UnmapViewOfFile(view);
+                    shm_ok = true;
+                }
+                CloseHandle(map_h);
+            }
+        }
+        CloseHandle(db_h);
+        CloseHandle(wal_h);
+        CloseHandle(shm_h);
+        if (!locked || !wal_ok || !shm_ok) {
+            return 52;
+        }
+        const std::wstring escape_w = to_win32_wide_path(outside + "/escape.db");
+        HANDLE he = CreateFileW(escape_w.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (he != INVALID_HANDLE_VALUE) {
+            CloseHandle(he);
+            DeleteFileW(escape_w.c_str());
+            return 53;
+        }
+        if (GetLastError() != ERROR_ACCESS_DENIED) {
+            return 54;
+        }
+        return 0;
+    }
+
+    if (submode == "network") {
+        workerlet::SandboxConfig cfg = make_cfg({"network-client"}, {}, {});
+        uint32_t features = 0;
+        std::string err;
+        if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+            (features & expected_base) != expected_base) {
+            std::cerr << "win32 network apply_sandbox failed: " << err << std::endl;
+            return 60;
+        }
+        if (!workerlet::win32::ensure_winsock()) {
+            return 61;
+        }
+        const SOCKET cs = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, 0);
+        if (cs == INVALID_SOCKET) {
+            return 62;
+        }
+        struct sockaddr_in dst = {};
+        dst.sin_family = AF_INET;
+        dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        dst.sin_port = htons(port);
+        const int rc = connect(cs, reinterpret_cast<struct sockaddr*>(&dst), sizeof(dst));
+        closesocket(cs);
+        if (rc != 0) {
+            return 63;
+        }
+        STARTUPINFOA csi;
+        std::memset(&csi, 0, sizeof(csi));
+        csi.cb = sizeof(csi);
+        PROCESS_INFORMATION cpi;
+        std::memset(&cpi, 0, sizeof(cpi));
+        char child_cmd[] = "cmd.exe /c exit 0";
+        if (CreateProcessA(NULL, child_cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &csi,
+                           &cpi)) {
+            TerminateProcess(cpi.hProcess, 1);
+            CloseHandle(cpi.hThread);
+            CloseHandle(cpi.hProcess);
+            return 64;
+        }
+        return 0;
+    }
+
+    if (submode == "wasi") {
+        const std::string wasi_ro = mode_dir + "/wasi_ro";
+        workerlet::SandboxConfig cfg = make_cfg({"filesystem-read", "wasi"}, {wasi_ro}, {});
+        uint32_t features = 0;
+        std::string err;
+        if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+            (features & expected_base) != expected_base) {
+            std::cerr << "win32 wasi apply_sandbox failed: " << err << std::endl;
+            return 70;
+        }
+        BYTE rnd[16] = {};
+        if (BCryptGenRandom(NULL, rnd, sizeof(rnd), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+            return 71;
+        }
+        void* wasm_mem = VirtualAlloc(NULL, 65536, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (wasm_mem == NULL) {
+            return 72;
+        }
+        static_cast<unsigned char*>(wasm_mem)[0] = 42;
+        VirtualFree(wasm_mem, 0, MEM_RELEASE);
+        const std::wstring input_w = to_win32_wide_path(wasi_ro + "/input.txt");
+        HANDLE hr = CreateFileW(input_w.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hr == INVALID_HANDLE_VALUE) {
+            return 73;
+        }
+        CloseHandle(hr);
+        if (!check_acg_blocks_rx()) {
+            return 74;
+        }
+        const std::wstring out_w = to_win32_wide_path(wasi_ro + "/out.txt");
+        HANDLE hw = CreateFileW(out_w.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hw != INVALID_HANDLE_VALUE) {
+            CloseHandle(hw);
+            DeleteFileW(out_w.c_str());
+            return 75;
+        }
+        if (GetLastError() != ERROR_ACCESS_DENIED) {
+            return 76;
+        }
+        return 0;
+    }
+
+    if (submode == "union") {
+        const std::string ro = mode_dir + "/ro";
+        const std::string rw = mode_dir + "/rw";
+        workerlet::SandboxConfig cfg =
+            make_cfg({"filesystem-read", "filesystem-write", "filesystem-watch", "network-client",
+                      "sqlite", "wasi"},
+                     {ro}, {rw});
+        uint32_t features = 0;
+        std::string err;
+        if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+            (features & expected_base) != expected_base) {
+            std::cerr << "win32 union apply_sandbox failed: " << err << std::endl;
+            return 80;
+        }
+        const std::wstring data_w = to_win32_wide_path(ro + "/data.txt");
+        HANDLE hr = CreateFileW(data_w.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hr == INVALID_HANDLE_VALUE) {
+            return 81;
+        }
+        CloseHandle(hr);
+        const std::wstring u_w = to_win32_wide_path(rw + "/union.txt");
+        HANDLE hw = CreateFileW(u_w.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hw == INVALID_HANDLE_VALUE) {
+            return 82;
+        }
+        CloseHandle(hw);
+        DeleteFileW(u_w.c_str());
+        if (!workerlet::win32::ensure_winsock()) {
+            return 83;
+        }
+        const SOCKET cs = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, 0);
+        if (cs == INVALID_SOCKET) {
+            return 84;
+        }
+        struct sockaddr_in dst = {};
+        dst.sin_family = AF_INET;
+        dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        dst.sin_port = htons(port);
+        const int rc = connect(cs, reinterpret_cast<struct sockaddr*>(&dst), sizeof(dst));
+        closesocket(cs);
+        if (rc != 0) {
+            return 85;
+        }
+        const std::wstring denied_w = to_win32_wide_path(ro + "/denied.txt");
+        HANDLE hd = CreateFileW(denied_w.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hd != INVALID_HANDLE_VALUE) {
+            CloseHandle(hd);
+            DeleteFileW(denied_w.c_str());
+            return 86;
+        }
+        if (GetLastError() != ERROR_ACCESS_DENIED || !check_acg_blocks_rwx()) {
+            return 87;
+        }
+        return 0;
+    }
+
+    return 99;
+}
+
 void check_write_directory_label(const wchar_t* label, bool expected) {
     wchar_t temp[MAX_PATH] = {};
     const DWORD count = GetTempPathW(MAX_PATH, temp);
@@ -878,26 +1449,611 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--namespaces") {
         return 77;
     }
-    if (argc == 2 && std::string(argv[1]) == "--binding-network") {
-        return 77;
+    const uint32_t darwin_expected_base = workerlet::platform_strict_base_features(false);
+    auto write_darwin_file = [](const std::string& p, const char* content) {
+        std::ofstream out(p.c_str(), std::ios::binary | std::ios::trunc);
+        require(out.good(), "create darwin fixture file");
+        out << content;
+        out.flush();
+        require(out.good(), "write darwin fixture file");
+    };
+    auto bind_darwin_loopback = [](uint16_t* out_port) -> int {
+        const int fd = socket(AF_INET, SOCK_STREAM, 0);
+        require(fd >= 0, "create darwin loopback listener");
+        struct sockaddr_in addr = {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        require(bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0,
+                "bind darwin loopback listener");
+        require(listen(fd, 4) == 0, "listen darwin loopback listener");
+        socklen_t len = sizeof(addr);
+        require(getsockname(fd, reinterpret_cast<struct sockaddr*>(&addr), &len) == 0,
+                "getsockname darwin loopback listener");
+        *out_port = ntohs(addr.sin_port);
+        return fd;
+    };
+
+    if (argc == 2 && std::string(argv[1]) == "--binding-setup-error") {
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-darwin-setup-err");
+        require(!mode_dir.empty(), "create darwin setup-error dir");
+        const std::string bad_link = mode_dir + "/bad_link";
+        require(symlink("/etc/passwd", bad_link.c_str()) == 0, "create darwin symlink fixture");
+        const pid_t pid = fork();
+        require(pid >= 0, "fork darwin setup-error probe");
+        if (pid == 0) {
+            // 1. Missing path must fail closed.
+            {
+                workerlet::SandboxConfig cfg;
+                cfg.strict = true;
+                cfg.required_features = darwin_expected_base;
+                cfg.binding_profiles.push_back("filesystem-read");
+                cfg.binding_read_paths.push_back(mode_dir + "/nonexistent");
+                uint32_t features = 0;
+                std::string err;
+                if (workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+                    err.find("does not exist") == std::string::npos) {
+                    std::cerr << "darwin missing path error unexpected: " << err << std::endl;
+                    _exit(10);
+                }
+            }
+            // 2. Symlink read grant must fail closed (BUG-6).
+            {
+                workerlet::SandboxConfig cfg;
+                cfg.strict = true;
+                cfg.required_features = darwin_expected_base;
+                cfg.binding_profiles.push_back("filesystem-read");
+                cfg.binding_read_paths.push_back(bad_link);
+                uint32_t features = 0;
+                std::string err;
+                if (workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+                    err.find("Seatbelt path must not be a symlink") == std::string::npos) {
+                    std::cerr << "darwin symlink read error unexpected: " << err << std::endl;
+                    _exit(11);
+                }
+            }
+            // 3. Symlink write grant must fail closed (BUG-6).
+            {
+                workerlet::SandboxConfig cfg;
+                cfg.strict = true;
+                cfg.required_features = darwin_expected_base;
+                cfg.binding_profiles.push_back("filesystem-write");
+                cfg.binding_write_paths.push_back(bad_link);
+                uint32_t features = 0;
+                std::string err;
+                if (workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+                    err.find("Seatbelt path must not be a symlink") == std::string::npos) {
+                    std::cerr << "darwin symlink write error unexpected: " << err << std::endl;
+                    _exit(12);
+                }
+            }
+            _exit(0);
+        }
+        int st = 0;
+        require(waitpid(pid, &st, 0) == pid, "wait darwin setup-error probe");
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        return WIFEXITED(st) ? WEXITSTATUS(st) : 67;
     }
-    if (argc == 3 && std::string(argv[1]) == "--binding-wasi") {
-        return 77;
-    }
+
     if (argc == 3 && std::string(argv[1]) == "--binding-write") {
-        return 77;
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-darwin-bwrite");
+        require(!mode_dir.empty(), "create darwin write dir");
+        const std::string rw = mode_dir + "/rw";
+        const std::string ro = mode_dir + "/ro";
+        require(workerlet_sandbox_test::make_test_subdir(rw) &&
+                    workerlet_sandbox_test::make_test_subdir(ro),
+                "create darwin rw/ro subdirs");
+        write_darwin_file(ro + "/existing.txt", "ro-data");
+        write_darwin_file(mode_dir + "/outside.txt", "outside");
+        const pid_t pid = fork();
+        require(pid >= 0, "fork darwin binding write probe");
+        if (pid == 0) {
+            workerlet::SandboxConfig cfg;
+            cfg.strict = true;
+            cfg.required_features = darwin_expected_base;
+            cfg.binding_profiles.push_back("filesystem-read");
+            cfg.binding_profiles.push_back("filesystem-write");
+            cfg.binding_read_paths.push_back(ro);
+            cfg.binding_write_paths.push_back(rw);
+            uint32_t features = 0;
+            std::string err;
+            if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+                (features & darwin_expected_base) != darwin_expected_base) {
+                std::cerr << "darwin binding-write apply_sandbox: " << err << std::endl;
+                _exit(10);
+            }
+            const std::string created = rw + "/created.txt";
+            const std::string renamed = rw + "/renamed.txt";
+            const int fd = open(created.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0600);
+            if (fd < 0 || write(fd, "ok", 2) != 2) {
+                if (fd >= 0)
+                    close(fd);
+                _exit(11);
+            }
+            close(fd);
+            if (rename(created.c_str(), renamed.c_str()) != 0 || unlink(renamed.c_str()) != 0) {
+                _exit(12);
+            }
+            const int rofd = open((ro + "/existing.txt").c_str(), O_RDONLY);
+            if (rofd < 0) {
+                _exit(13);
+            }
+            close(rofd);
+            errno = 0;
+            const int denied_w = open((ro + "/denied.txt").c_str(), O_CREAT | O_WRONLY, 0600);
+            if (denied_w >= 0 || errno != EPERM) {
+                if (denied_w >= 0)
+                    close(denied_w);
+                _exit(14);
+            }
+            errno = 0;
+            const int outside_r = open((mode_dir + "/outside.txt").c_str(), O_RDONLY);
+            if (outside_r >= 0 || errno != EPERM) {
+                if (outside_r >= 0)
+                    close(outside_r);
+                _exit(15);
+            }
+            void* jit_rw =
+                mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+            if (jit_rw != MAP_FAILED) {
+                munmap(jit_rw, 4096);
+                _exit(16);
+            }
+            void* jit_rwx = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                                 MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+            if (jit_rwx != MAP_FAILED) {
+                munmap(jit_rwx, 4096);
+                _exit(17);
+            }
+            _exit(0);
+        }
+        int st = 0;
+        require(waitpid(pid, &st, 0) == pid, "wait darwin binding write");
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        return WIFEXITED(st) ? WEXITSTATUS(st) : 60;
     }
+
     if (argc == 4 && std::string(argv[1]) == "--binding-read") {
-        return 77;
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-darwin-bread");
+        require(!mode_dir.empty(), "create darwin read dir");
+        const std::string ro = mode_dir + "/ro";
+        const std::string secret = mode_dir + "/secret";
+        require(workerlet_sandbox_test::make_test_subdir(ro) &&
+                    workerlet_sandbox_test::make_test_subdir(secret),
+                "create darwin ro/secret subdirs");
+        write_darwin_file(ro + "/data.txt", "allowed-read");
+        write_darwin_file(secret + "/nope.txt", "secret-read");
+        const pid_t pid = fork();
+        require(pid >= 0, "fork darwin binding read probe");
+        if (pid == 0) {
+            workerlet::SandboxConfig cfg;
+            cfg.strict = true;
+            cfg.required_features = darwin_expected_base;
+            cfg.binding_profiles.push_back("filesystem-read");
+            cfg.binding_read_paths.push_back(ro);
+            uint32_t features = 0;
+            std::string err;
+            if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+                (features & darwin_expected_base) != darwin_expected_base) {
+                std::cerr << "darwin binding-read apply_sandbox: " << err << std::endl;
+                _exit(20);
+            }
+            const int fd = open((ro + "/data.txt").c_str(), O_RDONLY);
+            char b = 0;
+            if (fd < 0 || read(fd, &b, 1) != 1) {
+                if (fd >= 0)
+                    close(fd);
+                _exit(21);
+            }
+            close(fd);
+            struct stat st = {};
+            if (stat(mode_dir.c_str(), &st) != 0) {
+                _exit(22);
+            }
+            errno = 0;
+            DIR* d = opendir(mode_dir.c_str());
+            if (d != NULL || (errno != EPERM && errno != EACCES)) {
+                if (d != NULL)
+                    closedir(d);
+                _exit(23);
+            }
+            errno = 0;
+            const int sfd = open((secret + "/nope.txt").c_str(), O_RDONLY);
+            if (sfd >= 0 || errno != EPERM) {
+                if (sfd >= 0)
+                    close(sfd);
+                _exit(24);
+            }
+            errno = 0;
+            const int wfd = open((ro + "/data.txt").c_str(), O_RDWR);
+            if (wfd >= 0 || errno != EPERM) {
+                if (wfd >= 0)
+                    close(wfd);
+                _exit(25);
+            }
+            errno = 0;
+            const int nfd = open((ro + "/new.txt").c_str(), O_CREAT | O_WRONLY, 0600);
+            if (nfd >= 0 || errno != EPERM) {
+                if (nfd >= 0)
+                    close(nfd);
+                _exit(26);
+            }
+            _exit(0);
+        }
+        int st = 0;
+        require(waitpid(pid, &st, 0) == pid, "wait darwin binding read");
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        return WIFEXITED(st) ? WEXITSTATUS(st) : 61;
     }
+
     if (argc == 3 && std::string(argv[1]) == "--binding-watch") {
-        return 77;
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-darwin-bwatch");
+        require(!mode_dir.empty(), "create darwin watch dir");
+        const std::string watch_dir = mode_dir + "/watch";
+        const std::string unwatched = mode_dir + "/unwatched";
+        require(workerlet_sandbox_test::make_test_subdir(watch_dir) &&
+                    workerlet_sandbox_test::make_test_subdir(unwatched),
+                "create darwin watch subdirs");
+        write_darwin_file(watch_dir + "/watched.txt", "watch");
+        write_darwin_file(unwatched + "/secret.txt", "secret");
+        const pid_t pid = fork();
+        require(pid >= 0, "fork darwin binding watch probe");
+        if (pid == 0) {
+            workerlet::SandboxConfig cfg;
+            cfg.strict = true;
+            cfg.required_features = darwin_expected_base;
+            cfg.binding_profiles.push_back("filesystem-read");
+            cfg.binding_profiles.push_back("filesystem-watch");
+            cfg.binding_read_paths.push_back(watch_dir);
+            uint32_t features = 0;
+            std::string err;
+            if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+                (features & darwin_expected_base) != darwin_expected_base) {
+                std::cerr << "darwin binding-watch apply_sandbox: " << err << std::endl;
+                _exit(30);
+            }
+            const int kq = kqueue();
+            const int wfd = open((watch_dir + "/watched.txt").c_str(), O_EVTONLY);
+            if (kq < 0 || wfd < 0) {
+                if (wfd >= 0)
+                    close(wfd);
+                if (kq >= 0)
+                    close(kq);
+                _exit(31);
+            }
+            struct kevent ev;
+            EV_SET(&ev, static_cast<uintptr_t>(wfd), EVFILT_VNODE, EV_ADD | EV_CLEAR,
+                   NOTE_WRITE | NOTE_ATTRIB, 0, NULL);
+            const int krc = kevent(kq, &ev, 1, NULL, 0, NULL);
+            close(wfd);
+            close(kq);
+            if (krc != 0) {
+                _exit(32);
+            }
+            errno = 0;
+            const int ufd = open((unwatched + "/secret.txt").c_str(), O_EVTONLY);
+            if (ufd >= 0 || errno != EPERM) {
+                if (ufd >= 0)
+                    close(ufd);
+                _exit(33);
+            }
+            _exit(0);
+        }
+        int st = 0;
+        require(waitpid(pid, &st, 0) == pid, "wait darwin binding watch");
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        return WIFEXITED(st) ? WEXITSTATUS(st) : 62;
     }
+
     if (argc == 5 && std::string(argv[1]) == "--binding-sqlite") {
-        return 77;
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-darwin-bsqlite");
+        require(!mode_dir.empty(), "create darwin sqlite dir");
+        const std::string dbdir = mode_dir + "/dbdir";
+        require(workerlet_sandbox_test::make_test_subdir(dbdir), "create darwin dbdir");
+        const pid_t pid = fork();
+        require(pid >= 0, "fork darwin binding sqlite probe");
+        if (pid == 0) {
+            workerlet::SandboxConfig cfg;
+            cfg.strict = true;
+            cfg.required_features = darwin_expected_base;
+            cfg.binding_profiles.push_back("filesystem-read");
+            cfg.binding_profiles.push_back("filesystem-write");
+            cfg.binding_profiles.push_back("sqlite");
+            cfg.binding_read_paths.push_back(dbdir);
+            cfg.binding_write_paths.push_back(dbdir);
+            uint32_t features = 0;
+            std::string err;
+            if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+                (features & darwin_expected_base) != darwin_expected_base) {
+                std::cerr << "darwin binding-sqlite apply_sandbox: " << err << std::endl;
+                _exit(40);
+            }
+            const int db_fd = open((dbdir + "/test.db").c_str(), O_CREAT | O_RDWR | O_TRUNC, 0600);
+            const int wal_fd =
+                open((dbdir + "/test.db-wal").c_str(), O_CREAT | O_RDWR | O_TRUNC, 0600);
+            const int shm_fd =
+                open((dbdir + "/test.db-shm").c_str(), O_CREAT | O_RDWR | O_TRUNC, 0600);
+            if (db_fd < 0 || wal_fd < 0 || shm_fd < 0) {
+                _exit(41);
+            }
+            struct flock fl = {};
+            fl.l_type = F_WRLCK;
+            fl.l_whence = SEEK_SET;
+            fl.l_start = 0;
+            fl.l_len = 0;
+            const bool lock_ok = (fcntl(db_fd, F_SETLK, &fl) == 0);
+            fl.l_type = F_UNLCK;
+            (void)fcntl(db_fd, F_SETLK, &fl);
+            const bool wal_ok = (write(wal_fd, "wal", 3) == 3 && fsync(wal_fd) == 0);
+            bool shm_ok = false;
+            if (ftruncate(shm_fd, 32768) == 0) {
+                void* m = mmap(NULL, 32768, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
+                if (m != MAP_FAILED) {
+                    static_cast<unsigned char*>(m)[0] = 0x5Au;
+                    munmap(m, 32768);
+                    shm_ok = true;
+                }
+            }
+            close(db_fd);
+            close(wal_fd);
+            close(shm_fd);
+            if (!lock_ok || !wal_ok || !shm_ok) {
+                _exit(42);
+            }
+            errno = 0;
+            const int esc = open((mode_dir + "/outside.db").c_str(), O_CREAT | O_RDWR, 0600);
+            if (esc >= 0 || errno != EPERM) {
+                if (esc >= 0)
+                    close(esc);
+                _exit(43);
+            }
+            _exit(0);
+        }
+        int st = 0;
+        require(waitpid(pid, &st, 0) == pid, "wait darwin binding sqlite");
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        return WIFEXITED(st) ? WEXITSTATUS(st) : 63;
     }
+
+    if (argc == 2 && std::string(argv[1]) == "--binding-network") {
+        uint16_t net_port = 0;
+        const int lfd = bind_darwin_loopback(&net_port);
+        // Child 1: network denied when network-client profile is absent.
+        {
+            const pid_t pid = fork();
+            require(pid >= 0, "fork darwin net-deny probe");
+            if (pid == 0) {
+                close(lfd);
+                workerlet::SandboxConfig cfg;
+                cfg.strict = true;
+                cfg.allow_network_client = false;
+                cfg.required_features = darwin_expected_base;
+                uint32_t features = 0;
+                std::string err;
+                if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err)) {
+                    _exit(50);
+                }
+                const int cs = socket(AF_INET, SOCK_STREAM, 0);
+                if (cs >= 0) {
+                    struct sockaddr_in dst = {};
+                    dst.sin_family = AF_INET;
+                    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                    dst.sin_port = htons(net_port);
+                    const int rc =
+                        connect(cs, reinterpret_cast<struct sockaddr*>(&dst), sizeof(dst));
+                    close(cs);
+                    if (rc == 0) {
+                        _exit(51);
+                    }
+                }
+                _exit(0);
+            }
+            int st = 0;
+            require(waitpid(pid, &st, 0) == pid, "wait darwin net-deny");
+            if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+                close(lfd);
+                return WIFEXITED(st) ? WEXITSTATUS(st) : 64;
+            }
+        }
+        // Child 2: outbound connect permitted with network-client profile, inbound bind denied.
+        {
+            const pid_t pid = fork();
+            require(pid >= 0, "fork darwin net-allow probe");
+            if (pid == 0) {
+                close(lfd);
+                workerlet::SandboxConfig cfg;
+                cfg.strict = true;
+                cfg.required_features = darwin_expected_base;
+                cfg.binding_profiles.push_back("network-client");
+                uint32_t features = 0;
+                std::string err;
+                if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err)) {
+                    _exit(52);
+                }
+                const int cs = socket(AF_INET, SOCK_STREAM, 0);
+                if (cs < 0) {
+                    _exit(53);
+                }
+                struct sockaddr_in dst = {};
+                dst.sin_family = AF_INET;
+                dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                dst.sin_port = htons(net_port);
+                const int rc = connect(cs, reinterpret_cast<struct sockaddr*>(&dst), sizeof(dst));
+                close(cs);
+                if (rc != 0) {
+                    _exit(54);
+                }
+                const int bs = socket(AF_INET, SOCK_STREAM, 0);
+                if (bs >= 0) {
+                    struct sockaddr_in ba = {};
+                    ba.sin_family = AF_INET;
+                    ba.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                    ba.sin_port = 0;
+                    const int brc = bind(bs, reinterpret_cast<struct sockaddr*>(&ba), sizeof(ba));
+                    close(bs);
+                    if (brc == 0) {
+                        _exit(55);
+                    }
+                }
+                _exit(0);
+            }
+            int st = 0;
+            require(waitpid(pid, &st, 0) == pid, "wait darwin net-allow");
+            close(lfd);
+            return WIFEXITED(st) ? WEXITSTATUS(st) : 64;
+        }
+    }
+
+    if (argc == 3 && std::string(argv[1]) == "--binding-wasi") {
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-darwin-bwasi");
+        require(!mode_dir.empty(), "create darwin wasi dir");
+        const std::string wasi_ro = mode_dir + "/wasi_ro";
+        require(workerlet_sandbox_test::make_test_subdir(wasi_ro), "create darwin wasi_ro");
+        write_darwin_file(wasi_ro + "/input.txt", "wasi-input");
+        const pid_t pid = fork();
+        require(pid >= 0, "fork darwin binding wasi probe");
+        if (pid == 0) {
+            workerlet::SandboxConfig cfg;
+            cfg.strict = true;
+            cfg.required_features = darwin_expected_base;
+            cfg.binding_profiles.push_back("filesystem-read");
+            cfg.binding_profiles.push_back("wasi");
+            cfg.binding_read_paths.push_back(wasi_ro);
+            uint32_t features = 0;
+            std::string err;
+            if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+                (features & darwin_expected_base) != darwin_expected_base) {
+                _exit(60);
+            }
+            struct timespec ts = {};
+            if (clock_gettime(CLOCK_REALTIME, &ts) != 0 ||
+                clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+                _exit(61);
+            }
+            unsigned char rnd[16] = {};
+            if (getentropy(rnd, sizeof(rnd)) != 0) {
+                _exit(62);
+            }
+            const int fd = open((wasi_ro + "/input.txt").c_str(), O_RDONLY);
+            char b = 0;
+            if (fd < 0 || pread(fd, &b, 1, 0) != 1) {
+                if (fd >= 0)
+                    close(fd);
+                _exit(63);
+            }
+            close(fd);
+            // Wasm linear memory without MAP_JIT succeeds under Seatbelt.
+            void* mem = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (mem == MAP_FAILED) {
+                _exit(64);
+            }
+            static_cast<unsigned char*>(mem)[0] = 42;
+            munmap(mem, 65536);
+            errno = 0;
+            const int out_fd = open((wasi_ro + "/out.txt").c_str(), O_CREAT | O_WRONLY, 0600);
+            if (out_fd >= 0 || errno != EPERM) {
+                if (out_fd >= 0)
+                    close(out_fd);
+                _exit(65);
+            }
+            void* jit =
+                mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+            if (jit != MAP_FAILED) {
+                munmap(jit, 4096);
+                _exit(66);
+            }
+            _exit(0);
+        }
+        int st = 0;
+        require(waitpid(pid, &st, 0) == pid, "wait darwin binding wasi");
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        return WIFEXITED(st) ? WEXITSTATUS(st) : 65;
+    }
+
     if (argc == 5 && std::string(argv[1]) == "--binding-union") {
-        return 77;
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-darwin-bunion");
+        require(!mode_dir.empty(), "create darwin union dir");
+        const std::string ro = mode_dir + "/ro";
+        const std::string rw = mode_dir + "/rw";
+        require(workerlet_sandbox_test::make_test_subdir(ro) &&
+                    workerlet_sandbox_test::make_test_subdir(rw),
+                "create darwin union subdirs");
+        write_darwin_file(ro + "/data.txt", "union-ro");
+        write_darwin_file(mode_dir + "/outside.txt", "outside");
+        uint16_t union_port = 0;
+        const int lfd = bind_darwin_loopback(&union_port);
+        const pid_t pid = fork();
+        require(pid >= 0, "fork darwin binding union probe");
+        if (pid == 0) {
+            close(lfd);
+            workerlet::SandboxConfig cfg;
+            cfg.strict = true;
+            cfg.required_features = darwin_expected_base;
+            cfg.binding_profiles = {"filesystem-read", "filesystem-write", "filesystem-watch",
+                                    "network-client",  "sqlite",           "wasi"};
+            cfg.binding_read_paths.push_back(ro);
+            cfg.binding_write_paths.push_back(rw);
+            uint32_t features = 0;
+            std::string err;
+            if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err) ||
+                (features & darwin_expected_base) != darwin_expected_base) {
+                _exit(70);
+            }
+            const int rfd = open((ro + "/data.txt").c_str(), O_RDONLY);
+            if (rfd < 0) {
+                _exit(71);
+            }
+            close(rfd);
+            const std::string ufile = rw + "/union.txt";
+            const int wfd = open(ufile.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0600);
+            if (wfd < 0 || write(wfd, "u", 1) != 1) {
+                if (wfd >= 0)
+                    close(wfd);
+                _exit(72);
+            }
+            close(wfd);
+            unlink(ufile.c_str());
+            const int cs = socket(AF_INET, SOCK_STREAM, 0);
+            if (cs < 0) {
+                _exit(73);
+            }
+            struct sockaddr_in dst = {};
+            dst.sin_family = AF_INET;
+            dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            dst.sin_port = htons(union_port);
+            const int crc = connect(cs, reinterpret_cast<struct sockaddr*>(&dst), sizeof(dst));
+            close(cs);
+            if (crc != 0) {
+                _exit(74);
+            }
+            errno = 0;
+            const int bad_ro_w = open((ro + "/nope.txt").c_str(), O_CREAT | O_WRONLY, 0600);
+            if (bad_ro_w >= 0 || errno != EPERM) {
+                if (bad_ro_w >= 0)
+                    close(bad_ro_w);
+                _exit(75);
+            }
+            errno = 0;
+            const int bad_out = open((mode_dir + "/outside.txt").c_str(), O_RDONLY);
+            if (bad_out >= 0 || errno != EPERM) {
+                if (bad_out >= 0)
+                    close(bad_out);
+                _exit(76);
+            }
+            _exit(0);
+        }
+        int st = 0;
+        require(waitpid(pid, &st, 0) == pid, "wait darwin binding union");
+        close(lfd);
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        return WIFEXITED(st) ? WEXITSTATUS(st) : 66;
     }
     if (argc != 1) {
         fail("unknown sandbox test option");
@@ -1175,6 +2331,47 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 4. Inspector strict sandbox (PT_DENY_ATTACH exempted, Seatbelt + dynamic-code-generation enforced):
+    {
+        const pid_t pid = fork();
+        require(pid >= 0, "fork darwin inspector probe");
+        if (pid == 0) {
+            close(listener);
+            workerlet::SandboxConfig cfg;
+            cfg.strict = true;
+            cfg.inspector_enabled = true;
+            cfg.file_descriptor_limit = 64;
+            cfg.required_features = workerlet::platform_strict_base_features(true);
+            uint32_t features = 0;
+            std::string err;
+            if (!workerlet::apply_sandbox(cfg, &features, NULL, NULL, &err)) {
+                std::cerr << "darwin inspector apply_sandbox failed: " << err << std::endl;
+                _exit(50);
+            }
+            if ((features & WORKERLET_SANDBOX_FEATURE_SEATBELT) == 0 ||
+                (features & WORKERLET_SANDBOX_FEATURE_NO_NEW_PRIVS) != 0) {
+                _exit(51);
+            }
+            if (open(denied_file, O_RDONLY) >= 0) {
+                _exit(52);
+            }
+            void* jit = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                             MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+            if (jit != MAP_FAILED) {
+                munmap(jit, 4096);
+                _exit(53);
+            }
+            _exit(0);
+        }
+        int st = 0;
+        require(waitpid(pid, &st, 0) == pid, "waitpid darwin inspector probe");
+        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+            fail(std::string("darwin inspector strict sandbox probe failed: exited=") +
+                 std::to_string(WIFEXITED(st) ? 1 : 0) +
+                 " code=" + std::to_string(WIFEXITED(st) ? WEXITSTATUS(st) : WTERMSIG(st)));
+        }
+    }
+
     close(listener);
     unlink(allowed_file);
     unlink(denied_file);
@@ -1184,26 +2381,183 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--namespaces") {
         return 77;
     }
-    if (argc == 2 && std::string(argv[1]) == "--binding-network") {
-        return 77;
+    if (argc == 5 && std::string(argv[1]) == "--win32-binding-child") {
+        const uint16_t child_port = static_cast<uint16_t>(std::strtoul(argv[4], NULL, 10));
+        return run_win32_binding_child(argv[2], argv[3], child_port);
     }
-    if (argc == 3 && std::string(argv[1]) == "--binding-wasi") {
-        return 77;
+    if (argc == 2 && std::string(argv[1]) == "--binding-setup-error") {
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-win-setup-err");
+        require(!mode_dir.empty(), "create win32 setup-error dir");
+        const std::string medium_rw = mode_dir + "/medium_rw";
+        const std::string real_dir = mode_dir + "/real_dir";
+        const std::string junc_dir = mode_dir + "/junc_dir";
+        require(workerlet_sandbox_test::make_test_subdir(medium_rw) &&
+                    workerlet_sandbox_test::make_test_subdir(real_dir),
+                "create win32 setup-error subdirs");
+        require(workerlet_sandbox_test::grant_win32_low_il_writable_dir(medium_rw, false),
+                "grant medium_rw DACL without Low-IL");
+        require(workerlet_sandbox_test::grant_win32_low_il_writable_dir(real_dir, true),
+                "grant real_dir Low-IL");
+        require(workerlet_sandbox_test::create_win32_directory_junction(junc_dir, real_dir),
+                "create win32 junction fixture");
+        std::string child_err;
+        const int ec = spawn_win32_binding_child("setup-error", mode_dir, true, 0, &child_err);
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        if (ec != 0) {
+            fail("win32 binding setup-error failed with code " + std::to_string(ec) +
+                 (child_err.empty() ? "" : (": " + child_err)));
+        }
+        return 0;
     }
     if (argc == 3 && std::string(argv[1]) == "--binding-write") {
-        return 77;
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-win-bwrite");
+        require(!mode_dir.empty(), "create win32 write dir");
+        const std::string rw = mode_dir + "/rw";
+        const std::string ro = mode_dir + "/ro";
+        require(workerlet_sandbox_test::make_test_subdir(rw) &&
+                    workerlet_sandbox_test::make_test_subdir(ro),
+                "create win32 rw/ro subdirs");
+        require(workerlet_sandbox_test::grant_win32_low_il_writable_dir(rw, true),
+                "stamp Low-IL writable rw dir");
+        write_test_file_bytes(ro + "/existing.txt", "ro-data");
+        std::string child_err;
+        const int ec = spawn_win32_binding_child("write", mode_dir, true, 0, &child_err);
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        if (ec != 0) {
+            fail("win32 binding-write failed with code " + std::to_string(ec) +
+                 (child_err.empty() ? "" : (": " + child_err)));
+        }
+        return 0;
     }
     if (argc == 4 && std::string(argv[1]) == "--binding-read") {
-        return 77;
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-win-bread");
+        require(!mode_dir.empty(), "create win32 read dir");
+        const std::string ro = mode_dir + "/ro";
+        require(workerlet_sandbox_test::make_test_subdir(ro), "create win32 ro subdir");
+        write_test_file_bytes(ro + "/data.txt", "allowed-read");
+        std::string child_err;
+        const int ec = spawn_win32_binding_child("read", mode_dir, true, 0, &child_err);
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        if (ec != 0) {
+            fail("win32 binding-read failed with code " + std::to_string(ec) +
+                 (child_err.empty() ? "" : (": " + child_err)));
+        }
+        return 0;
     }
     if (argc == 3 && std::string(argv[1]) == "--binding-watch") {
-        return 77;
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-win-bwatch");
+        require(!mode_dir.empty(), "create win32 watch dir");
+        const std::string watch_dir = mode_dir + "/watch";
+        require(workerlet_sandbox_test::make_test_subdir(watch_dir), "create win32 watch subdir");
+        write_test_file_bytes(watch_dir + "/watched.txt", "watch");
+        std::string child_err;
+        const int ec = spawn_win32_binding_child("watch", mode_dir, true, 0, &child_err);
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        if (ec != 0) {
+            fail("win32 binding-watch failed with code " + std::to_string(ec) +
+                 (child_err.empty() ? "" : (": " + child_err)));
+        }
+        return 0;
     }
     if (argc == 5 && std::string(argv[1]) == "--binding-sqlite") {
-        return 77;
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-win-bsqlite");
+        require(!mode_dir.empty(), "create win32 sqlite dir");
+        const std::string dbdir = mode_dir + "/dbdir";
+        const std::string outside = mode_dir + "/outside";
+        require(workerlet_sandbox_test::make_test_subdir(dbdir) &&
+                    workerlet_sandbox_test::make_test_subdir(outside),
+                "create win32 sqlite subdirs");
+        require(workerlet_sandbox_test::grant_win32_low_il_writable_dir(dbdir, true),
+                "stamp Low-IL writable dbdir");
+        std::string child_err;
+        const int ec = spawn_win32_binding_child("sqlite", mode_dir, true, 0, &child_err);
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        if (ec != 0) {
+            fail("win32 binding-sqlite failed with code " + std::to_string(ec) +
+                 (child_err.empty() ? "" : (": " + child_err)));
+        }
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--binding-network") {
+        require(workerlet::win32::ensure_winsock(), "ensure_winsock for binding-network");
+        const SOCKET lfd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        require(lfd != INVALID_SOCKET, "create win32 loopback listener");
+        struct sockaddr_in laddr = {};
+        laddr.sin_family = AF_INET;
+        laddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        laddr.sin_port = 0;
+        require(bind(lfd, reinterpret_cast<struct sockaddr*>(&laddr), sizeof(laddr)) == 0,
+                "bind win32 loopback listener");
+        require(listen(lfd, 4) == 0, "listen win32 loopback listener");
+        int llen = static_cast<int>(sizeof(laddr));
+        require(getsockname(lfd, reinterpret_cast<struct sockaddr*>(&laddr), &llen) == 0,
+                "getsockname win32 loopback listener");
+        const uint16_t net_port = ntohs(laddr.sin_port);
+        std::string child_err;
+        const int ec = spawn_win32_binding_child("network", ".", false, net_port, &child_err);
+        closesocket(lfd);
+        if (ec != 0) {
+            fail("win32 binding-network failed with code " + std::to_string(ec) +
+                 (child_err.empty() ? "" : (": " + child_err)));
+        }
+        return 0;
+    }
+    if (argc == 3 && std::string(argv[1]) == "--binding-wasi") {
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-win-bwasi");
+        require(!mode_dir.empty(), "create win32 wasi dir");
+        const std::string wasi_ro = mode_dir + "/wasi_ro";
+        require(workerlet_sandbox_test::make_test_subdir(wasi_ro), "create win32 wasi_ro");
+        write_test_file_bytes(wasi_ro + "/input.txt", "wasi-input");
+        std::string child_err;
+        const int ec = spawn_win32_binding_child("wasi", mode_dir, true, 0, &child_err);
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        if (ec != 0) {
+            fail("win32 binding-wasi failed with code " + std::to_string(ec) +
+                 (child_err.empty() ? "" : (": " + child_err)));
+        }
+        return 0;
     }
     if (argc == 5 && std::string(argv[1]) == "--binding-union") {
-        return 77;
+        const std::string mode_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-win-bunion");
+        require(!mode_dir.empty(), "create win32 union dir");
+        const std::string ro = mode_dir + "/ro";
+        const std::string rw = mode_dir + "/rw";
+        require(workerlet_sandbox_test::make_test_subdir(ro) &&
+                    workerlet_sandbox_test::make_test_subdir(rw),
+                "create win32 union subdirs");
+        require(workerlet_sandbox_test::grant_win32_low_il_writable_dir(rw, true),
+                "stamp Low-IL writable union rw dir");
+        write_test_file_bytes(ro + "/data.txt", "union-ro");
+        require(workerlet::win32::ensure_winsock(), "ensure_winsock for binding-union");
+        const SOCKET lfd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        require(lfd != INVALID_SOCKET, "create win32 union listener");
+        struct sockaddr_in laddr = {};
+        laddr.sin_family = AF_INET;
+        laddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        laddr.sin_port = 0;
+        require(bind(lfd, reinterpret_cast<struct sockaddr*>(&laddr), sizeof(laddr)) == 0,
+                "bind win32 union listener");
+        require(listen(lfd, 4) == 0, "listen win32 union listener");
+        int llen = static_cast<int>(sizeof(laddr));
+        require(getsockname(lfd, reinterpret_cast<struct sockaddr*>(&laddr), &llen) == 0,
+                "getsockname win32 union listener");
+        const uint16_t union_port = ntohs(laddr.sin_port);
+        std::string child_err;
+        const int ec = spawn_win32_binding_child("union", mode_dir, true, union_port, &child_err);
+        closesocket(lfd);
+        workerlet_sandbox_test::remove_test_tree(mode_dir);
+        if (ec != 0) {
+            fail("win32 binding-union failed with code " + std::to_string(ec) +
+                 (child_err.empty() ? "" : (": " + child_err)));
+        }
+        return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--win32-child-unrestricted") {
         workerlet::SandboxConfig cfg;

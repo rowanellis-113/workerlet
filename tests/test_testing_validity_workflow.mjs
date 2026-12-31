@@ -157,6 +157,32 @@ test('rejects unapproved continue-on-error, detect_leaks=0, or DEBUGGER=ON prima
     },
     /missing required test-what-we-ship invariant: -DWORKERLET_ENABLE_DEBUGGER=OFF/,
   );
+  await expectReject(
+    {
+      ...baseSources,
+      'testing-validity.yml': baseSources['testing-validity.yml']
+        .replace('build-macos-debugger', 'build-macos-disabled')
+        .replace(
+          '- name: Verify WORKERLET_ENABLE_DEBUGGER=ON inspector contracts on macOS\n',
+          '- name: Removed macOS inspector sub-build\n',
+        )
+        .replace(
+          '            -DWORKERLET_ENABLE_DEBUGGER=ON \\\n            -DWORKERLET_ENABLE_LTO=OFF \\\n            -DWORKERLET_HOST_TEST_NODE="${node_binary}"',
+          '            -DWORKERLET_ENABLE_DEBUGGER=OFF \\\n            -DWORKERLET_ENABLE_LTO=OFF \\\n            -DWORKERLET_HOST_TEST_NODE="${node_binary}"',
+        ),
+    },
+    /posix-host-library missing required test-what-we-ship invariant: -DWORKERLET_ENABLE_DEBUGGER=ON/,
+  );
+  await expectReject(
+    {
+      ...baseSources,
+      'testing-validity.yml': baseSources['testing-validity.yml'].replace(
+        '            -DWORKERLET_ENABLE_DEBUGGER=ON `\n            -DWORKERLET_ENABLE_LTO=OFF `',
+        '            -DWORKERLET_ENABLE_DEBUGGER=OFF `\n            -DWORKERLET_ENABLE_LTO=OFF `',
+      ),
+    },
+    /windows-host-library missing required test-what-we-ship invariant: -DWORKERLET_ENABLE_DEBUGGER=ON/,
+  );
 });
 
 test('rejects release workflow_dispatch publishing bypass or unpinned providers', async () => {

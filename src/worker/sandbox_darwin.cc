@@ -55,6 +55,41 @@ bool resolve_darwin_path(const std::string& raw, CanonicalDarwinPath* out, std::
         }
         return false;
     }
+    // Walk every prefix component with lstat() before realpath() so symlinked
+    // capability grants fail closed instead of silently widening Seatbelt
+    // rules to the symlink target (only macOS system root aliases /tmp, /var,
+    // /etc are permitted as top-level symlinks).
+    size_t pos = 1;
+    while (pos <= raw.size()) {
+        size_t slash = raw.find('/', pos);
+        if (slash == std::string::npos) {
+            slash = raw.size();
+        }
+        if (slash > pos) {
+            const std::string prefix = raw.substr(0, slash);
+            struct stat lst;
+            std::memset(&lst, 0, sizeof(lst));
+            if (lstat(prefix.c_str(), &lst) != 0) {
+                if (errno == ENOENT || errno == ENOTDIR) {
+                    if (error) {
+                        *error = "Seatbelt path does not exist: " + raw;
+                    }
+                    return false;
+                }
+                return fail_errno("lstat(sandbox path)", error);
+            }
+            if (S_ISLNK(lst.st_mode) && prefix != "/tmp" && prefix != "/var" && prefix != "/etc") {
+                if (error) {
+                    *error = "Seatbelt path must not be a symlink: " + raw;
+                }
+                return false;
+            }
+        }
+        if (slash == raw.size()) {
+            break;
+        }
+        pos = slash + 1;
+    }
     char resolved[PATH_MAX];
     if (realpath(raw.c_str(), resolved) != NULL) {
         struct stat st;

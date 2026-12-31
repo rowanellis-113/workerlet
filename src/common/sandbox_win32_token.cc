@@ -92,17 +92,19 @@ bool create_strict_primary_token(const StrictTokenOptions& options, HANDLE* out_
 
     std::vector<SID_AND_ATTRIBUTES> disable_sids;
     std::vector<SID_AND_ATTRIBUTES> restrict_sids;
-    if (!options.keep_current_user) {
+    // Always populate restricting SIDs ({Everyone, BUILTIN\Users, LogonSID})
+    // so IsTokenRestricted(primary) is TRUE and SeAccessCheck enforces the
+    // double-DACL check (blocking Administrators and disabled group ACEs).
+    // When keep_current_user is requested, also include CurrentUser in
+    // restrict_sids so owner-readable paths under %USERPROFILE% pass both
+    // passes of SeAccessCheck while Low Mandatory Integrity (S-1-16-4096)
+    // still kernel-blocks writes to all Medium/High-IL objects.
+    if (options.keep_current_user) {
+        SID_AND_ATTRIBUTES user_restrict = {tu->User.Sid, 0};
+        restrict_sids.push_back(user_restrict);
+    } else {
         SID_AND_ATTRIBUTES user_entry = {tu->User.Sid, 0};
         disable_sids.push_back(user_entry);
-    } else {
-        // Keep the token restricted (IsTokenRestricted == TRUE) even when
-        // CurrentUser read access is needed for explicit fs.read.allow roots:
-        // restricting to {CurrentUser, Everyone, BUILTIN\Users, LogonSID}
-        // blocks all Administrators and other group ACEs while Low IL blocks
-        // all Medium/High-IL writes.
-        SID_AND_ATTRIBUTES user_entry = {tu->User.Sid, 0};
-        restrict_sids.push_back(user_entry);
     }
     for (DWORD i = 0; i < tg->GroupCount; ++i) {
         const DWORD attrs = tg->Groups[i].Attributes;
@@ -362,7 +364,101 @@ bool path_requires_current_user_read(const std::string& path) {
     return probe_handle == INVALID_HANDLE_VALUE && probe_err == ERROR_ACCESS_DENIED;
 }
 
+bool target_has_no_reparse_ancestors(const std::string& path, std::string* error) {
+    std::wstring target;
+    if (!utf8_to_wide_windows_path(path, &target)) {
+        if (error) {
+            *error = "invalid UTF-8 sandbox path";
+        }
+        return false;
+    }
+    const DWORD needed = GetFullPathNameW(target.c_str(), 0, NULL, NULL);
+    if (needed == 0) {
+        if (error) {
+            *error = "Windows strict sandbox path could not be normalized: " + path;
+        }
+        return false;
+    }
+    std::wstring full(needed, L'\0');
+    const DWORD written = GetFullPathNameW(target.c_str(), needed, &full[0], NULL);
+    if (written == 0 || written >= needed) {
+        if (error) {
+            *error = "Windows strict sandbox path could not be normalized: " + path;
+        }
+        return false;
+    }
+    full.resize(written);
+    if (full.compare(0, 4, L"\\\\?\\") == 0) {
+        full.erase(0, 4);
+    }
+    while (full.size() > 3 && full[full.size() - 1] == L'\\') {
+        full.pop_back();
+    }
+    size_t start = 0;
+    if (full.size() >= 3 && full[1] == L':' && full[2] == L'\\') {
+        start = 3;
+    } else if (full.size() >= 2 && full[0] == L'\\' && full[1] == L'\\') {
+        const size_t share_slash = full.find(L'\\', 2);
+        if (share_slash == std::wstring::npos) {
+            if (error) {
+                *error = "Windows strict sandbox path must be absolute: " + path;
+            }
+            return false;
+        }
+        const size_t after_share = full.find(L'\\', share_slash + 1);
+        start = (after_share == std::wstring::npos) ? full.size() : after_share + 1;
+    } else {
+        if (error) {
+            *error = "Windows strict sandbox path must be absolute: " + path;
+        }
+        return false;
+    }
+
+    auto check_prefix = [&](const std::wstring& prefix) -> bool {
+        const std::wstring probe = (prefix.size() >= 3 && prefix[1] == L':' && prefix[2] == L'\\')
+                                       ? (L"\\\\?\\" + prefix)
+                                       : prefix;
+        const DWORD attrs = GetFileAttributesW(probe.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            if (error) {
+                *error = "Windows strict sandbox path does not exist: " + path;
+            }
+            return false;
+        }
+        if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            if (error) {
+                *error =
+                    "Windows strict sandbox path must not be a symlink or reparse point: " + path;
+            }
+            return false;
+        }
+        return true;
+    };
+
+    if (start >= full.size()) {
+        return check_prefix(full);
+    }
+    size_t pos = start;
+    while (pos <= full.size()) {
+        size_t slash = full.find(L'\\', pos);
+        if (slash == std::wstring::npos) {
+            slash = full.size();
+        }
+        if (slash > pos && !check_prefix(full.substr(0, slash))) {
+            return false;
+        }
+        if (slash == full.size()) {
+            break;
+        }
+        pos = slash + 1;
+    }
+    return true;
+}
+
 bool target_allows_low_integrity_write(const std::string& dir_path, std::string* error) {
+    if (!target_has_no_reparse_ancestors(dir_path, error)) {
+        return false;
+    }
     std::wstring target;
     if (!utf8_to_wide_windows_path(dir_path, &target)) {
         if (error) {

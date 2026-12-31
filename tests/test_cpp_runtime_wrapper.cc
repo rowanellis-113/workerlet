@@ -428,6 +428,7 @@ void test_worker_wrapper_lifecycle_and_cancel_request(const char* worker_exe) {
     workerlet_worker_config cfg2;
     require_ok(workerlet_worker_config_init(&cfg2), "config_init 2");
     cfg2.worker_path = worker_exe;
+    cfg2.strict_sandbox = 1;
     cfg2.capability_policy = &policy_builder.descriptor();
 
     workerlet_protocol_options opts;

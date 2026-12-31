@@ -444,9 +444,9 @@ int main(int argc, char** argv) {
         const auto src_bytes = to_bytes(js);
         std::vector<std::uint8_t> compiled;
         std::string err;
-        // Compile with strict_sandbox=false (works in all CI containers including non-Landlock)
+        // Compile and serve with strict_sandbox=true across Linux, macOS, and Windows.
         require(workerlet::host::compile_local_bytecode_cache(
-                    worker_path, source_name, src_bytes, /*strict_sandbox=*/false,
+                    worker_path, source_name, src_bytes, /*strict_sandbox=*/true,
                     workerlet::host::kDefaultLocalCompileTimeoutMs, &compiled, &err),
                 "compile_local_bytecode_cache with workerlet:hashing import failed (P0-5): " + err);
 
@@ -458,13 +458,13 @@ int main(int argc, char** argv) {
 
         const WorkerOutcome raw_out =
             run_single_request(worker_path, src_bytes, /*as_bytecode=*/false, source_name, nullptr,
-                               /*strict_sandbox=*/false, {"workerlet:hashing"});
+                               /*strict_sandbox=*/true, {"workerlet:hashing"});
         require(raw_out.ready && raw_out.status == 200,
                 "raw source worker failed: " + raw_out.error);
 
         const WorkerOutcome cached_out =
             run_single_request(worker_path, compiled, /*as_bytecode=*/true, source_name, &ro_source,
-                               /*strict_sandbox=*/false, {"workerlet:hashing"});
+                               /*strict_sandbox=*/true, {"workerlet:hashing"});
         require(cached_out.ready && cached_out.status == 200,
                 "cached bytecode worker failed: " + cached_out.error);
         require(cached_out.response_body == raw_out.response_body,
@@ -481,14 +481,14 @@ int main(int argc, char** argv) {
                     shared.size() == src_bytes.size() + compiled.size(),
                 "shared QBC mapping failed");
         const WorkerOutcome mapped = run_single_request(worker_path, compiled, true, source_name,
-                                                        &shared, false, {"workerlet:hashing"});
+                                                        &shared, true, {"workerlet:hashing"});
         require(
             mapped.ready && mapped.status == 200 && mapped.response_body == raw_out.response_body,
             "shared QBC must preserve source text, imports, and stack locations: " + mapped.error);
         auto different = compiled;
         different.back() ^= 1;
         const WorkerOutcome mismatch = run_single_request(worker_path, different, true, source_name,
-                                                          &shared, false, {"workerlet:hashing"});
+                                                          &shared, true, {"workerlet:hashing"});
         require(!mismatch.ready &&
                     mismatch.error.find("shared QBC image differs") != std::string::npos,
                 "different mapped and IPC images must fail before evaluation: " + mismatch.error);
@@ -496,10 +496,10 @@ int main(int argc, char** argv) {
         // P1-2: unauthorized workerlet:hashing import must produce identical error prefix
         const WorkerOutcome raw_denied =
             run_single_request(worker_path, src_bytes, /*as_bytecode=*/false, source_name, nullptr,
-                               /*strict_sandbox=*/false, {});
+                               /*strict_sandbox=*/true, {});
         const WorkerOutcome cached_denied =
             run_single_request(worker_path, compiled, /*as_bytecode=*/true, source_name, &ro_source,
-                               /*strict_sandbox=*/false, {});
+                               /*strict_sandbox=*/true, {});
         require(!raw_denied.ready && !cached_denied.ready, "denied module must fail before READY");
         require(raw_denied.error == cached_denied.error,
                 "denied module error mismatch (P1-2):\nraw=" + raw_denied.error +
@@ -515,7 +515,7 @@ int main(int argc, char** argv) {
         std::vector<std::uint8_t> compiled;
         std::string err;
         require(!workerlet::host::compile_local_bytecode_cache(
-                    worker_path, source_name, bad_src, /*strict_sandbox=*/false,
+                    worker_path, source_name, bad_src, /*strict_sandbox=*/true,
                     workerlet::host::kDefaultLocalCompileTimeoutMs, &compiled, &err),
                 "syntax error must fail compile_local_bytecode_cache");
         require(!err.empty(), "syntax error must report diagnostic text");
@@ -538,14 +538,14 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
         if (access("/bin/false", X_OK) == 0) {
             require(!workerlet::host::compile_local_bytecode_cache(
-                        "/bin/false", source_name, big_bytes, /*strict_sandbox=*/false,
+                        "/bin/false", source_name, big_bytes, /*strict_sandbox=*/true,
                         workerlet::host::kDefaultLocalCompileTimeoutMs, &compiled, &err),
                     "early-exiting /bin/false must return false without SIGPIPE termination");
         }
 #endif
         require(!workerlet::host::compile_local_bytecode_cache(
                     "/nonexistent/workerlet-core-missing", source_name, big_bytes,
-                    /*strict_sandbox=*/false, workerlet::host::kDefaultLocalCompileTimeoutMs,
+                    /*strict_sandbox=*/true, workerlet::host::kDefaultLocalCompileTimeoutMs,
                     &compiled, &err),
                 "nonexistent worker with 512 KiB payload must return false without SIGPIPE");
     }
@@ -560,7 +560,7 @@ int main(int argc, char** argv) {
             std::vector<std::uint8_t> compiled;
             std::string err;
             require(workerlet::host::compile_local_bytecode_cache(
-                        worker_path, tricky, ok_src, /*strict_sandbox=*/false,
+                        worker_path, tricky, ok_src, /*strict_sandbox=*/true,
                         workerlet::host::kDefaultLocalCompileTimeoutMs, &compiled, &err),
                     "compile_local_bytecode_cache failed for source_name=" + tricky + ": " + err);
             require(compiled.size() >= 6 && std::memcmp(compiled.data(), "Usage:", 6) != 0,
@@ -571,7 +571,7 @@ int main(int argc, char** argv) {
                     "ro source failed: " + err);
             const WorkerOutcome out =
                 run_single_request(worker_path, compiled, /*as_bytecode=*/true, tricky, &ro,
-                                   /*strict_sandbox=*/false, {});
+                                   /*strict_sandbox=*/true, {});
             require(out.ready && out.status == 200 && out.response_body == "name-ok",
                     "cached worker failed for source_name=" + tricky + ": " + out.error);
         }
@@ -585,7 +585,7 @@ int main(int argc, char** argv) {
         std::vector<std::uint8_t> baseline;
         std::string err;
         require(workerlet::host::compile_local_bytecode_cache(
-                    worker_path, source_name, ok_src, /*strict_sandbox=*/false,
+                    worker_path, source_name, ok_src, /*strict_sandbox=*/true,
                     workerlet::host::kDefaultLocalCompileTimeoutMs, &baseline, &err),
                 "baseline compile for closed-stdio test failed: " + err);
         const pid_t child = fork();
@@ -597,7 +597,7 @@ int main(int argc, char** argv) {
             std::vector<std::uint8_t> compiled;
             std::string child_err;
             const bool ok = workerlet::host::compile_local_bytecode_cache(
-                worker_path, source_name, ok_src, /*strict_sandbox=*/false,
+                worker_path, source_name, ok_src, /*strict_sandbox=*/true,
                 workerlet::host::kDefaultLocalCompileTimeoutMs, &compiled, &child_err);
             _exit((ok && compiled == baseline) ? 0 : 1);
         }

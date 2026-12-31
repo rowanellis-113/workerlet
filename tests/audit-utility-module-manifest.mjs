@@ -143,7 +143,7 @@ if (
   manifest.policy_version !== 2 ||
   !manifest.modules.built_and_available.includes('workerlet:env') ||
   manifest.modules.known_but_not_built.includes('workerlet:env') ||
-  environment?.source !== 'src/worker/worker_runtime.cc' ||
+  environment?.source !== 'src/worker/worker_builtin_modules.cc' ||
   !same(environment?.source_imports ?? [], []) ||
   !same(environment?.runtime_imports ?? [], []) ||
   !same(environment?.exports ?? [], ['env']) ||
@@ -164,7 +164,7 @@ const system = manifest.module_contracts?.['workerlet:system'];
 if (
   !manifest.modules.built_and_available.includes('workerlet:system') ||
   manifest.modules.known_but_not_built.includes('workerlet:system') ||
-  system?.source !== 'src/worker/worker_runtime.cc' ||
+  system?.source !== 'src/worker/worker_builtin_modules.cc' ||
   !same(system?.source_imports ?? [], []) ||
   !same(system?.runtime_imports ?? [], []) ||
   !same(system?.exports ?? [], ['system']) ||
@@ -180,7 +180,7 @@ const storage = manifest.module_contracts?.['workerlet:storage'];
 if (
   !manifest.modules.built_and_available.includes('workerlet:storage') ||
   manifest.modules.known_but_not_built.includes('workerlet:storage') ||
-  storage?.source !== 'src/worker/worker_runtime.cc' ||
+  storage?.source !== 'src/worker/worker_builtin_modules.cc' ||
   !same(storage?.source_imports ?? [], []) ||
   !same(storage?.runtime_imports ?? [], []) ||
   !same(storage?.exports ?? [], ['storage']) ||
@@ -199,7 +199,7 @@ const stdio = manifest.module_contracts?.['workerlet:stdio'];
 if (
   !manifest.modules.built_and_available.includes('workerlet:stdio') ||
   manifest.modules.known_but_not_built.includes('workerlet:stdio') ||
-  stdio?.source !== 'src/worker/worker_runtime.cc' ||
+  stdio?.source !== 'src/worker/worker_builtin_modules.cc' ||
   !same(stdio?.source_imports ?? [], []) ||
   !same(stdio?.runtime_imports ?? [], []) ||
   !same(stdio?.exports ?? [], ['stdio']) ||
@@ -217,7 +217,7 @@ const filesystem = manifest.module_contracts?.['workerlet:fs'];
 if (
   !manifest.modules.built_and_available.includes('workerlet:fs') ||
   manifest.modules.known_but_not_built.includes('workerlet:fs') ||
-  filesystem?.source !== 'src/worker/worker_runtime.cc' ||
+  filesystem?.source !== 'src/worker/worker_builtin_modules.cc' ||
   !same(filesystem?.source_imports ?? [], []) ||
   !same(filesystem?.runtime_imports ?? [], []) ||
   !same(filesystem?.exports ?? [], ['fs']) ||

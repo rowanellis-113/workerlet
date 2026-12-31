@@ -1374,13 +1374,12 @@ if(WORKERLET_BUILD_WORKER)
         $<TARGET_FILE:workerlet-core> --storage)
     workerlet_register_test(worker_stdio_module_contract COMMAND test-permissions-integration
         $<TARGET_FILE:workerlet-core> --stdio)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        workerlet_register_test(worker_fs_module_contract COMMAND test-permissions-integration
-            $<TARGET_FILE:workerlet-core> --fs)
-    endif()
+    workerlet_register_test(worker_fs_module_contract COMMAND test-permissions-integration
+        $<TARGET_FILE:workerlet-core> --fs)
     set_tests_properties(worker_permissions_contract worker_utility_modules_contract
         worker_environment_module_contract worker_system_module_contract worker_storage_module_contract
-        worker_stdio_module_contract PROPERTIES TIMEOUT 45 LABELS "capability;sandbox")
+        worker_stdio_module_contract worker_fs_module_contract PROPERTIES TIMEOUT 45 LABELS
+        "capability;sandbox")
     workerlet_register_test(escape_capability_defaults COMMAND "${CMAKE_COMMAND}"
         "-DWORKERLET_CACHE=${CMAKE_BINARY_DIR}/CMakeCache.txt" -P
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/AuditEscapeCapabilityDefaults.cmake")
@@ -1723,11 +1722,11 @@ if(WORKERLET_BUILD_WORKER)
     workerlet_register_test(worker_binding_sandbox_union TIMEOUT 15 LABELS "sandbox" SKIP_RETURN_CODE 77
         COMMAND test-sandbox --binding-union "${WORKERLET_BINDING_SANDBOX_DIR}"
         "${WORKERLET_BINDING_SANDBOX_ALLOWED_FILE}" "${WORKERLET_BINDING_SANDBOX_DENIED_FILE}")
+    workerlet_register_test(worker_binding_sandbox_setup_error TIMEOUT 15 LABELS "sandbox"
+        SKIP_RETURN_CODE 77 COMMAND test-sandbox --binding-setup-error)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         workerlet_add_cc_test(test-sandbox-fd-hygiene SOURCES tests/test_sandbox_fd_hygiene.cc LIBS
             workerlet_runtime)
-        workerlet_register_test(worker_binding_sandbox_setup_error TIMEOUT 10 LABELS "sandbox"
-            SKIP_RETURN_CODE 77 COMMAND test-sandbox --binding-setup-error)
         workerlet_register_test(worker_sandbox_fd_hygiene TIMEOUT 10 LABELS "sandbox" COMMAND
             test-sandbox-fd-hygiene $<TARGET_FILE:workerlet-core>)
         workerlet_register_test(worker_process_environment_hygiene TIMEOUT 10 LABELS "host;process"
@@ -1801,11 +1800,9 @@ if(WORKERLET_BUILD_WORKER)
     workerlet_register_test(worker_direct_fetch_bodyless TIMEOUT 40 LABELS "worker;fetch;lifecycle"
         COMMAND test-direct-fetch-matrix $<TARGET_FILE:workerlet-core>
         "${WORKERLET_DIRECT_FETCH_MATRIX_FIXTURE}" --bodyless)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        workerlet_register_test(worker_strict_sandbox_direct_fetch TIMEOUT 40 LABELS "sandbox" COMMAND
-            test-direct-fetch-matrix $<TARGET_FILE:workerlet-core>
-            "${WORKERLET_DIRECT_FETCH_MATRIX_FIXTURE}" --strict)
-    endif()
+    workerlet_register_test(worker_strict_sandbox_direct_fetch TIMEOUT 40 LABELS "sandbox" COMMAND
+        test-direct-fetch-matrix $<TARGET_FILE:workerlet-core>
+        "${WORKERLET_DIRECT_FETCH_MATRIX_FIXTURE}" --strict)
     set(WORKERLET_MBEDTLS_TEST_DATA
         "${CMAKE_CURRENT_SOURCE_DIR}/vendor/txiki.js/deps/mbedtls/framework/data_files")
     file(MAKE_DIRECTORY "${WORKERLET_SANDBOX_TEST_DATA_DIR}")

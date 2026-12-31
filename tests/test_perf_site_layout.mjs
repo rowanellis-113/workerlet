@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -14,6 +14,11 @@ function measureCodeOverflow(el) {
 
 const [index, executablePath] = process.argv.slice(2);
 assert.ok(index && executablePath, 'usage: node test_perf_site_layout.mjs INDEX CHROME');
+assert.ok(
+  existsSync(resolve(index, '..', 'styles.css')),
+  'staged perf-site must include styles.css',
+);
+assert.ok(existsSync(resolve(index, '..', 'app.js')), 'staged perf-site must include app.js');
 const status = JSON.parse(
   readFileSync(new URL('../docs/data/current-status.json', import.meta.url), 'utf8'),
 );
@@ -21,11 +26,13 @@ const guide = readFileSync(
   new URL('../docs/guides/build-from-source.md', import.meta.url),
   'utf8',
 ).replaceAll('\r\n', '\n');
-const tag = 'v' + status.runtime.version;
+const runtimeTag = 'v' + status.runtime.version;
+const siteTag = status.stable?.tag ?? runtimeTag;
 const checkout = guide.match(/```sh\n(git clone --recurse-submodules\b[\s\S]*?)\n```/);
 assert.ok(checkout, 'The build guide must include the release checkout commands');
-assert.ok(checkout[1].includes('--branch ' + tag));
+assert.ok(checkout[1].includes('--branch ' + runtimeTag));
 assert.ok(guide.includes('git fetch origin ' + status.performance.sourceCommit));
+const siteManualCheckout = checkout[1].replace('--branch ' + runtimeTag, '--branch ' + siteTag);
 const browser = await chromium.launch({ executablePath, headless: true });
 try {
   for (const width of [320, 375, 390, 431, 1280]) {
@@ -43,8 +50,8 @@ try {
     });
     await page.goto(pathToFileURL(resolve(index)).href);
     for (const [tab, command] of [
-      ['manual', checkout[1]],
-      ['docker', 'docker pull ghcr.io/rowanellis-113/workerlet:' + tag],
+      ['manual', siteManualCheckout],
+      ['docker', 'docker pull ghcr.io/rowanellis-113/workerlet:' + siteTag],
     ]) {
       await page.locator('#hero-inst-' + tab).click();
       assert.equal(await page.locator('#install-cmd').textContent(), command);

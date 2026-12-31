@@ -665,6 +665,7 @@ int main(int argc, char** argv) {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = argv[1];
+    config.strict_sandbox = 1;
     if (mode == "stream-response-adversarial") {
         config.initial_stream_window = 4096;
     }

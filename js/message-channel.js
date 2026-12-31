@@ -1,34 +1,47 @@
 // HTML Standard MessageChannel / MessagePort implementation.
-import core from 'tjs:internal/core';
-import { cloneForMessagePort } from './dom-exception.js';
+import {
+  registerMessagePortTransferAdapter,
+  structuredCloneWithTransfer,
+} from './structured-clone.js';
 import { MessageEvent, registerMessagePort } from './events.js';
+import { runtimeIntrinsics } from './runtime-intrinsics.js';
 import { defineEventAttribute, dispatchTrustedEvent } from 'txiki-polyfills/event-target.js';
 
-const portConstruction = Symbol('MessageChannel port');
-const NativePromise = globalThis.Promise;
-const NativeSet = globalThis.Set;
-const NativeMap = globalThis.Map;
-const NativeWeakMap = globalThis.WeakMap;
-const symIterator = Symbol.iterator;
-const fnCall = Function.prototype.call;
-const nativePromiseThen = NativePromise.prototype.then;
+const {
+  Promise: NativePromise,
+  WeakMap: NativeWeakMap,
+  TypeError: TypeErrorCtor,
+  DOMException: DOMExceptionCtor,
+  Symbol: SymbolCtor,
+  symIterator,
+  symToStringTag,
+  fnCall,
+  promiseThen: nativePromiseThen,
+  arrayPush: nativeArrayPush,
+  arraySplice: nativeArraySplice,
+  mapGet: nativeMapGet,
+  weakMapHas: nativeWeakMapHas,
+  weakMapGet: nativeWeakMapGet,
+  weakMapSet: nativeWeakMapSet,
+  objectGetOwnPropertyDescriptor,
+  objectDefineProperty,
+  objectDefineProperties,
+} = runtimeIntrinsics;
+
+const portConstruction = SymbolCtor('MessageChannel port');
 const resolvedPromise = new NativePromise((resolve) => {
   resolve(undefined);
 });
 const promiseThen = (p, onFulfilled, onRejected) =>
   fnCall.call(nativePromiseThen, p, onFulfilled, onRejected);
-const arrayPush = (a, v) => fnCall.call(Array.prototype.push, a, v);
-const arraySplice = (a, start, count) => fnCall.call(Array.prototype.splice, a, start, count);
-const setHas = (s, v) => fnCall.call(NativeSet.prototype.has, s, v);
-const setAdd = (s, v) => fnCall.call(NativeSet.prototype.add, s, v);
-const mapGet = (m, k) => fnCall.call(NativeMap.prototype.get, m, k);
-const mapSet = (m, k, v) => fnCall.call(NativeMap.prototype.set, m, k, v);
-const weakMapHas = (wm, k) => fnCall.call(NativeWeakMap.prototype.has, wm, k);
-const weakMapGet = (wm, k) => fnCall.call(NativeWeakMap.prototype.get, wm, k);
-const weakMapSet = (wm, k, v) => fnCall.call(NativeWeakMap.prototype.set, wm, k, v);
+const arrayPush = (a, v) => fnCall.call(nativeArrayPush, a, v);
+const arraySplice = (a, start, count) => fnCall.call(nativeArraySplice, a, start, count);
+const mapGet = (m, k) => fnCall.call(nativeMapGet, m, k);
+const weakMapHas = (wm, k) => fnCall.call(nativeWeakMapHas, wm, k);
+const weakMapGet = (wm, k) => fnCall.call(nativeWeakMapGet, wm, k);
+const weakMapSet = (wm, k, v) => fnCall.call(nativeWeakMapSet, wm, k, v);
 const portState = new NativeWeakMap();
 const scheduleMacrotask = globalThis.setTimeout;
-const arrayBufferDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get;
 
 function isMessagePort(value) {
   return value !== null && typeof value === 'object' && weakMapHas(portState, value);
@@ -37,7 +50,7 @@ function isMessagePort(value) {
 function getPortState(port) {
   const state = weakMapGet(portState, port);
   if (!state) {
-    throw new TypeError('Illegal invocation: receiver is not a MessagePort.');
+    throw new TypeErrorCtor('Illegal invocation: receiver is not a MessagePort.');
   }
   return state;
 }
@@ -62,7 +75,9 @@ function parseTransferList(transferOrOptions) {
     transferOrOptions === null ||
     (typeof transferOrOptions !== 'object' && typeof transferOrOptions !== 'function')
   ) {
-    throw new TypeError('postMessage transfer argument must be a sequence or options dictionary.');
+    throw new TypeErrorCtor(
+      'postMessage transfer argument must be a sequence or options dictionary.',
+    );
   }
   const iter = transferOrOptions[symIterator];
   if (typeof iter === 'function') {
@@ -71,7 +86,7 @@ function parseTransferList(transferOrOptions) {
   if ('transfer' in transferOrOptions && transferOrOptions.transfer !== undefined) {
     const raw = transferOrOptions.transfer;
     if (raw === null || (typeof raw !== 'object' && typeof raw !== 'function')) {
-      throw new TypeError('StructuredSerializeOptions.transfer must be a sequence.');
+      throw new TypeErrorCtor('StructuredSerializeOptions.transfer must be a sequence.');
     }
     return collectIterable(raw);
   }
@@ -116,7 +131,7 @@ class MessagePort extends EventTarget {
   constructor(token) {
     super();
     if (token !== portConstruction) {
-      throw new TypeError('Illegal constructor');
+      throw new TypeErrorCtor('Illegal constructor');
     }
     registerMessagePort(this);
     weakMapSet(portState, this, {
@@ -128,7 +143,7 @@ class MessagePort extends EventTarget {
     });
   }
 
-  get [Symbol.toStringTag]() {
+  get [symToStringTag]() {
     return 'MessagePort';
   }
 
@@ -136,78 +151,18 @@ class MessagePort extends EventTarget {
     const state = getPortState(this);
     const target = state.entangled;
     const rawTransfer = parseTransferList(transferOrOptions);
-
-    // Validate the entire transfer list before cloning or detaching anything.
-    const seenTransfer = new NativeSet();
-    const transferBuffers = [];
-    const transferPorts = [];
-    const portPlaceholders = new NativeMap();
-
     for (let i = 0; i < rawTransfer.length; ++i) {
       const item = rawTransfer[i];
       if (item === null || (typeof item !== 'object' && typeof item !== 'function')) {
-        throw new DOMException('Transfer list entry must be an object.', 'DataCloneError');
-      }
-      if (setHas(seenTransfer, item)) {
-        throw new DOMException('Duplicate value in transfer list.', 'DataCloneError');
-      }
-      setAdd(seenTransfer, item);
-
-      if (isMessagePort(item)) {
-        if (item === this || (target !== null && item === target)) {
-          throw new DOMException(
-            'Cannot transfer the source or target MessagePort.',
-            'DataCloneError',
-          );
-        }
-        const itemState = weakMapGet(portState, item);
-        if (itemState.closed) {
-          throw new DOMException('Cannot transfer a closed MessagePort.', 'DataCloneError');
-        }
-        arrayPush(transferPorts, item);
-        mapSet(portPlaceholders, item, { copy: undefined });
-      } else if (core.isArrayBuffer(item)) {
-        if (fnCall.call(arrayBufferDetached, item)) {
-          throw new DOMException('Cannot transfer a detached ArrayBuffer.', 'DataCloneError');
-        }
-        arrayPush(transferBuffers, item);
-      } else {
-        throw new DOMException('Value in transfer list is not transferable.', 'DataCloneError');
+        throw new DOMExceptionCtor('Transfer list entry must be an object.', 'DataCloneError');
       }
     }
 
-    // Serialize payload and atomically validate/transfer ArrayBuffers before
-    // neutering any MessagePorts.
-    const finalizeClone = cloneForMessagePort(
+    const { data: clonedData, ports: deliveredPorts } = structuredCloneWithTransfer(
       data,
-      transferBuffers,
-      portPlaceholders,
-      isMessagePort,
+      rawTransfer,
+      { sourcePort: this, targetPort: target },
     );
-
-    const deliveredPorts = [];
-    for (let i = 0; i < transferPorts.length; ++i) {
-      const oldPort = transferPorts[i];
-      const oldState = weakMapGet(portState, oldPort);
-      const newPort = new MessagePort(portConstruction);
-      const newState = weakMapGet(portState, newPort);
-      if (oldState.entangled !== null) {
-        const partner = oldState.entangled;
-        const partnerState = weakMapGet(portState, partner);
-        partnerState.entangled = newPort;
-        newState.entangled = partner;
-        oldState.entangled = null;
-      }
-      if (oldState.queue.length > 0) {
-        newState.queue = oldState.queue;
-        oldState.queue = [];
-      }
-      oldState.closed = true;
-      mapGet(portPlaceholders, oldPort).copy = newPort;
-      arrayPush(deliveredPorts, newPort);
-    }
-
-    const clonedData = finalizeClone();
 
     if (target === null) {
       return;
@@ -283,14 +238,62 @@ class MessagePort extends EventTarget {
   }
 }
 
+function validateTransferablePort(port, portContext) {
+  if (
+    portContext !== null &&
+    (port === portContext.sourcePort ||
+      (portContext.targetPort !== null && port === portContext.targetPort))
+  ) {
+    throw new DOMExceptionCtor(
+      'Cannot transfer the source or target MessagePort.',
+      'DataCloneError',
+    );
+  }
+  const itemState = weakMapGet(portState, port);
+  if (!itemState || itemState.closed) {
+    throw new DOMExceptionCtor('Cannot transfer a closed MessagePort.', 'DataCloneError');
+  }
+}
+
+function mintTransferredPorts(transferPorts, portPlaceholders) {
+  const deliveredPorts = [];
+  for (let i = 0; i < transferPorts.length; ++i) {
+    const oldPort = transferPorts[i];
+    const oldState = weakMapGet(portState, oldPort);
+    const newPort = new MessagePort(portConstruction);
+    const newState = weakMapGet(portState, newPort);
+    if (oldState.entangled !== null) {
+      const partner = oldState.entangled;
+      const partnerState = weakMapGet(portState, partner);
+      partnerState.entangled = newPort;
+      newState.entangled = partner;
+      oldState.entangled = null;
+    }
+    if (oldState.queue.length > 0) {
+      newState.queue = oldState.queue;
+      oldState.queue = [];
+    }
+    oldState.closed = true;
+    mapGet(portPlaceholders, oldPort).copy = newPort;
+    arrayPush(deliveredPorts, newPort);
+  }
+  return deliveredPorts;
+}
+
+registerMessagePortTransferAdapter({
+  isMessagePort,
+  validateTransferablePort,
+  mintTransferredPorts,
+});
+
 defineEventAttribute(MessagePort.prototype, 'message');
-const origOnMessageDesc = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage');
-Object.defineProperty(MessagePort.prototype, 'onmessage', {
+const origOnMessageDesc = objectGetOwnPropertyDescriptor(MessagePort.prototype, 'onmessage');
+objectDefineProperty(MessagePort.prototype, 'onmessage', {
   configurable: true,
   enumerable: true,
   get: origOnMessageDesc.get,
   set(value) {
-    origOnMessageDesc.set.call(this, value);
+    fnCall.call(origOnMessageDesc.set, this, value);
     this.start();
   },
 });
@@ -298,21 +301,21 @@ Object.defineProperty(MessagePort.prototype, 'onmessage', {
 defineEventAttribute(MessagePort.prototype, 'messageerror');
 
 class MessageChannel {
-  get [Symbol.toStringTag]() {
+  get [symToStringTag]() {
     return 'MessageChannel';
   }
 
   constructor() {
     const port1 = new MessagePort(portConstruction);
     const port2 = new MessagePort(portConstruction);
-    portState.get(port1).entangled = port2;
-    portState.get(port2).entangled = port1;
+    weakMapGet(portState, port1).entangled = port2;
+    weakMapGet(portState, port2).entangled = port1;
     this.port1 = port1;
     this.port2 = port2;
   }
 }
 
-Object.defineProperties(globalThis, {
+objectDefineProperties(globalThis, {
   MessageChannel: {
     enumerable: true,
     configurable: true,

@@ -298,7 +298,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
             ? [
                 'src/worker/worker_main.cc',
                 'src/worker/worker_runtime.cc',
-                'src/worker/worker_binding_rpc.cc',
+                'src/worker/worker_inspector.cc',
+                'src/worker/worker_policy_gates.cc',
+                'src/worker/worker_builtin_modules.cc',
+                'src/worker/worker_binding_loader.cc',
+                'src/worker/worker_binding_clone_streams.cc',
+                'src/worker/worker_binding_calls.cc',
                 'src/worker/worker_channels.cc',
                 'src/worker/worker_lifecycle_reclaim.cc',
                 'src/worker/worker_stream_pump.cc',

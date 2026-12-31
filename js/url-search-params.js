@@ -1,16 +1,20 @@
 import core from 'tjs:internal/core';
 import { toUSVString } from './internal-webidl.js';
+import { runtimeIntrinsics } from './runtime-intrinsics.js';
 
-const reflectApply = Reflect.apply;
-const reflectOwnKeys = Reflect.ownKeys;
-const reflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
-const defineProperty = Object.defineProperty;
-const MapCtor = Map;
-const mapSet = Map.prototype.set;
-const mapForEach = Map.prototype.forEach;
-const TypeErrorCtor = TypeError;
-const symbolIterator = Symbol.iterator;
-const arrayIteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][symbolIterator]()));
+const {
+  reflectApply,
+  reflectOwnKeys,
+  reflectGetOwnPropertyDescriptor,
+  objectDefineProperty: defineProperty,
+  Map: MapCtor,
+  mapSet,
+  mapForEach,
+  TypeError: TypeErrorCtor,
+  symIterator: symbolIterator,
+  symToStringTag,
+  arrayIteratorPrototype,
+} = runtimeIntrinsics;
 
 function appendOwnItem(arr, index, value) {
   defineProperty(arr, index, {
@@ -139,11 +143,11 @@ function normalizeObjectInit(init, iterMethod) {
 const URLSearchParams = core.workerletInstallUrlSearchParamsRuntime(
   normalizeObjectInit,
   arrayIteratorPrototype,
-  Symbol.iterator,
-  Symbol.toStringTag,
+  symbolIterator,
+  symToStringTag,
 );
 
-Object.defineProperty(globalThis, 'URLSearchParams', {
+defineProperty(globalThis, 'URLSearchParams', {
   configurable: true,
   enumerable: false,
   writable: true,

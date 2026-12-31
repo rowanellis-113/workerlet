@@ -8,39 +8,30 @@
 #include <malloc.h>
 #endif
 
-#include "worker/binding_call_id_allocator.h"
-#include "worker/binding_handle_table.h"
-#include "worker/binding_rpc.h"
-#include "worker/binding_rpc_ledger.h"
-#include "worker/binding_scheduler.h"
-#include "worker/binding_stream_table.h"
 #include "common/bounded_id_set.h"
 #include "common/capability_policy.h"
 #include "common/channel_io.h"
-#include "worker/worker_request_token.h"
-#include "worker/node_compat.h"
-#include "worker/qjs_raii.h"
-#include "worker/worker_startup_policy.h"
-#include <array>
-#include <cstdint>
-
 #include "common/egress_policy.h"
-#include "worker/encoding_tables.h"
-#include "worker/fetch_helpers.h"
 #include "common/flat_u64_map.h"
-#include "worker/inspector_snapshot_queue.h"
 #include "common/ipc_validation.h"
 #include "common/json_escape.h"
 #include "common/outbound_buffer.h"
 #include "common/protocol.h"
+#include "worker/encoding_tables.h"
+#include "worker/fetch_helpers.h"
+#include "worker/node_compat.h"
+#include "worker/qjs_raii.h"
 #include "worker/sandbox.h"
+#include "worker/worker_binding_rpc_internal.h"
+#include "worker/worker_builtin_modules.h"
+#include "worker/worker_inspector.h"
+#include "worker/worker_policy_gates.h"
 #include "workerlet/runtime.h"
+#include <array>
+#include <cstdint>
 
 extern "C" {
 #include "quickjs-turbo.h"
-#if defined(WORKERLET_DEBUGGER_ENABLED) && WORKERLET_DEBUGGER_ENABLED && defined(QJS_DEBUGGER)
-#include "quickjs-turbo-debug.h"
-#endif
 #include "tjs.h"
 #include "utils.h"
 #include "uv.h"
@@ -108,7 +99,6 @@ void tjs__execute_jobs(JSContext* ctx);
 #include <map>
 #include <memory>
 #include <new>
-#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -125,6 +115,11 @@ extern const uint32_t workerlet__binding_bridge_size;
 
 namespace workerlet {
 namespace worker {
+
+inline uint64_t saturating_add_u64(uint64_t base, uint64_t delta) {
+    const uint64_t max_u64 = (std::numeric_limits<uint64_t>::max)();
+    return (delta > max_u64 - base) ? max_u64 : (base + delta);
+}
 
 // Bound startup GC deferral to the existing 8 MiB threshold floor. Turbo
 // further clamps the window to the runtime heap limit and restores the
@@ -154,13 +149,6 @@ static const size_t kMaxTerminalTombstones = 2048;
 // detached resource or leaked continuation cannot hold capacity forever.
 static const uint64_t kPoisonGraceNs = 100 * 1000000ull; // 100ms
 
-// Bounded worker-side ceiling for Binding onShutdown callbacks (Layer 1
-// QuickJS interrupt + Layer 2 libuv timer), nested inside Host kShutdownGrace
-// (2s SIGKILL Layer 3) so a hung or spinning cleanup hook can never stall
-// scale-to-zero or drain.
-static const uint64_t kBindingShutdownTimeoutMs = 1000;
-static const uint64_t kBindingShutdownTimeoutNs = kBindingShutdownTimeoutMs * 1000000ull;
-
 // §7.4: when a response is already gone yet a non-terminal token still
 // holds refs, the JS chain may still be live — parked on a uv-loop timer
 // that will fire and settle it inertly (the timeout/error paths skip
@@ -170,88 +158,6 @@ static const uint64_t kBindingShutdownTimeoutNs = kBindingShutdownTimeoutMs * 10
 // pin the worker in deferral forever — after the window the token is
 // treated as a detached continuation and the worker poisons.
 static const uint64_t kReclaimSettleWindowNs = 2 * 1000000000ull; // 2s
-
-static const uint64_t kSynthCdpCallIdMin = workerlet::BindingCallIdAllocator::kSynthMin;
-
-struct BindingCallScope {
-    std::string binding_id;
-    uint64_t request_id = 0;
-    uint64_t call_id = 0;
-    uint32_t refs = 1;
-    bool retired = false;
-    bool cancelled = false;
-    bool has_user_timing = false;
-    void (*on_final_release)(const std::string& binding_id, uint64_t call_id, void* opaque) = NULL;
-    void* release_opaque = NULL;
-
-    BindingCallScope(const std::string& bid, uint64_t rid, uint64_t cid,
-                     void (*final_cb)(const std::string&, uint64_t, void*) = NULL,
-                     void* opaque = NULL)
-        : binding_id(bid), request_id(rid), call_id(cid), refs(1), retired(false),
-          has_user_timing(false), on_final_release(final_cb), release_opaque(opaque) {}
-};
-
-inline BindingCallScope* retain_binding_call_scope(BindingCallScope* scope) {
-    if (scope) {
-        ++scope->refs;
-    }
-    return scope;
-}
-
-inline void release_binding_call_scope(BindingCallScope* scope) {
-    if (scope && --scope->refs == 0) {
-        if (scope->has_user_timing && scope->on_final_release != NULL) {
-            scope->has_user_timing = false;
-            scope->on_final_release(scope->binding_id, scope->call_id, scope->release_opaque);
-        }
-        delete scope;
-    }
-}
-
-// §7.7 + single-worker-cdp.md §7.4.6: restores the binding dispatch window and
-// per-call isolation scope on scope exit so native gates and async hooks always
-// observe a well-defined binding and call identity.
-struct BindingWindowGuard {
-    std::string& id_slot;
-    uint64_t& request_slot;
-    BindingCallScope** scope_slot = NULL;
-    const std::string previous_id;
-    const uint64_t previous_request;
-    BindingCallScope* previous_scope = NULL;
-    BindingWindowGuard(std::string& id_slot, uint64_t& request_slot, const std::string& id,
-                       uint64_t request_id)
-        : id_slot(id_slot), request_slot(request_slot), scope_slot(NULL), previous_id(id_slot),
-          previous_request(request_slot), previous_scope(NULL) {
-        id_slot = id;
-        request_slot = request_id;
-    }
-    BindingWindowGuard(std::string& id_slot, uint64_t& request_slot, BindingCallScope*& call_slot,
-                       const std::string& id, uint64_t request_id, BindingCallScope* next_scope)
-        : id_slot(id_slot), request_slot(request_slot), scope_slot(&call_slot),
-          previous_id(id_slot), previous_request(request_slot), previous_scope(call_slot) {
-        id_slot = id;
-        request_slot = request_id;
-        call_slot = retain_binding_call_scope(next_scope);
-    }
-    ~BindingWindowGuard() {
-        id_slot = previous_id;
-        request_slot = previous_request;
-        if (scope_slot != NULL) {
-            release_binding_call_scope(*scope_slot);
-            *scope_slot = previous_scope;
-        }
-    }
-};
-
-struct BindingAsyncContext {
-    std::string binding_id;
-    uint64_t request_id = 0;
-    uint64_t disposal_deadline_ns = 0;
-    bool disposal_interrupted = false;
-    BindingCallScope* call_scope = NULL;
-
-    ~BindingAsyncContext() { release_binding_call_scope(call_scope); }
-};
 
 typedef workerlet::WorkerStartupConfig WorkerConfig;
 
@@ -359,13 +265,6 @@ struct ResponseState {
     }
 };
 
-struct StorageNamespace {
-    std::map<std::string, std::string> entries;
-    size_t bytes;
-
-    StorageNamespace() : bytes(0) {}
-};
-
 // Diagnostic phase sampler: the deadline tick records which phase the
 // worker is in, giving a coarse but cheap attribution of worker CPU.
 enum class WorkerPhase {
@@ -383,6 +282,7 @@ static_assert(BoundedIdSet::kCapacity == kMaxTerminalTombstones,
               "BoundedIdSet::kCapacity must match kMaxTerminalTombstones");
 
 class WorkerRuntime {
+    friend class WorkerInspector;
     using ResponseMap = FlatU64Map<ResponseState>;
     struct ConnectionEvent {
         const char* type = nullptr;
@@ -432,169 +332,13 @@ class WorkerRuntime {
         std::shared_ptr<const workerlet::ChannelMessage> active_message;
         std::deque<ConnectionEvent> events;
     };
-    // Binding RPC v2 (M4B/M4C): tamper-proof JS helpers captured once during
-    // bootstrap via one-shot core.workerletInstallBindingBridge and deleted from
-    // core before untrusted code runs.
-    struct BindingJsBridge {
-        JSValue is_readable_stream = JS_UNDEFINED;
-        JSValue is_writable_stream = JS_UNDEFINED;
-        JSValue check_readable_transferable = JS_UNDEFINED;
-        JSValue check_writable_transferable = JS_UNDEFINED;
-        JSValue extract_bytes = JS_UNDEFINED;
-        JSValue attach_readable_source = JS_UNDEFINED;
-        JSValue create_readable_proxy = JS_UNDEFINED;
-        JSValue attach_writable_source = JS_UNDEFINED;
-        JSValue create_writable_proxy = JS_UNDEFINED;
-        JSValue is_request = JS_UNDEFINED;
-        JSValue is_response = JS_UNDEFINED;
-        JSValue inspect_request = JS_UNDEFINED;
-        JSValue create_proxy_request = JS_UNDEFINED;
-        JSValue inspect_response = JS_UNDEFINED;
-        JSValue create_proxy_response = JS_UNDEFINED;
-        JSValue prepare_http_body_consume_plan = JS_UNDEFINED;
-        JSValue apply_http_body_consume_plan = JS_UNDEFINED;
-        JSValue create_proxy_abort_controller = JS_UNDEFINED;
-        JSValue rpc_target_ctor = JS_UNDEFINED;
-        JSValue is_rpc_target = JS_UNDEFINED;
-        JSValue get_rpc_target_lease_ms = JS_UNDEFINED;
-        JSValue dispose_rpc_target = JS_UNDEFINED;
-        JSValue dispose_late_value = JS_UNDEFINED;
-    };
     static void free_binding_js_bridge(JSContext* ctx, BindingJsBridge* bridge);
 
-    // §5.1: one QuickJS runtime/context per Binding, created only when
-    // bindings exist. Each attaches to the User runtime's loop
-    // (shared_loop) and is pumped by it; heaps, globals, module loaders and
-    // job queues stay separate between Bindings and from the User runtime.
-    struct BindingRuntimeMethodTable {
-        BindingRuntimeMethodTable()
-            : policy(NULL), runtime(NULL), ctx(NULL), factory_object(JS_UNDEFINED),
-              promise_ctor(JS_UNDEFINED), promise_resolve(JS_UNDEFINED), promise_then(JS_UNDEFINED),
-              abort_controller_ctor(JS_UNDEFINED), abort(JS_UNDEFINED),
-              abort_signal_getter(JS_UNDEFINED), rpc_target_proto(JS_UNDEFINED),
-              clear_user_timing_scope(JS_UNDEFINED), unscoped_has_user_timing(false) {}
-        std::string id;
-        const workerlet::BindingPolicy* policy;
-        TJSRuntime* runtime;    // owned; freed before the User runtime
-        JSContext* ctx;         // owned by runtime
-        JSValue factory_object; // referenced in ctx
-        // Captured before any Binding package evaluates so RPC control flow
-        // stays independent of mutations to this Binding's global object.
-        JSValue promise_ctor;
-        JSValue promise_resolve;
-        JSValue promise_then;
-        JSValue abort_controller_ctor;
-        JSValue abort;
-        JSValue abort_signal_getter;
-        JSValue rpc_target_proto;
-        JSValue clear_user_timing_scope;
-        bool unscoped_has_user_timing;
-        workerlet::BindingRpcIntrinsics intrinsics;
-        BindingJsBridge js_bridge;
-        std::vector<std::string> method_names;   // Runtime-neutral bytes
-        std::vector<JSValue> shutdown_callbacks; // owned in ctx; LIFO on graceful shutdown
-    };
-
-    // Binding RPC v2 (M4A): pending call record owned by pending_binding_calls_
-    // while BindingScheduler owns fair round-robin dispatch/result/control queues
-    // and BindingRpcLedger owns 3-tier quota accounting.
-    enum class BindingCallState {
-        kQueued,
-        kDispatched,
-        kSettled,
-        kCanceling,
-    };
-
-    struct PendingBindingCall {
-        PendingBindingCall()
-            : handle_id(0), input_accounted_bytes(0), input_frame_reserved(false), request_id(0),
-              owner_generation(0), deadline_ns(0), has_custom_timeout(false),
-              user_resolve(JS_UNDEFINED), user_reject(JS_UNDEFINED), user_signal(JS_UNDEFINED),
-              user_abort_listener(JS_UNDEFINED), abort_controller(JS_UNDEFINED),
-              binding_result(JS_UNDEFINED), has_binding_error(false),
-              state(BindingCallState::kQueued), owner_scope(NULL) {}
-        std::string binding_id;
-        size_t table_index = 0;
-        uint64_t handle_id; // 0 = Binding facade call; >0 = RpcTarget handle method call
-        std::string method;
-        workerlet::NeutralValue input;
-        size_t input_accounted_bytes;
-        bool input_frame_reserved;
-        uint64_t request_id;
-        uint64_t owner_generation;
-        uint64_t deadline_ns;
-        bool has_custom_timeout;
-        JSValue user_resolve;        // user ctx
-        JSValue user_reject;         // user ctx
-        JSValue user_signal;         // user ctx (optional caller AbortSignal)
-        JSValue user_abort_listener; // user ctx (detachable once-listener)
-        JSValue abort_controller;    // binding ctx
-        JSValue binding_result;      // binding ctx (fulfillment value)
-        workerlet::RemoteErrorInfo binding_error;
-        bool has_binding_error;
-        workerlet::BindingAbortReason cancel_reason;
-        BindingCallState state;
-        PromiseCreationScope* owner_scope;
-        BindingCallScope* call_scope = NULL;
-#if defined(WORKERLET_DEBUGGER_ENABLED) && WORKERLET_DEBUGGER_ENABLED && defined(QJS_DEBUGGER)
-        bool step_into_binding = false;
-#endif
-    };
     // Clear the interruption marker on every exit from a dispatch turn.
     struct BindingDispatchScope {
         WorkerRuntime* self;
         explicit BindingDispatchScope(WorkerRuntime* owner) : self(owner) {}
         ~BindingDispatchScope() { self->binding_interrupted_call_id_ = 0; }
-    };
-    struct StagedByteBlock {
-        std::shared_ptr<const std::vector<std::uint8_t>> data;
-        std::size_t offset = 0;
-    };
-
-    struct StagedStreamChunk {
-        bool is_bytes = false;
-        std::deque<StagedByteBlock> blocks;
-        workerlet::NeutralValue value;
-        std::size_t accounted_bytes = 0;
-        std::size_t staged_frames_remaining = 0;
-    };
-
-    struct PendingStreamWrite {
-        JSValue resolve = JS_UNDEFINED;
-        JSValue reject = JS_UNDEFINED;
-        StagedStreamChunk staged;
-    };
-
-    struct PendingStreamRead {
-        bool active = false;
-        StagedStreamChunk staged;
-    };
-
-    struct ActiveBindingStream {
-        // Producer-side JS handles (live in producer_ctx)
-        JSValue readable_source = JS_UNDEFINED;     // { pull, cancel }
-        JSValue writable_proxy_ctrl = JS_UNDEFINED; // { stream, error }
-        JSValue on_chunk_cb = JS_UNDEFINED;
-        JSValue on_end_cb = JS_UNDEFINED;
-        JSValue on_error_cb = JS_UNDEFINED;
-        PendingStreamRead staged_read;
-        std::deque<PendingStreamWrite> pending_writes;
-        bool close_waiting = false;
-        JSValue close_resolve = JS_UNDEFINED;
-        JSValue close_reject = JS_UNDEFINED;
-
-        // Consumer-side JS handles (live in consumer_ctx)
-        JSValue readable_proxy_ctrl = JS_UNDEFINED; // { enqueue, close, error }
-        JSValue pull_resolve = JS_UNDEFINED;
-        JSValue pull_reject = JS_UNDEFINED;
-        JSValue writable_sink = JS_UNDEFINED; // { write, close, abort }
-        bool sink_write_inflight = false;
-        bool sink_close_inflight = false;
-        std::size_t last_sink_write_bytes = 0;
-        JSValue on_write_done_cb = JS_UNDEFINED;
-        JSValue on_write_err_cb = JS_UNDEFINED;
-        JSValue on_close_done_cb = JS_UNDEFINED;
-        JSValue on_close_err_cb = JS_UNDEFINED;
     };
 
     struct UserRequestTokenGuard {
@@ -635,45 +379,8 @@ class WorkerRuntime {
         }
     }
 
-    enum class StagedAdmitStatus {
-        kBlocked,
-        kCompleted,
-        kError,
-    };
     StagedAdmitStatus admit_staged_chunk(uint64_t stream_id, workerlet::BindingStreamRecord* rec,
                                          StagedStreamChunk* chunk, std::string* err_msg);
-
-    struct ActiveBindingSignalBridge {
-        uint64_t bridge_id = 0;
-        uint64_t owner_request_id = 0;
-        uint64_t owner_generation = 0;
-        std::string owner_binding_id;
-        size_t table_index = 0;
-        workerlet::BindingStreamSide source_side = workerlet::BindingStreamSide::kUser;
-        JSValue source_signal = JS_UNDEFINED;
-        JSValue source_listener = JS_UNDEFINED;
-        JSValue target_controller = JS_UNDEFINED; // { signal, abort }
-        bool aborted = false;
-        bool abort_pending = false;
-        workerlet::BindingAbortReason reason;
-    };
-
-    struct BindingHandleStubOpaque {
-        WorkerRuntime* worker = NULL;
-        uint64_t handle_id = 0;
-        uint64_t owner_request_id = 0;
-        size_t table_index = 0;
-    };
-
-    struct ActiveBindingHandle {
-        uint64_t handle_id = 0;
-        uint64_t owner_request_id = 0;
-        std::string owner_binding_id;
-        size_t table_index = 0;
-        JSValue target_obj = JS_UNDEFINED; // owned in binding_ctx
-        std::map<std::string, JSValue>
-            method_fns; // F7: snapshotted validated methods (binding_ctx)
-    };
 
     workerlet::BindingRpcIntrinsics user_binding_intrinsics_;
     BindingJsBridge user_binding_bridge_;
@@ -847,20 +554,13 @@ class WorkerRuntime {
     static int binding_stdio_check(void* opaque, const char* stream, char* reason,
                                    size_t reason_size);
     static uint64_t user_wasm_deadline(void* opaque);
-
-    template <bool Binding> static int wasm_compile_check(void* opaque) {
-        const WorkerRuntime* self = static_cast<const WorkerRuntime*>(opaque);
-#if defined(__APPLE__)
-        if (self != NULL && self->config_.process_memory_limit != 0) {
-            self->enforce_darwin_memory_limit();
-        }
-#endif
-        if (self != NULL && !self->config_.capability_policy.engine_operation_allowed(
-                                Binding ? "binding-wasm" : "wasm")) {
-            return -1;
-        }
-        return 0;
-    }
+    static int user_wasm_compile_check(void* opaque);
+    static int binding_wasm_compile_check(void* opaque);
+    bool configure_startup_policies_and_sandbox(uint32_t* sandbox_features,
+                                                uint32_t* sandbox_landlock_abi,
+                                                uint32_t* sandbox_seccomp_mode,
+                                                std::string* sandbox_namespace_identity,
+                                                std::string* error);
 
     bool user_io_allowed() const;
     static int egress_check(void* opaque, const char* host, uint16_t port,
@@ -1123,6 +823,7 @@ class WorkerRuntime {
                                           void* opaque);
     static JSModuleDef* binding_module_load(JSContext* ctx, const char* name, void* opaque,
                                             JSValueConst attributes);
+    void seal_binding_module_loader(JSContext* binding_ctx);
     static WorkerRuntime* binding_worker_from_context(JSContext* ctx);
     static std::string json_escape_fragment(const std::string& value);
     static bool decode_hex4(const char* p, uint16_t* out);
@@ -1148,7 +849,6 @@ class WorkerRuntime {
 
     // --- Binding v1 RPC (§5.2, §7.6) ------------------------------------
 
-    static JSValue rejected_promise(JSContext* ctx, JSValue error);
     JSValue build_binding_facade(JSContext* ctx, size_t table_index);
 
     struct ExecutionContextData {
@@ -1238,24 +938,6 @@ class WorkerRuntime {
 
     // --- Binding RPC v2 (M4B): Bidirectional Credit-Based Stream Proxies ---
 
-    struct BindingCloneContext {
-        BindingCloneContext() = default;
-        BindingCloneContext(const BindingCloneContext&) = delete;
-        BindingCloneContext& operator=(const BindingCloneContext&) = delete;
-
-        WorkerRuntime* self = NULL;
-        uint64_t request_id = 0;
-        uint64_t owner_generation = 0;
-        std::string binding_id;
-        size_t table_index = 0;
-        workerlet::BindingStreamSide side = workerlet::BindingStreamSide::kUser;
-        bool reserve_ledger_bytes = false;
-        size_t reserved_bytes = 0;
-        workerlet::BindingHttpConsumeBatch consume_batch;
-        std::vector<uint64_t> opened_streams;
-        std::vector<uint64_t> opened_signals;
-        std::vector<uint64_t> opened_handles;
-    };
     static bool is_pending_consume_target(const BindingCloneContext* cctx, JSValueConst value);
     static bool reserve_binding_clone_bytes(size_t delta, std::string* error, void* opaque);
     static bool read_js_string_prop(JSContext* ctx, JSValueConst obj, const char* name,
@@ -1279,7 +961,6 @@ class WorkerRuntime {
     stream_side_intrinsics(const workerlet::BindingStreamRecord& rec,
                            workerlet::BindingStreamSide side) const;
     void schedule_stream_work(uint64_t stream_id);
-    static JSValue resolved_undefined_promise(JSContext* ctx);
     static void call_js_method_ignore(JSContext* ctx, JSValueConst obj, const char* name, int argc,
                                       JSValueConst* argv);
     static void settle_and_clear_promise(JSContext* ctx, JSValue* resolve_slot,
@@ -1289,34 +970,6 @@ class WorkerRuntime {
     bool verify_user_stream_owner(JSContext* ctx, const workerlet::BindingStreamRecord& rec,
                                   JSValue* out_rejection);
 
-    struct InspectorSkipPausesGuard {
-        JSRuntime* rt;
-        int prev_skip;
-        bool active;
-        explicit InspectorSkipPausesGuard(JSContext* ctx) : rt(NULL), prev_skip(0), active(false) {
-#if defined(WORKERLET_DEBUGGER_ENABLED) && WORKERLET_DEBUGGER_ENABLED && defined(QJS_DEBUGGER)
-            if (ctx != NULL) {
-                rt = JS_GetRuntime(ctx);
-                if (rt != NULL && QJS_DebugIsAttached(rt)) {
-                    prev_skip = QJS_DebugGetSkipAllPauses(rt);
-                    if (!prev_skip) {
-                        QJS_DebugSetSkipAllPauses(rt, 1);
-                        active = true;
-                    }
-                }
-            }
-#else
-            (void)ctx;
-#endif
-        }
-        ~InspectorSkipPausesGuard() {
-#if defined(WORKERLET_DEBUGGER_ENABLED) && WORKERLET_DEBUGGER_ENABLED && defined(QJS_DEBUGGER)
-            if (active && rt != NULL && QJS_DebugIsAttached(rt)) {
-                QJS_DebugSetSkipAllPauses(rt, prev_skip);
-            }
-#endif
-        }
-    };
     static workerlet::BindingCloneHookResult
     try_capture_binding_object(JSContext* ctx, JSValueConst value, workerlet::NeutralValue* out,
                                std::string* error, void* opaque);
@@ -1584,10 +1237,7 @@ class WorkerRuntime {
     // remember_terminal).
     BoundedIdSet terminal_requests_;
     BoundedIdSet cancelled_requests_;
-    std::map<std::string, StorageNamespace> storage_;
-    std::set<std::string> storage_allow_audited_;
-    std::set<std::string> stdio_allow_audited_;
-    std::set<std::string> fs_allow_audited_;
+    WorkerBuiltinModuleState builtin_modules_;
     JSValue application_handler_;
     JSValue application_handler_this_;
     bool in_user_top_level_eval_ = false;
@@ -1669,173 +1319,17 @@ class WorkerRuntime {
     // native resources). Must reach zero before exit; printed in diag.
     uint64_t retained_refs_;
     uint64_t interrupted_request_id_;
-    uint64_t audit_window_started_ns_;
-    uint32_t audit_window_count_;
-    std::string audit_repeat_key_;
-    uint32_t audit_repeat_count_;
-    // ---- Single-Worker Developer CDP Debugger (single-worker-cdp.md §7.3–7.5) ----
-
-#if defined(WORKERLET_DEBUGGER_ENABLED) && WORKERLET_DEBUGGER_ENABLED && defined(QJS_DEBUGGER)
-    static const size_t kInspectorActiveInboxCapBytes = 16u * 1024u * 1024u;
-    static const size_t kInspectorPendingInboxCapBytes = 16u * 1024u * 1024u;
-    static const size_t kInspectorPendingInboxCapMsgs = 2048u;
-#endif
-    static const size_t kInspectorDeferredFramesCapBytes = 16u * 1024u * 1024u;
-    static const size_t kInspectorDeferredFramesCapCount = 2048u;
-#if defined(WORKERLET_DEBUGGER_ENABLED) && WORKERLET_DEBUGGER_ENABLED && defined(QJS_DEBUGGER)
-    static const size_t kInspectorCrossTargetReassemblyCapBytes = 32u * 1024u * 1024u;
-    static const size_t kInspectorAppSnapshotCapBytes = 128u * 1024u * 1024u;
-    static const size_t kInspectorBindingSnapshotCapBytes = 64u * 1024u * 1024u;
-#endif
-    static const uint64_t kInspectorAckCoalesceBytes = 256u * 1024u;
-    static const uint64_t kInspectorAckCoalesceFrames = 64u;
-
-    struct PendingCdpMessage {
-        uint32_t conn_seq = 0;
-        std::string json;
-    };
-
-    struct InspectorTarget {
-        BindingCallScope* eval_scope = NULL;
-        WorkerRuntime* owner = NULL;
-        uint64_t target_id = 0;
-        uint8_t kind = workerlet::protocol::kInspectorTargetApp;
-        std::string name;
-        std::string uuid;
-        size_t binding_table_index = 0;
-        TJSRuntime* tjs_rt = NULL;
-        JSContext* ctx = NULL;
-#if defined(WORKERLET_DEBUGGER_ENABLED) && WORKERLET_DEBUGGER_ENABLED && defined(QJS_DEBUGGER)
-        QJSCdpSession* session = NULL;
-        QJSDebugSignal* signal = NULL;
-#endif
-        uint32_t active_conn_seq = 0;
-        uint32_t max_seen_conn_seq = 0;
-        bool client_connected = false;
-        bool paused = false;
-        bool waiting_for_debugger = false;
-        bool break_on_start = false;
-        bool wait_on_start = false;
-        bool saw_debugger_enable = false;
-        bool saw_run_if_waiting = false;
-        bool terminate_requested = false;
-        bool abort_snapshot_flag = false;
-        uint64_t pause_started_ns = 0;
-        uv_timer_t profiler_timer;
-        bool profiler_timer_init = false;
-        bool profiler_active = false;
-        uint64_t profiler_interval_ns = 1000000ULL;
-        uint64_t profiler_next_sample_ns = 0;
-        bool reassembling = false;
-        uint32_t reassembly_conn_seq = 0;
-        std::string reassembly_buf;
-        std::deque<PendingCdpMessage> active_inbox;
-        size_t active_inbox_bytes = 0;
-        std::deque<PendingCdpMessage> pending_inbox;
-        size_t pending_inbox_bytes = 0;
-    };
+    WorkerAuditGateState audit_state_;
 
     uint32_t compute_confirmed_capabilities() const;
-
     TJSRuntime* find_binding_tjs_runtime_by_ctx(JSContext* ctx) const;
-    bool check_and_consume_binding_terminate(JSContext* ctx);
     void fail_request_hard_terminated(uint64_t request_id, const std::string& reason,
                                       uint32_t error_flags = 0);
-    InspectorTarget* find_inspector_target(uint64_t target_id);
 
-    bool binding_selected_for_inspector(const std::string& binding_id) const;
-    bool send_inspector_control_frame(uint64_t target_id,
-                                      const workerlet::protocol::InspectorControlPayload& ctrl);
-    void send_inspector_disconnect_request(uint64_t target_id, uint32_t conn_seq,
-                                           uint16_t ws_close_code, const std::string& reason);
-    void send_inspector_pause_state(uint64_t target_id, uint8_t state);
-    void emit_runtime_consumption_ack();
-    void maybe_flush_runtime_consumption_ack(bool end_of_batch);
-    void account_runtime_frame_consumed(const workerlet::protocol::Frame& frame);
-    bool defer_runtime_frame(const workerlet::protocol::Frame& frame);
-    void drain_deferred_runtime_frames();
-    static uint64_t saturating_add_u64(uint64_t base, uint64_t delta);
-    void shift_worker_clocks_for_pause(uint64_t delta_ns);
-    void refresh_inspector_loop_clocks(const InspectorTarget* target);
-    void clear_target_reassembly(InspectorTarget* target);
-    void clear_inspector_connection(InspectorTarget* target);
-
-#if defined(WORKERLET_DEBUGGER_ENABLED) && WORKERLET_DEBUGGER_ENABLED && defined(QJS_DEBUGGER)
-    void maybe_signal_profiler_sample(InspectorTarget* target, uint64_t now_ns);
-    static void inspector_profiler_timer_cb(uv_timer_t* handle);
-    static void inspector_cdp_send_cb(const char* json, size_t len, void* opaque);
-    static void inspector_on_signal_update_cb(QJSDebugSignal* sig, void* opaque);
-    static void inspector_on_sampling_change_cb(int active, uint32_t interval_us, void* opaque);
-    static void inspector_on_pause_state_change_cb(QJSCdpSession*, int is_paused, void* opaque);
-    static int inspector_should_abort_snapshot_cb(void* opaque);
-    static std::string extract_cdp_method_fast(const std::string& json);
-    void poll_ipc_nonblocking_from_interrupt();
-    void mark_all_targets_abort_snapshot();
-    bool drain_buffered_parser_frames_for_snapshot_abort(InspectorTarget* active_target,
-                                                         size_t* frames_processed,
-                                                         size_t max_frames);
-    void poll_ipc_nonblocking_for_snapshot_abort(InspectorTarget* active_target);
-    void drain_post_dispatch_deferred_events();
-    void dispatch_cdp_json_to_target(InspectorTarget* target, const std::string& json);
-    bool pump_ipc_once_for_inspector(int wait_ms);
-    static int inspector_cdp_pump_cb(QJSCdpSession*, int wait_ms, void* opaque);
-    void drain_pending_cdp_inboxes();
-    bool setup_inspector_before_eval(std::string* error);
-    bool run_inspector_startup_barrier(std::string* error);
-    bool handle_inspector_control(const workerlet::protocol::Frame& frame);
-    bool handle_inspector_message(const workerlet::protocol::Frame& frame);
-    void stop_inspector_timers_and_abort();
-    void teardown_inspector_sessions();
-#else
-    void maybe_signal_profiler_sample(InspectorTarget*, uint64_t) {}
-    bool setup_inspector_before_eval(std::string* error) {
-        *error = "debugger is disabled in this worker build";
-        return false;
-    }
-    bool run_inspector_startup_barrier(std::string* error) {
-        *error = "debugger is disabled in this worker build";
-        return false;
-    }
-    bool handle_inspector_control(const workerlet::protocol::Frame&) { return false; }
-    bool handle_inspector_message(const workerlet::protocol::Frame&) { return false; }
-    void poll_ipc_nonblocking_from_interrupt() {}
-    void drain_pending_cdp_inboxes() {}
-    void stop_inspector_timers_and_abort() {}
-    void teardown_inspector_sessions() {}
-#endif
-
-    bool inspector_enabled_ = false;
+    WorkerInspector inspector_;
     bool ready_sent_ = false;
     bool startup_hard_terminated_ = false;
-    bool inspector_shutdown_prepared_ = false;
-#if defined(WORKERLET_DEBUGGER_ENABLED) && WORKERLET_DEBUGGER_ENABLED && defined(QJS_DEBUGGER)
-    bool snapshot_saw_shutdown_prepare_ = false;
-    bool pending_deferred_eof_ = false;
-    bool in_cdp_dispatch_ = false;
-    bool draining_post_dispatch_ = false;
-#endif
-    bool inspector_user_terminate_requested_ = false;
-    bool in_interrupt_ipc_poll_ = false;
-    uint64_t inspector_last_interrupt_poll_ns_ = 0;
-#if defined(WORKERLET_DEBUGGER_ENABLED) && WORKERLET_DEBUGGER_ENABLED && defined(QJS_DEBUGGER)
-    uint64_t inspector_last_snapshot_poll_ns_ = 0;
-#endif
-    workerlet::protocol::InspectorConfigPayload inspector_config_;
-    std::vector<InspectorTarget*> inspector_targets_;
-    size_t inspector_paused_count_ = 0;
-#if defined(WORKERLET_DEBUGGER_ENABLED) && WORKERLET_DEBUGGER_ENABLED && defined(QJS_DEBUGGER)
-    uint64_t inspector_app_step_into_request_id_ = 0;
-#endif
-    size_t inspector_reassembly_total_bytes_ = 0;
-    std::deque<workerlet::protocol::Frame> deferred_runtime_frames_;
-    workerlet::InspectorSnapshotDeferredQueue snapshot_deferred_queue_;
-    size_t deferred_runtime_bytes_ = 0;
-    uint64_t runtime_consumed_bytes_ = 0;
-    uint64_t runtime_consumed_frames_ = 0;
-    uint64_t last_acked_runtime_bytes_ = 0;
-    uint64_t last_acked_runtime_frames_ = 0;
     BindingCallScope* current_binding_call_scope_ = NULL;
-    std::set<uint64_t> active_synth_eval_scopes_;
     bool map_borrowed_source(std::string* error);
     void release_borrowed_source();
     void close_tls_ca_handle();
@@ -1844,35 +1338,9 @@ class WorkerRuntime {
     void enforce_darwin_memory_limit() const;
 
 #if defined(_WIN32)
-    static constexpr uint32_t kWin32InternalHandleReserve = 16u;
-    uint32_t win32_handle_budget() const {
-        return config_.file_descriptor_limit > kWin32InternalHandleReserve
-                   ? (config_.file_descriptor_limit - kWin32InternalHandleReserve)
-                   : 0u;
-    }
-    void snapshot_win32_baseline_handles() {
-        DWORD count = 0;
-        if (GetProcessHandleCount(GetCurrentProcess(), &count)) {
-            win32_baseline_os_handles_ = count;
-        }
-    }
-    bool win32_handle_quota_allows(uint32_t additional) const {
-        DWORD current_os_handles = 0;
-        uint64_t os_delta = 0;
-        if (win32_baseline_os_handles_ > 0 &&
-            GetProcessHandleCount(GetCurrentProcess(), &current_os_handles) &&
-            current_os_handles > win32_baseline_os_handles_) {
-            os_delta = static_cast<uint64_t>(current_os_handles - win32_baseline_os_handles_);
-        }
-        const size_t active_channels = channels_ ? channels_->registry().live_count() : 0u;
-        const size_t active_binding_objs =
-            binding_handles_.size() + binding_streams_.active_streams();
-        const uint64_t tracked =
-            static_cast<uint64_t>(active_channels) + static_cast<uint64_t>(active_binding_objs);
-        const uint64_t live =
-            std::max<uint64_t>(os_delta, tracked) + static_cast<uint64_t>(additional);
-        return live <= static_cast<uint64_t>(win32_handle_budget());
-    }
+    uint32_t win32_handle_budget() const;
+    void snapshot_win32_baseline_handles();
+    bool win32_handle_quota_allows(uint32_t additional) const;
 #endif
 
     int64_t borrowed_source_handle_;
@@ -1887,8 +1355,6 @@ class WorkerRuntime {
     std::vector<uint8_t> tls_ca_pem_blob_;
     const char* ro_source_base_;
     size_t ro_source_len_;
-    std::string denied_module_;
-    std::string module_error_;
 };
 
 } // namespace worker

@@ -156,7 +156,22 @@ try {
   // status and link behavior; browser layout is qualified separately.
   const siteRoot = path.resolve(path.dirname(collector), '..', 'perf-site');
   const html = fs.readFileSync(path.join(siteRoot, 'index.html'), 'utf8');
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.ok(
+    html.includes('<link rel="stylesheet" href="styles.css">'),
+    'perf-site/index.html must link styles.css',
+  );
+  assert.ok(
+    html.includes('<script src="app.js"></script>'),
+    'perf-site/index.html must link app.js',
+  );
+  assert.doesNotMatch(html, /<style\b/i, 'perf-site/index.html must not embed inline <style>');
+  for (const [, attrs, body] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    assert.ok(
+      /\bsrc\s*=/.test(attrs) && body.trim() === '',
+      'perf-site/index.html must not embed inline <script> bodies',
+    );
+  }
+  const script = fs.readFileSync(path.join(siteRoot, 'app.js'), 'utf8');
   const dataContext = { window: {} };
   for (const asset of [
     'data.js',
@@ -472,8 +487,30 @@ try {
   assert.ok(elements.get('stability-kpis').innerHTML.includes(echoMedian));
   assert.equal(elements.get('matched-comparison').hidden, true);
   assert.equal(elements.get('matched-table').innerHTML, '');
-  const { runtime } = dataContext.window.WORKERLET_SITE_STATUS;
+  const { runtime, stable } = dataContext.window.WORKERLET_SITE_STATUS;
   const tag = 'v' + runtime.version;
+  const stableTag = stable?.tag ?? tag;
+  const stableVer = stable?.runtimeVersion ?? runtime.version;
+  assert.equal(elements.get('hero-download-link').textContent, `Download ${stableTag}`);
+  assert.equal(
+    elements.get('hero-download-link').href,
+    `https://github.com/rowanellis-113/workerlet/releases/tag/${stableTag}`,
+  );
+  assert.equal(elements.get('node-sdk-link').textContent, `${stableTag} SDK`);
+  assert.equal(elements.get('node-sdk-version').textContent, stableVer);
+  assert.equal(elements.get('node-compat-version').textContent, stableTag);
+  assert.equal(
+    elements.get('qs-img-pull').textContent,
+    `ghcr.io/rowanellis-113/workerlet:${stableTag}`,
+  );
+  assert.equal(
+    elements.get('qs-img-bench').textContent,
+    `ghcr.io/rowanellis-113/workerlet-bench:${stableTag}`,
+  );
+  assert.equal(
+    elements.get('install-cmd').textContent,
+    `docker pull ghcr.io/rowanellis-113/workerlet:${stableTag}`,
+  );
   assert.ok(
     elements
       .get('release-context')

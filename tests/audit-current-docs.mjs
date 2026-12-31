@@ -760,7 +760,6 @@ for (const archiveName of [
 }
 for (const [name, page] of [
   ['README.md', readme],
-  ['perf-site/index.html', perfIndex],
   ['bench/README.md', documents.get('bench/README.md')],
   ['docs/guides/install-packages.md', installGuide],
   ['docs/guides/run-application.md', documents.get('docs/guides/run-application.md')],
@@ -773,6 +772,40 @@ for (const [name, page] of [
     assert.equal(tag, targetTag, `${name} download version`);
   }
 }
+// perf-site/ separates HTML, CSS, and ES5 JS and binds release versions dynamically
+// from WORKERLET_SITE_STATUS.stable instead of hardcoding release tags in index.html.
+assert.ok(
+  perfIndex.includes('<link rel="stylesheet" href="styles.css">'),
+  'perf-site/index.html must link styles.css',
+);
+assert.ok(
+  perfIndex.includes('<script src="app.js"></script>'),
+  'perf-site/index.html must link app.js',
+);
+assert.doesNotMatch(perfIndex, /<style\b/i, 'perf-site/index.html must not embed inline <style>');
+for (const [, attrs, body] of perfIndex.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+  assert.ok(
+    /\bsrc\s*=/.test(attrs) && body.trim() === '',
+    'perf-site/index.html must not embed inline <script> bodies',
+  );
+}
+assert.doesNotMatch(
+  perfIndex,
+  /\bv?0\.7\.\d+\b/,
+  'perf-site/index.html must not hardcode release version strings; bind from WORKERLET_SITE_STATUS.stable',
+);
+const perfStyles = await readFile(path.join(root, 'perf-site/styles.css'), 'utf8');
+const perfApp = await readFile(path.join(root, 'perf-site/app.js'), 'utf8');
+assert.ok(perfStyles.length > 0, 'perf-site/styles.css must exist and be non-empty');
+assert.ok(
+  perfApp.includes('STATUS.stable') && perfApp.includes('bindSiteReleaseVersion'),
+  'perf-site/app.js must bind release versions dynamically from WORKERLET_SITE_STATUS.stable',
+);
+assert.doesNotMatch(
+  perfApp,
+  /\bv?0\.7\.\d+\b/,
+  'perf-site/app.js must not hardcode release version strings',
+);
 const buildFromSourceGuide = documents.get('docs/guides/build-from-source.md');
 assert.ok(
   buildFromSourceGuide.includes(`git clone --recurse-submodules --branch ${targetTag}`) &&

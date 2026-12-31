@@ -7,6 +7,7 @@
 #include "graceful_worker_exit.h"
 #include "host/binding_compile.h"
 #include "common/win32_compat.h"
+#include "win32_sandbox_test_helpers.h"
 
 #include <cctype>
 
@@ -53,7 +54,7 @@ class WorkerHarness {
         workerlet_worker_config config;
         workerlet_worker_config_init(&config);
         config.worker_path = worker_path;
-        config.strict_sandbox = 0;
+        config.strict_sandbox = 1;
         config.process_memory_limit = 0;
         config.request_timeout_ms = 5000;
 
@@ -636,6 +637,271 @@ export default { async fetch(request) {
     check("/next", "1/10");
     check("/limits", "limits");
     check("/extensions", "extensions");
+}
+
+void test_binding_sqlite_file_wal_and_vec_strict(const char* worker_path) {
+    const std::string sqlite_dir =
+        workerlet_sandbox_test::make_unique_test_dir("workerlet-sqlite-wal");
+    const std::string forbidden_dir =
+        workerlet_sandbox_test::make_unique_test_dir("workerlet-sqlite-forbid");
+    require(!sqlite_dir.empty() && !forbidden_dir.empty(), "create sqlite strict test dirs");
+#if defined(_WIN32)
+    require(workerlet_sandbox_test::grant_win32_low_il_writable_dir(sqlite_dir, true),
+            "stamp Low-IL SACL and LogonSID+CurrentUser DACL on sqlite_dir");
+#endif
+
+    const std::string db_path = sqlite_dir + "/app.db";
+    const std::string escape_path = forbidden_dir + "/escape.db";
+    const std::string provider =
+        "import { Database } from 'workerlet:sqlite';\n"
+        "const DB_PATH = '" +
+        db_path +
+        "';\n"
+        "const ESCAPE_PATH = '" +
+        escape_path +
+        "';\n"
+        "function check(ok, msg) { if (!ok) throw Error(msg); }\n"
+        "export default () => ({\n"
+        "  verifyFileWalVecAndLock() {\n"
+        "    const db = new Database(DB_PATH);\n"
+        "    try {\n"
+        "      const modeRow = db.prepare('PRAGMA journal_mode = WAL').all()[0];\n"
+        "      check(String(modeRow.journal_mode).toLowerCase() === 'wal',\n"
+        "            'expected WAL journal_mode, got ' + JSON.stringify(modeRow));\n"
+        "      db.exec('CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT)');\n"
+        "      db.exec(\"INSERT INTO notes(title) VALUES ('persisted-wal')\");\n"
+        "      db.exec('CREATE VIRTUAL TABLE vecs USING vec0(embedding float[4])');\n"
+        "      db.exec(\"INSERT INTO vecs(rowid, embedding) VALUES "
+        "(1, '[1,0,0,0]'), (2, '[0,1,0,0]'), (3, '[0.9,0.1,0,0]')\");\n"
+        "    } finally {\n"
+        "      db.close();\n"
+        "    }\n"
+        "    const conn1 = new Database(DB_PATH);\n"
+        "    const conn2 = new Database(DB_PATH);\n"
+        "    try {\n"
+        "      const note = conn1.prepare('SELECT title FROM notes WHERE id = 1').all()[0];\n"
+        "      check(note && note.title === 'persisted-wal', 'file-backed persistence failed');\n"
+        "      const knn = conn1.prepare(\n"
+        "        \"SELECT rowid FROM vecs WHERE embedding MATCH '[1,0,0,0]' AND k = 2\"\n"
+        "      ).all();\n"
+        "      check(knn.length === 2 && knn[0].rowid === 1 && knn[1].rowid === 3,\n"
+        "            'sqlite-vec persisted KNN mismatch: ' + JSON.stringify(knn));\n"
+        "      conn1.exec('BEGIN IMMEDIATE');\n"
+        "      conn1.exec(\"INSERT INTO notes(title) VALUES ('locked-tx')\");\n"
+        "      let locked = false;\n"
+        "      try {\n"
+        "        conn2.exec('BEGIN IMMEDIATE');\n"
+        "      } catch (e) {\n"
+        "        locked = String(e.message || e).toLowerCase().includes('locked') || e.errno === 5;\n"
+        "      }\n"
+        "      check(locked, 'expected SQLITE_BUSY lock contention on second connection');\n"
+        "      conn1.exec('COMMIT');\n"
+        "      conn2.exec('BEGIN IMMEDIATE');\n"
+        "      conn2.exec('COMMIT');\n"
+        "      conn2.close();\n"
+        "      conn1.exec('VACUUM');\n"
+        "    } finally {\n"
+        "      try { conn2.close(); } catch {}\n"
+        "      try { conn1.close(); } catch {}\n"
+        "    }\n"
+        "    let escapeDenied = false;\n"
+        "    try {\n"
+        "      const bad = new Database(ESCAPE_PATH);\n"
+        "      bad.close();\n"
+        "    } catch {\n"
+        "      escapeDenied = true;\n"
+        "    }\n"
+        "    check(escapeDenied, 'unauthorized SQLite directory escape was not denied');\n"
+        "    return 'file-wal-vec-lock-ok';\n"
+        "  }\n"
+        "});\n";
+
+    const std::string app = R"JS(
+import db from 'workerlet:binding/db';
+export default {
+  async fetch() {
+    try {
+      return new Response(await db.verifyFileWalVecAndLock());
+    } catch (e) {
+      return new Response(e.name + ':' + e.message, { status: 500 });
+    }
+  }
+};
+)JS";
+
+    workerlet_worker_config config;
+    workerlet_worker_config_init(&config);
+    config.worker_path = worker_path;
+    config.strict_sandbox = 1;
+    config.process_memory_limit = 0;
+    config.request_timeout_ms = 15000;
+
+    workerlet_protocol_options opts;
+    require_result(workerlet_protocol_options_init(&opts, sizeof(opts)), "init sqlite opts");
+    opts.descriptor_version = WORKERLET_PROTOCOL_DESCRIPTOR_VERSION_2;
+#if defined(_WIN32)
+    opts.spawn_flags = WORKERLET_SPAWN_FLAG_WIN32_USER_FS;
+#endif
+
+    workerlet_worker* worker = nullptr;
+    require_result(workerlet_worker_spawn_ex(&config, &opts, &worker),
+                   "spawn strict file-backed sqlite worker");
+    workerlet::host::EffectiveBinding binding;
+    binding.id = "db";
+    binding.package.source = provider;
+    binding.request.config_json = "{}";
+    binding.request.fs_read = {sqlite_dir};
+    binding.request.fs_write = {sqlite_dir};
+    binding.profiles = {"filesystem-read", "filesystem-write", "sqlite"};
+    binding.modules = {"workerlet:internal/core", "workerlet:sqlite"};
+    std::string err;
+    require(workerlet::host::load_effective_bindings_into_worker(worker, {binding}, &err),
+            "load file-backed sqlite binding: " + err);
+    require_result(workerlet_worker_load_bundle_named(
+                       worker, reinterpret_cast<const std::uint8_t*>(app.data()), app.size(),
+                       "file:///sqlite-wal-strict.js"),
+                   "load sqlite wal strict bundle");
+
+    auto poll_event = [&](workerlet_event* out_ev) -> bool {
+        const workerlet_result flush = workerlet_worker_flush(worker);
+        require(flush == WORKERLET_OK || flush == WORKERLET_WOULD_BLOCK, "sqlite wal flush");
+        *out_ev = {};
+        out_ev->struct_size = sizeof(*out_ev);
+        const workerlet_result r = workerlet_worker_next_event(worker, out_ev);
+        if (r == WORKERLET_OK) {
+            return true;
+        }
+        require(r == WORKERLET_WOULD_BLOCK, "sqlite wal next_event");
+        workerlet_pollfd pfd = {};
+        pfd.fd = workerlet_worker_fd(worker);
+        pfd.events = POLLIN | (flush == WORKERLET_WOULD_BLOCK ? POLLOUT : 0);
+        require(workerlet::win32::workerlet_poll(&pfd, 1, 25) >= 0, "sqlite wal poll");
+        return false;
+    };
+
+    bool ready = false;
+    const auto ready_dl = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (!ready && std::chrono::steady_clock::now() < ready_dl) {
+        workerlet_event ev;
+        if (poll_event(&ev)) {
+            if (ev.type == WORKERLET_EVENT_ERROR) {
+                const std::string msg(reinterpret_cast<const char*>(ev.payload.data),
+                                      ev.payload.size);
+                require(false, "sqlite wal strict startup error: " + msg);
+            }
+            require(ev.type != WORKERLET_EVENT_EXIT, "sqlite wal strict exited before READY");
+            if (ev.type == WORKERLET_EVENT_READY) {
+                ready = true;
+            }
+        }
+    }
+    require(ready, "sqlite wal strict worker never reached READY");
+
+    require_result(workerlet_worker_begin_bodyless_request(worker, 1, "GET", "https://v2.test/wal",
+                                                           nullptr, 0),
+                   "begin sqlite wal request");
+    std::uint16_t status = 0;
+    std::string body;
+    bool ended = false;
+    const auto req_dl = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (!ended && std::chrono::steady_clock::now() < req_dl) {
+        workerlet_event ev;
+        if (!poll_event(&ev)) {
+            continue;
+        }
+        if (ev.type == WORKERLET_EVENT_ERROR) {
+            const std::string msg(reinterpret_cast<const char*>(ev.payload.data), ev.payload.size);
+            require(false, "sqlite wal strict request error: " + msg);
+        }
+        require(ev.type != WORKERLET_EVENT_EXIT, "sqlite wal strict exited mid-request");
+        if (ev.type == WORKERLET_EVENT_LOG || ev.request_id != 1) {
+            continue;
+        }
+        if (ev.type == WORKERLET_EVENT_RESPONSE_HEAD) {
+            status = static_cast<std::uint16_t>(ev.status);
+        } else if (ev.type == WORKERLET_EVENT_RESPONSE_BODY) {
+            body.append(reinterpret_cast<const char*>(ev.payload.data), ev.payload.size);
+            require_result(workerlet_worker_grant_response_credit(
+                               worker, 1, static_cast<std::uint32_t>(ev.payload.size)),
+                           "grant sqlite wal credit");
+        } else if (ev.type == WORKERLET_EVENT_RESPONSE_END) {
+            ended = true;
+        }
+    }
+    require(ended && status == 200 && body == "file-wal-vec-lock-ok",
+            "file-backed SQLite WAL + sqlite-vec + lock test failed (status=" +
+                std::to_string(status) + "): " + body);
+
+    const auto exit = workerlet_test::shutdown_and_wait(worker, 3000);
+    workerlet_worker_destroy(worker);
+    require(exit.clean(), "file-backed sqlite strict worker did not exit cleanly");
+
+#if defined(_WIN32)
+    // Negative control: writable SQLite directory without Low Mandatory
+    // Integrity Label must fail closed at worker startup on Windows.
+    {
+        const std::string unlabeled_dir =
+            workerlet_sandbox_test::make_unique_test_dir("workerlet-sqlite-nolabel");
+        require(!unlabeled_dir.empty(), "create unlabeled sqlite dir");
+        require(workerlet_sandbox_test::grant_win32_low_il_writable_dir(unlabeled_dir, false),
+                "grant DACL without Low-IL SACL on unlabeled_dir");
+
+        workerlet_worker* neg_worker = nullptr;
+        require_result(workerlet_worker_spawn_ex(&config, &opts, &neg_worker),
+                       "spawn negative unlabeled sqlite worker");
+        workerlet::host::EffectiveBinding neg_binding;
+        neg_binding.id = "db";
+        neg_binding.package.source = "export default () => ({ ping() { return 'ok'; } });";
+        neg_binding.request.config_json = "{}";
+        neg_binding.request.fs_read = {unlabeled_dir};
+        neg_binding.request.fs_write = {unlabeled_dir};
+        neg_binding.profiles = {"filesystem-read", "filesystem-write", "sqlite"};
+        neg_binding.modules = {"workerlet:internal/core", "workerlet:sqlite"};
+        std::string neg_err;
+        require(workerlet::host::load_effective_bindings_into_worker(neg_worker, {neg_binding},
+                                                                     &neg_err),
+                "load negative unlabeled sqlite binding: " + neg_err);
+        require_result(workerlet_worker_load_bundle_named(
+                           neg_worker, reinterpret_cast<const std::uint8_t*>(app.data()),
+                           app.size(), "file:///sqlite-unlabeled.js"),
+                       "load negative unlabeled bundle");
+
+        bool saw_low_il_error = false;
+        const auto neg_dl = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!saw_low_il_error && std::chrono::steady_clock::now() < neg_dl) {
+            const workerlet_result fl = workerlet_worker_flush(neg_worker);
+            require(fl == WORKERLET_OK || fl == WORKERLET_WOULD_BLOCK, "neg sqlite flush");
+            workerlet_event ev = {};
+            ev.struct_size = sizeof(ev);
+            const workerlet_result r = workerlet_worker_next_event(neg_worker, &ev);
+            if (r == WORKERLET_OK) {
+                require(ev.type != WORKERLET_EVENT_READY,
+                        "unlabeled writable dir unexpectedly reached READY under strict sandbox");
+                if (ev.type == WORKERLET_EVENT_ERROR) {
+                    const std::string msg(reinterpret_cast<const char*>(ev.payload.data),
+                                          ev.payload.size);
+                    require(msg.find("Low Mandatory Integrity Label") != std::string::npos,
+                            "unexpected unlabeled dir error: " + msg);
+                    saw_low_il_error = true;
+                } else if (ev.type == WORKERLET_EVENT_EXIT) {
+                    break;
+                }
+                continue;
+            }
+            require(r == WORKERLET_WOULD_BLOCK, "neg sqlite next_event");
+            workerlet_pollfd pfd = {};
+            pfd.fd = workerlet_worker_fd(neg_worker);
+            pfd.events = POLLIN | (fl == WORKERLET_WOULD_BLOCK ? POLLOUT : 0);
+            require(workerlet::win32::workerlet_poll(&pfd, 1, 25) >= 0, "neg sqlite poll");
+        }
+        workerlet_worker_destroy(neg_worker);
+        workerlet_sandbox_test::remove_test_tree(unlabeled_dir);
+        require(saw_low_il_error, "missing Low-IL SACL did not report expected startup error");
+    }
+#endif
+
+    workerlet_sandbox_test::remove_test_tree(sqlite_dir);
+    workerlet_sandbox_test::remove_test_tree(forbidden_dir);
 }
 
 // M4A-1: Immediate shared-loop wake, round-robin fairness across multiple
@@ -1410,7 +1676,7 @@ export default {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
-    config.strict_sandbox = 0;
+    config.strict_sandbox = 1;
     config.process_memory_limit = 0;
     config.request_timeout_ms = 5000;
     workerlet_worker* worker = nullptr;
@@ -2022,7 +2288,7 @@ export default {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
-    config.strict_sandbox = 0;
+    config.strict_sandbox = 1;
     config.process_memory_limit = 0;
     config.request_timeout_ms = 5000;
     workerlet_worker* worker = nullptr;
@@ -2134,7 +2400,7 @@ export default {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
-    config.strict_sandbox = 0;
+    config.strict_sandbox = 1;
     config.process_memory_limit = 0;
     config.request_timeout_ms = 5000;
     workerlet_worker* worker = nullptr;
@@ -2555,7 +2821,7 @@ export default {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
-    config.strict_sandbox = 0;
+    config.strict_sandbox = 1;
     config.process_memory_limit = 0;
     config.request_timeout_ms = 5000;
     workerlet_worker* worker = nullptr;
@@ -2635,7 +2901,7 @@ export default {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
-    config.strict_sandbox = 0;
+    config.strict_sandbox = 1;
     config.process_memory_limit = 0;
     config.request_timeout_ms = 5000;
     workerlet_worker* worker = nullptr;
@@ -3384,7 +3650,7 @@ export default {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
-    config.strict_sandbox = 0;
+    config.strict_sandbox = 1;
     config.process_memory_limit = 0;
     config.request_timeout_ms = 15000;
     workerlet_worker* worker = nullptr;
@@ -3576,7 +3842,7 @@ export default {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
-    config.strict_sandbox = 0;
+    config.strict_sandbox = 1;
     config.process_memory_limit = 0;
     config.request_timeout_ms = 200;
     workerlet_worker* worker = nullptr;
@@ -4061,7 +4327,7 @@ export default {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
-    config.strict_sandbox = 0;
+    config.strict_sandbox = 1;
     config.process_memory_limit = 0;
     config.request_timeout_ms = 15000;
     config.max_inflight_requests = 32;
@@ -4636,11 +4902,14 @@ ShutdownRunResult shutdown_collecting_logs(workerlet_worker* worker, std::uint32
 workerlet_worker*
 spawn_binding_worker(const char* worker_path,
                      const std::vector<workerlet::host::EffectiveBinding>& bindings,
-                     const std::string& user_source) {
+                     const std::string& user_source, bool inherit_stderr_diagnostics = false) {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
-    config.strict_sandbox = 0;
+    // strict_sandbox closes child stdio to /dev/null; tests whose inherited
+    // stderr diagnostics are asserted by check_binding_shutdown_diagnostics.cmake
+    // opt out of --close-stdio via inherit_stderr_diagnostics = true.
+    config.strict_sandbox = inherit_stderr_diagnostics ? 0 : 1;
     config.process_memory_limit = 0;
     config.request_timeout_ms = 5000;
 
@@ -4887,7 +5156,8 @@ export default {
 };
 )JS";
 
-    workerlet_worker* worker = spawn_binding_worker(worker_path, {first, second, capped}, user_src);
+    workerlet_worker* worker =
+        spawn_binding_worker(worker_path, {first, second, capped}, user_src, true);
     run_simple_get(worker, 1, "/init", "opened:pong:ok");
     const ShutdownRunResult res = shutdown_collecting_logs(worker, 3000);
     workerlet_worker_destroy(worker);
@@ -4947,7 +5217,7 @@ export default function create({ log, onShutdown }) {
   return { ping() { return 'ok'; } };
 }
 )JS";
-    workerlet_worker* w = spawn_binding_worker(worker_path, {b}, user_src);
+    workerlet_worker* w = spawn_binding_worker(worker_path, {b}, user_src, true);
     run_simple_get(w, 1, "/short-jobs", "ok");
     const ShutdownRunResult res = shutdown_collecting_logs(w, 4500);
     workerlet_worker_destroy(w);
@@ -4985,7 +5255,7 @@ export default function create({ onShutdown }) {
   return { ping() { return 'ok'; } };
 }
 )JS";
-        workerlet_worker* w = spawn_binding_worker(worker_path, {b}, user_src);
+        workerlet_worker* w = spawn_binding_worker(worker_path, {b}, user_src, true);
         run_simple_get(w, 1, "/sync-spin", "ok");
         const ShutdownRunResult res = shutdown_collecting_logs(w, 4000);
         workerlet_worker_destroy(w);
@@ -5008,7 +5278,7 @@ export default function create({ onShutdown }) {
   return { ping() { return 'ok'; } };
 }
 )JS";
-        workerlet_worker* w = spawn_binding_worker(worker_path, {b}, user_src);
+        workerlet_worker* w = spawn_binding_worker(worker_path, {b}, user_src, true);
         run_simple_get(w, 1, "/async-spin", "ok");
         const ShutdownRunResult res = shutdown_collecting_logs(w, 4000);
         workerlet_worker_destroy(w);
@@ -5053,7 +5323,8 @@ export default {
   async fetch() { return new Response((await healthy.ping()) + (await hang.ping())); },
 };
 )JS";
-        workerlet_worker* w = spawn_binding_worker(worker_path, {healthy, hung}, two_user_src);
+        workerlet_worker* w =
+            spawn_binding_worker(worker_path, {healthy, hung}, two_user_src, true);
         run_simple_get(w, 1, "/hung-promise", "hok");
         const ShutdownRunResult res = shutdown_collecting_logs(w, 4000);
         workerlet_worker_destroy(w);
@@ -5082,6 +5353,7 @@ int main(int argc, char** argv) {
     }
     if (argc == 3 && std::string(argv[2]) == "--sqlite") {
         test_binding_sqlite(argv[1]);
+        test_binding_sqlite_file_wal_and_vec_strict(argv[1]);
         test_binding_sqlite_result_budget(argv[1]);
         return 0;
     }

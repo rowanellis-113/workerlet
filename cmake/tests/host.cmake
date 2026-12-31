@@ -1686,7 +1686,7 @@ if(WORKERLET_BUILD_HOST)
             set(WORKERLET_WORKERD_CONTROL_TESTS workerd_ws_gate_controls
                 workerd_ws_gate_archive_controls workerd_ws_gate_extension_controls
                 workerd_ws_gate_support_controls)
-            set_tests_properties(${WORKERLET_WORKERD_CONTROL_TESTS} PROPERTIES TIMEOUT 180 LABELS
+            set_tests_properties(${WORKERLET_WORKERD_CONTROL_TESTS} PROPERTIES TIMEOUT 120 LABELS
                 "host;websocket;reference-gate" ENVIRONMENT
                 "WORKERLET_FANOUT_TEST_HOST=$<TARGET_FILE:workerlet>;WORKERLET_FANOUT_TEST_WORKER=$<TARGET_FILE:workerlet-core>")
             if(WORKERLET_WS_INTEROP_PYTHON AND WORKERLET_WS_INTEROP_NODE_PACKAGE)

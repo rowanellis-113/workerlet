@@ -469,7 +469,6 @@ export function initNodeCompatGlobals(native) {
       () => {
         st.flushId = 0;
         st.flushing = true;
-        const batchStart = performance.now();
         // Process ONLY immediates queued prior to this turn; newly queued ones wait
         // for the next event loop turn (after elapsed timers).
         const batch = st.queue;
@@ -510,7 +509,10 @@ export function initNodeCompatGlobals(native) {
           st.flushing = false;
         }
         if (st.queue.length > 0) {
-          scheduleImmediateFlush(st, performance.now() - batchStart >= 1 ? 1 : 0);
+          // Chained setImmediate callbacks must yield to elapsed 1ms timers on the
+          // next libuv turn (matches uv_check_t running after uv__run_timers, even
+          // when Windows timer granularity makes batch duration < 1ms).
+          scheduleImmediateFlush(st, 1);
         }
       },
       useDelay ? 1 : 0,

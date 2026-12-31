@@ -1304,8 +1304,16 @@ void GenerationPool::pump_loop() {
             // wait re-sleeps instead of returning). With the clause, the
             // wait returns, the loop recomputes next_due, and the
             // deadline wait below sleeps until the replacement is due.
-            const auto wake = [this] {
-                return events_pending_ || due_pending_locked() || state_ == State::kDraining;
+            const auto stability_due_locked = [this, kMaxDue]() -> std::uint64_t {
+                if (stable_since_ms_ != 0 && policy_.stable_reset_ms != 0 &&
+                    recovery_state_.replacement_attempts_since_stable > 0) {
+                    return stable_since_ms_ + policy_.stable_reset_ms;
+                }
+                return kMaxDue;
+            };
+            const auto wake = [this, &stability_due_locked, kMaxDue] {
+                return events_pending_ || due_pending_locked() ||
+                       stability_due_locked() != kMaxDue || state_ == State::kDraining;
             };
             if (state_ == State::kDraining) {
                 // A host ACK can return the final channel slot without a
@@ -1315,16 +1323,17 @@ void GenerationPool::pump_loop() {
                 cv_.wait(lock, wake);
             } else {
                 // The deadline is the timeout: expiry returns even when the
-                // predicate is false. Only a strictly earlier replacement due
-                // (never <= next_due) can wake wait_until early so we cannot
-                // busy-loop while still reacting immediately to scale-out/crash
-                // scheduling during a longer idleTimeout wait.
+                // predicate is false. Only a strictly earlier replacement or
+                // stability due (never <= next_due) can wake wait_until early
+                // so we cannot busy-loop while still reacting immediately to
+                // scale-out/crash/stability scheduling during a longer wait.
                 cv_.wait_until(
                     lock,
                     SteadyClock::time_point(std::chrono::duration_cast<SteadyClock::duration>(
                         std::chrono::milliseconds(next_due))),
-                    [this, next_due] {
-                        if (events_pending_ || state_ == State::kDraining) {
+                    [this, &stability_due_locked, next_due] {
+                        if (events_pending_ || state_ == State::kDraining ||
+                            stability_due_locked() < next_due) {
                             return true;
                         }
                         for (const std::uint64_t due : replacement_due_ms_) {

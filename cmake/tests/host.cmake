@@ -1701,9 +1701,6 @@ if(WORKERLET_BUILD_HOST)
                 "WORKERLET_WS_GATE_CONTROL_SHARD=extensions")
         endif()
     endif()
-    workerlet_add_cc_test(test-build-identity CXX_STD 20 SOURCES tests/test_build_identity.cc LIBS
-        workerlet_runtime OpenSSL::Crypto DEFS
-        "WORKERLET_TEST_EXPECTED_QUICKJS_COMMIT=\"${WORKERLET_TEST_EXPECTED_QUICKJS_COMMIT}\"")
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/docs/data/txiki-upgrade-baseline.json"
         WORKERLET_TEST_BUILD_IDENTITY_JSON)
     string(JSON WORKERLET_TEST_EXPECTED_QUICKJS_COMMIT ERROR_VARIABLE
@@ -1717,6 +1714,9 @@ if(WORKERLET_BUILD_HOST)
     if(NOT WORKERLET_TEST_EXPECTED_QUICKJS_COMMIT_LENGTH EQUAL 40)
         message(FATAL_ERROR "test build-identity quickjs.commit must be 40 lowercase hex")
     endif()
+    workerlet_add_cc_test(test-build-identity CXX_STD 20 SOURCES tests/test_build_identity.cc LIBS
+        workerlet_runtime OpenSSL::Crypto DEFS
+        "WORKERLET_TEST_EXPECTED_QUICKJS_COMMIT=\"${WORKERLET_TEST_EXPECTED_QUICKJS_COMMIT}\"")
     workerlet_register_test(runtime_build_identity COMMAND test-build-identity)
     if(WORKERLET_BUILD_WORKER)
         if(NOT TARGET workerlet-compile)

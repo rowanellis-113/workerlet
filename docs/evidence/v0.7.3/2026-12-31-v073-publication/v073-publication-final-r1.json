@@ -1,0 +1,366 @@
+{
+  "complete": true,
+  "published": true,
+  "draft": false,
+  "prerelease": false,
+  "githubLatest": true,
+  "channel": "stable",
+  "tag": "v0.7.3",
+  "releaseId": 505277870,
+  "url": "https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.3",
+  "publishedAt": "2026-12-31T11:29:54Z",
+  "verifiedAtUTC": "2026-12-31T15:14:41Z",
+  "previousStableTag": "v0.7.2",
+  "previousGithubLatestTag": "v0.7.2",
+  "productCheckout": "5b9d4bfcc1d9177d28376d87204a5fad3e7c0a3e",
+  "productTree": "aa50ed1707a286469b2a11c80587792771787a26",
+  "sourceFileCount": 2359,
+  "allRequiredCiGatesAndNativePackagesPassed": true,
+  "sourceQualificationRuns": {
+    "testingValidity": 52936450955,
+    "testingValidityAttempt": 1,
+    "formatting": 52936410004,
+    "formattingAttempt": 1,
+    "sevenPlatformRelease": 52936450955,
+    "sevenPlatformReleaseAttempt": 1
+  },
+  "releaseJobs": [
+    {
+      "id": 163891700461,
+      "name": "validation / posix-host-library",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163891700754,
+      "name": "validation / release-wpt-and-delegated-sandbox",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163891700824,
+      "name": "validation / windows-host-library",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163891700847,
+      "name": "validation / sanitizers (tsan, WORKERLET_ENABLE_TSAN, clang, 1, 1, ^(wpt_conformance_not_configured|worker_pac...",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163891700919,
+      "name": "validation / fuzz",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163891700995,
+      "name": "validation / sanitizers (ubsan, WORKERLET_ENABLE_UBSAN, 1, 2, ^(wpt_conformance_not_configured|worker_package_...",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163891701018,
+      "name": "validation / sanitizers (asan, WORKERLET_ENABLE_ASAN, 1, 2, ^(wpt_conformance_not_configured|worker_package_.*...",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163939534900,
+      "name": "validation / hosted-evidence-index",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163939627853,
+      "name": "package (ubuntu-24.04, linux-musl-x86_64, x86_64, linux/amd64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163939627854,
+      "name": "package (ubuntu-24.04-arm, linux-musl-arm64, aarch64, linux/arm64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163939627880,
+      "name": "package (ubuntu-24.04, linux-gnu-x86_64, x86_64, linux/amd64, quay.io/pypa/manylinux_2_28_x86_64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163939627913,
+      "name": "package (windows-latest, windows-x86_64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163939627917,
+      "name": "package (macos-15-intel, darwin-x86_64, x86_64, x86_64, command -v ninja >/dev/null 2>&1 || brew ...",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163939627921,
+      "name": "package (macos-15, darwin-arm64, arm64, arm64, command -v ninja >/dev/null 2>&1 || brew install n...",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163939628180,
+      "name": "package (ubuntu-24.04-arm, linux-gnu-arm64, aarch64, linux/arm64, quay.io/pypa/manylinux_2_28_aar...",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163958980593,
+      "name": "publish_release",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163959259922,
+      "name": "bench_image / build (ubuntu-24.04-arm, arm64, linux-musl-arm64, linux/arm64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163959259934,
+      "name": "bench_image / build (ubuntu-24.04, amd64, linux-musl-x86_64, linux/amd64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163959259974,
+      "name": "workerlet_image / build (ubuntu-24.04-arm, arm64, linux/arm64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163959259975,
+      "name": "workerlet_image / build (ubuntu-24.04, amd64, linux/amd64)",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163960377837,
+      "name": "bench_image / publish-manifest",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163960444436,
+      "name": "bench_image / publish-latest",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163963104793,
+      "name": "workerlet_image / publish-manifest",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 163963159557,
+      "name": "workerlet_image / publish-latest",
+      "status": "completed",
+      "conclusion": "success"
+    }
+  ],
+  "ordinarySuitePassed": true,
+  "standardsConformanceClaimed": false,
+  "assets": [
+    {
+      "id": 977673316,
+      "name": "install.sh",
+      "size": 9344,
+      "digest": "sha256:6ff99de5a78b8505bc7a6c275d891d74fca2475c02e0b39eac06d654f0f8cf22",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/install.sh"
+    },
+    {
+      "id": 977673406,
+      "name": "workerlet-0.7.3-darwin-arm64.tar.gz",
+      "size": 8715692,
+      "digest": "sha256:9e2bb61de15a7f0467ce73de8b9edc2ff9d9690f6987bce8079f4c46fa21c2ec",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-darwin-arm64.tar.gz"
+    },
+    {
+      "id": 977673426,
+      "name": "workerlet-0.7.3-darwin-arm64.tar.gz.sha256",
+      "size": 102,
+      "digest": "sha256:3fe69d67035e5d75dd45ea731caa5523de179c8552056506ab2e5e666e93d3fd",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-darwin-arm64.tar.gz.sha256"
+    },
+    {
+      "id": 977673430,
+      "name": "workerlet-0.7.3-darwin-x86_64.tar.gz",
+      "size": 9437266,
+      "digest": "sha256:387257f0f3bfbb079f6f4cd9b527a5f09cfd3a8433866475d7a1b51556bddcc8",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-darwin-x86_64.tar.gz"
+    },
+    {
+      "id": 977673452,
+      "name": "workerlet-0.7.3-darwin-x86_64.tar.gz.sha256",
+      "size": 103,
+      "digest": "sha256:c9415ef37a7a5611ef0869ea836ea6ef26b485fe48385cce281ecabeb742aae4",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-darwin-x86_64.tar.gz.sha256"
+    },
+    {
+      "id": 977673380,
+      "name": "workerlet-0.7.3-linux-gnu-arm64.tar.gz",
+      "size": 12121181,
+      "digest": "sha256:6cd3d12cc55d43655df32a3c2c3018db5674e3895a754f05fa888ef3f2e25a89",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-gnu-arm64.tar.gz"
+    },
+    {
+      "id": 977673393,
+      "name": "workerlet-0.7.3-linux-gnu-arm64.tar.gz.sha256",
+      "size": 105,
+      "digest": "sha256:b549d45cec8b8fdc77db32f4e8b3cf431424940cb91664855886d04b6538a921",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-gnu-arm64.tar.gz.sha256"
+    },
+    {
+      "id": 977673361,
+      "name": "workerlet-0.7.3-linux-gnu-x86_64.tar.gz",
+      "size": 12709295,
+      "digest": "sha256:a6b084a1af50e47f28cf235644d2db0816e06dbf2fd0a53595e12f824d549f9f",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-gnu-x86_64.tar.gz"
+    },
+    {
+      "id": 977673365,
+      "name": "workerlet-0.7.3-linux-gnu-x86_64.tar.gz.sha256",
+      "size": 106,
+      "digest": "sha256:c3cf95199ad761038dccca101d980d11e4c52b736035808c0acf32f29bf6ecca",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-gnu-x86_64.tar.gz.sha256"
+    },
+    {
+      "id": 977673301,
+      "name": "workerlet-0.7.3-linux-musl-arm64.tar.gz",
+      "size": 13474501,
+      "digest": "sha256:371630fc70c9bdb0ece8dc178e6c623cb8da6d3d4ab2499b5507ef287aeff19c",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-musl-arm64.tar.gz"
+    },
+    {
+      "id": 977673307,
+      "name": "workerlet-0.7.3-linux-musl-arm64.tar.gz.sha256",
+      "size": 106,
+      "digest": "sha256:00d16ad26db579d4cec93870f2e55fcb433f66fff1c24105cb0e7eb0aef0f34e",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-musl-arm64.tar.gz.sha256"
+    },
+    {
+      "id": 977673302,
+      "name": "workerlet-0.7.3-linux-musl-x86_64.tar.gz",
+      "size": 13653835,
+      "digest": "sha256:d3dd1bccdbcc583a8023ddae73539452c1cf43dd34769e6abb39e3160c128d70",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-musl-x86_64.tar.gz"
+    },
+    {
+      "id": 977673300,
+      "name": "workerlet-0.7.3-linux-musl-x86_64.tar.gz.sha256",
+      "size": 107,
+      "digest": "sha256:a333134fe1402cd781065804d3ef82d07b706648ed614c288c49c76af0bd62f6",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-musl-x86_64.tar.gz.sha256"
+    },
+    {
+      "id": 977673470,
+      "name": "workerlet-0.7.3-windows-x86_64.zip",
+      "size": 10163704,
+      "digest": "sha256:1235438943daa7218db4925d02c739aea501853e5ba3f07f2d4463f67be12cb5",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-windows-x86_64.zip"
+    },
+    {
+      "id": 977673488,
+      "name": "workerlet-0.7.3-windows-x86_64.zip.sha256",
+      "size": 102,
+      "digest": "sha256:edd6f731ae2224f5241d887f9afe4058ec0de907239a8d6bf6a1b9fa5aff1535",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-windows-x86_64.zip.sha256"
+    },
+    {
+      "id": 977673705,
+      "name": "workerlet-bench-tools-0.7.3-linux-gnu-arm64.tar.gz",
+      "size": 2949646,
+      "digest": "sha256:b4a11776512bfb86188c65a8051f0e6cc2d99bbbdd80b05895961f8715d5dd52",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-gnu-arm64.tar.gz"
+    },
+    {
+      "id": 977673785,
+      "name": "workerlet-bench-tools-0.7.3-linux-gnu-arm64.tar.gz.sha256",
+      "size": 117,
+      "digest": "sha256:b231a413b96ca292028ada4b83fa8c3180b50d9fab9ec2b8688bb461e6f75c62",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-gnu-arm64.tar.gz.sha256"
+    },
+    {
+      "id": 977673628,
+      "name": "workerlet-bench-tools-0.7.3-linux-gnu-x86_64.tar.gz",
+      "size": 3192537,
+      "digest": "sha256:7c038913dfdf6a9d790cd26ed68c363eb65af32ac4863e55c300b99356997d79",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-gnu-x86_64.tar.gz"
+    },
+    {
+      "id": 977673648,
+      "name": "workerlet-bench-tools-0.7.3-linux-gnu-x86_64.tar.gz.sha256",
+      "size": 118,
+      "digest": "sha256:e0fcb9bb3a7df703ec57be52ad906b90bde5795b30964c6e6198e0932455728c",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-gnu-x86_64.tar.gz.sha256"
+    },
+    {
+      "id": 977673591,
+      "name": "workerlet-bench-tools-0.7.3-linux-musl-arm64.tar.gz",
+      "size": 3341712,
+      "digest": "sha256:902b2d8eca38602fa7e7777a7f734dde5fb0be279f786b36fd0259c931b06f52",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-musl-arm64.tar.gz"
+    },
+    {
+      "id": 977673597,
+      "name": "workerlet-bench-tools-0.7.3-linux-musl-arm64.tar.gz.sha256",
+      "size": 118,
+      "digest": "sha256:e6d328e98e745bbfbabe8dbb11ae9f2597eaf2b59f5ef6822f9a318ae630d499",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-musl-arm64.tar.gz.sha256"
+    },
+    {
+      "id": 977673521,
+      "name": "workerlet-bench-tools-0.7.3-linux-musl-x86_64.tar.gz",
+      "size": 3574591,
+      "digest": "sha256:ddb9ec58e554e28113fc3451b587da29e06b067fba13f642d7fc148114526365",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-musl-x86_64.tar.gz"
+    },
+    {
+      "id": 977673549,
+      "name": "workerlet-bench-tools-0.7.3-linux-musl-x86_64.tar.gz.sha256",
+      "size": 119,
+      "digest": "sha256:dd9454571b97e1d78a951c6ae9cffc671b3c2d8a9fe875de41b865a80fc13f25",
+      "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-musl-x86_64.tar.gz.sha256"
+    }
+  ],
+  "containerImages": [
+    {
+      "image": "ghcr.io/rowanellis-113/workerlet",
+      "tags": [
+        "v0.7.3",
+        "latest"
+      ],
+      "digest": "sha256:0b892385fe4187187e2e1e85f463e996d0e27fd6029a82499b6e1e92cadde314",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "anonymousPullHttpStatus": 200
+    },
+    {
+      "image": "ghcr.io/rowanellis-113/workerlet-bench",
+      "tags": [
+        "v0.7.3",
+        "latest"
+      ],
+      "digest": "sha256:7d3e5abadf4574b70858fc81493ee14f2aeaa9897cd8d13fe57086268d92fcc7",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "anonymousPullHttpStatus": 200
+    }
+  ]
+}

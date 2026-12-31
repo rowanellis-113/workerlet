@@ -1304,14 +1304,14 @@ void GenerationPool::pump_loop() {
             // wait re-sleeps instead of returning). With the clause, the
             // wait returns, the loop recomputes next_due, and the
             // deadline wait below sleeps until the replacement is due.
-            const auto stability_due_locked = [this, kMaxDue]() -> std::uint64_t {
+            const auto stability_due_locked = [this]() -> std::uint64_t {
                 if (stable_since_ms_ != 0 && policy_.stable_reset_ms != 0 &&
                     recovery_state_.replacement_attempts_since_stable > 0) {
                     return stable_since_ms_ + policy_.stable_reset_ms;
                 }
                 return kMaxDue;
             };
-            const auto wake = [this, &stability_due_locked, kMaxDue] {
+            const auto wake = [this, &stability_due_locked] {
                 return events_pending_ || due_pending_locked() ||
                        stability_due_locked() != kMaxDue || state_ == State::kDraining;
             };

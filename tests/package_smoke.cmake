@@ -736,12 +736,25 @@ def is_ascii_ident_cont(u16_unit):
     ch = chr(u16_unit)
     return ch.isalnum() or ch in "_-"
 
-secrets = [
+text_secret_markers = [
     b"BEGIN PRIVATE KEY",
     b"BEGIN RSA PRIVATE KEY",
     "BEGIN PRIVATE KEY".encode("utf-16le"),
     "BEGIN RSA PRIVATE KEY".encode("utf-16le"),
 ]
+# Compiled binaries legitimately embed bare PEM parser/writer label constants
+# (e.g. mbedtls/OpenSSL/node:crypto "-----BEGIN PRIVATE KEY-----"). Detect
+# actual private key material in binaries by requiring a PEM header followed
+# by base64 key body bytes (UTF-8 or UTF-16LE).
+pem_body_utf8_re = re.compile(
+    rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]{32,}"
+)
+pem_body_utf16_re = re.compile(
+    rb"(?:-\x00){5}B\x00E\x00G\x00I\x00N\x00 \x00"
+    rb"(?:[A-Z0-9 ]\x00)*P\x00R\x00I\x00V\x00A\x00T\x00E\x00 \x00"
+    rb"K\x00E\x00Y\x00(?:-\x00){5}(?:\r\x00)?\n\x00"
+    rb"(?:[A-Za-z0-9+/=\r\n]\x00){32,}"
+)
 
 for rel in rel_entries:
     full_path = os.path.join(package_root, rel)
@@ -780,10 +793,14 @@ for rel in rel_entries:
                 sys.exit(1)
             start = idx + 2
 
-    for secret in secrets:
-        if secret in data:
-            sys.stderr.write(f"secret material leaked into {rel}\n")
-            sys.exit(1)
+    if pem_body_utf8_re.search(data) is not None or pem_body_utf16_re.search(data) is not None:
+        sys.stderr.write(f"secret material leaked into {rel}\n")
+        sys.exit(1)
+    if not rel.startswith(("bin/", "lib/")):
+        for secret in text_secret_markers:
+            if secret in data:
+                sys.stderr.write(f"secret material leaked into {rel}\n")
+                sys.exit(1)
 ]==])
 set(WORKERLET_SMOKE_RUNNER_TEMP "$ENV{RUNNER_TEMP}")
 set(WORKERLET_SMOKE_LEAK_ARGS

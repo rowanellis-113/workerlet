@@ -694,10 +694,9 @@ jobs:
           python tools/verify-release-package.py
 
       - name: Preserve verified package for preflight or gated publication
-        if: github.event_name == 'workflow_dispatch' || contains(github.ref_name, '-')
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: prerelease-package-${{ matrix.package_platform }}
+          name: verified-package-${{ matrix.package_platform }}
           if-no-files-found: error
           path: |
             build/workerlet-*.tar.gz
@@ -708,24 +707,67 @@ jobs:
             build-musl/workerlet-*.tar.gz.sha256
             build-manylinux/workerlet-*.tar.gz
             build-manylinux/workerlet-*.tar.gz.sha256
+            bench-tools-out/workerlet-bench-tools-*.tar.gz
+            bench-tools-out/workerlet-bench-tools-*.tar.gz.sha256
             beta-package-review.json
+
+  publish_release:
+    needs: [validation, package]
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out recursively pinned sources
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Download all verified release package artifacts
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: 'verified-package-*'
+          path: verified-packages
 
       - name: Publish package to GitHub Release
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
-        # The bash script must not run under the Windows default shell:
-        # pwsh parses `--title` as the unary `--` operator and the step
-        # dies with a ParserError before gh even runs.
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          # --verify-tag does NOT make create idempotent: once the release
-          # exists it fails with HTTP 422 (tag_name already exists), which
-          # is exactly what happens for every concurrent job that arrives
-          # after the first one. Tolerate that specific race; upload is the
-          # real gate and fails loudly on anything else.
+          version="${tag#v}"
+          stage_dir="${RUNNER_TEMP}/release-upload-stage"
+          rm -rf "${stage_dir}"
+          mkdir -p "${stage_dir}"
+
+          expected_assets=(
+            "workerlet-${version}-linux-musl-x86_64.tar.gz"
+            "workerlet-${version}-linux-musl-arm64.tar.gz"
+            "workerlet-${version}-linux-gnu-x86_64.tar.gz"
+            "workerlet-${version}-linux-gnu-arm64.tar.gz"
+            "workerlet-${version}-darwin-arm64.tar.gz"
+            "workerlet-${version}-darwin-x86_64.tar.gz"
+            "workerlet-${version}-windows-x86_64.zip"
+            "workerlet-bench-tools-${version}-linux-musl-x86_64.tar.gz"
+            "workerlet-bench-tools-${version}-linux-musl-arm64.tar.gz"
+            "workerlet-bench-tools-${version}-linux-gnu-x86_64.tar.gz"
+            "workerlet-bench-tools-${version}-linux-gnu-arm64.tar.gz"
+          )
+          while IFS= read -r -d '' file; do
+            cp "${file}" "${stage_dir}/$(basename "${file}")"
+          done < <(find verified-packages -type f \( -name 'workerlet-*.tar.gz' -o -name 'workerlet-*.tar.gz.sha256' -o -name 'workerlet-*.zip' -o -name 'workerlet-*.zip.sha256' \) -print0)
+
+          for asset in "${expected_assets[@]}"; do
+            test -f "${stage_dir}/${asset}"
+            test -f "${stage_dir}/${asset}.sha256"
+            (cd "${stage_dir}" && sha256sum -c "${asset}.sha256")
+          done
+          sed 's/\r$//' install.sh > "${stage_dir}/install.sh"
+
           notes_flags=(--notes "workerlet ${tag} — runtime, first-party host, bytecode compiler, C ABI headers and SBOM.")
           notes_file="release-notes/${tag}.md"
           if [[ -f "${notes_file}" ]]; then
@@ -758,31 +800,17 @@ jobs:
             fi
           }
           if ! create_release; then
-            # Concurrent package jobs may race after one creates the Release.
-            # Accept only an already-readable Release; auth/API failures still
-            # stop the publishing job.
             gh release view "${tag}" >/dev/null
           fi
           edit_release
-          shopt -s nullglob
-          for dir in build build-musl build-manylinux bench-tools-out; do
-            for archive in "${dir}"/workerlet-*.tar.gz "${dir}"/workerlet-*.zip; do
-              gh release upload --clobber "${tag}" \
-                "${archive}" \
-                "${archive}.sha256"
-            done
+          upload_files=("${stage_dir}/install.sh")
+          for asset in "${expected_assets[@]}"; do
+            upload_files+=("${stage_dir}/${asset}" "${stage_dir}/${asset}.sha256")
           done
-          # Every release carries the same small installer; it resolves the
-          # current OS/arch asset from the release metadata at run time.
-          # Normalize to LF: a Windows checkout could otherwise upload a
-          # CRLF script that breaks Unix shells. Use the portable -i.bak
-          # form (BSD sed on macOS rejects bare -i).
-          sed -i.bak 's/\r$//' install.sh
-          rm -f install.sh.bak
-          gh release upload --clobber "${tag}" install.sh
+          gh release upload --clobber "${tag}" "${upload_files[@]}"
 
   bench_image:
-    needs: package
+    needs: [package, publish_release]
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
     uses: ./.github/workflows/bench-image.yml
     with:
@@ -793,7 +821,7 @@ jobs:
       packages: write
 
   workerlet_image:
-    needs: package
+    needs: [package, publish_release]
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
     uses: ./.github/workflows/workerlet-image.yml
     with:

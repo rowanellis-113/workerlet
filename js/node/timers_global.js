@@ -345,6 +345,7 @@ export function createNodeGlobalTimers(P, native, hooks) {
         queue: [],
         flushId: 0,
         flushRefed: false,
+        flushDelay: 0,
         refedCount: 0,
         flushing: false,
       };
@@ -359,21 +360,24 @@ export function createNodeGlobalTimers(P, native, hooks) {
         intrinsicClearTimeout(st.flushId);
         st.flushId = 0;
       }
+      st.flushDelay = 0;
       return;
     }
+    const wantDelay = useDelay !== undefined ? (useDelay ? 1 : 0) : st.flushDelay;
     const wantRefed = st.refedCount > 0;
-    if (st.flushId > 0 && st.flushRefed === wantRefed) return;
+    if (st.flushId > 0 && st.flushRefed === wantRefed && st.flushDelay === wantDelay) return;
     if (st.flushId > 0) {
       intrinsicClearTimeout(st.flushId);
       st.flushId = 0;
     }
     st.flushRefed = wantRefed;
+    st.flushDelay = wantDelay;
     const sched = wantRefed ? intrinsicSetTimeout : intrinsicSetTimeoutUnref;
     st.flushId = sched(
       () => {
         st.flushId = 0;
+        st.flushDelay = 0;
         st.flushing = true;
-        const batchStart = performance.now();
         // Process ONLY immediates queued prior to this turn; newly queued ones wait
         // for the next event loop turn (after elapsed timers).
         const batch = st.queue;
@@ -414,10 +418,13 @@ export function createNodeGlobalTimers(P, native, hooks) {
           st.flushing = false;
         }
         if (st.queue.length > 0) {
-          scheduleImmediateFlush(st, performance.now() - batchStart >= 1 ? 1 : 0);
+          // Chained setImmediate callbacks must yield to elapsed 1ms timers on the
+          // next libuv turn (matches uv_check_t running after uv__run_timers, even
+          // when Windows timer granularity makes batch duration < 1ms).
+          scheduleImmediateFlush(st, 1);
         }
       },
-      useDelay ? 1 : 0,
+      wantDelay,
     );
   }
 

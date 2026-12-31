@@ -46,9 +46,12 @@ Use `workerlet/host-v3`, `workerlet/app-v4` and `workerlet/binding-v2`.
 The [C ABI](embedding-api.md) remains at v8. [FetchRPC v4](protocol/fetchrpc-v4.md)
 and [Binding RPC v2](../design/bindings/rpc-v2.md) keep their wire versions.
 
-## Previous release evidence
+## Publication evidence
 
-The [v0.7.2 publication record](../evidence/v0.7.2/2026-12-27-v072-publication/v072-publication-final-r1.json)
+The [v0.7.3 publication record](../evidence/v0.7.3/2026-12-31-v073-publication/v073-publication-final-r1.json)
+covers commit `5b9d4bfcc1d9177d28376d87204a5fad3e7c0a3e` (all 24 Release jobs,
+23 release assets and both multi-arch GHCR images). The previous
+[v0.7.2 publication record](../evidence/v0.7.2/2026-12-27-v072-publication/v072-publication-final-r1.json)
 covers commit `a8e1a341ac04fa0d041d0148126c7d144096d9e2`.
 The [upgrade comparison](web-conformance.md#v073-request-lifetime-and-local-paths)
 describes the earlier WebSocket issue and the checks for the fix.

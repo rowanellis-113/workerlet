@@ -1,5 +1,5 @@
 {
-  "asOfUTC": "2026-12-27T02:33:37Z",
+  "asOfUTC": "2026-12-31T15:14:41Z",
   "conformance": {
     "executedFiles": 175,
     "profile": "WORKERLET-MIN-2025-subset-v1",
@@ -37,9 +37,9 @@
   "developmentBranch": "main",
   "githubLatest": {
     "prerelease": false,
-    "releaseId": 498938562,
-    "tag": "v0.7.2",
-    "url": "https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2"
+    "releaseId": 505277870,
+    "tag": "v0.7.3",
+    "url": "https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.3"
   },
   "historicalPerformancePoints": [
     {
@@ -389,16 +389,16 @@
   "prerelease": null,
   "qualification": {
     "allRequiredCiGatesAndNativePackagesPassed": true,
-    "evidence": "docs/evidence/v0.7.2/2026-12-27-v072-publication/v072-publication-final-r1.json",
+    "evidence": "docs/evidence/v0.7.3/2026-12-31-v073-publication/v073-publication-final-r1.json",
     "ordinarySuitePassed": true,
-    "sourceCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
-    "sourceFiles": 2157,
+    "sourceCommit": "5b9d4bfcc1d9177d28376d87204a5fad3e7c0a3e",
+    "sourceFiles": 2359,
     "sourceQualificationRuns": {
-      "formatting": 52004602268,
+      "formatting": 52936410004,
       "formattingAttempt": 1,
-      "sevenPlatformRelease": 52004691846,
+      "sevenPlatformRelease": 52936450955,
       "sevenPlatformReleaseAttempt": 1,
-      "testingValidity": 52004602201,
+      "testingValidity": 52936450955,
       "testingValidityAttempt": 1
     },
     "standardsConformanceClaimed": false
@@ -410,8 +410,8 @@
     "negotiatedWireVersion": 4,
     "publicAbi": 8,
     "quickjsCommit": "c5b166d0f82a008276bae89a282cc04f43ddedd8",
-    "sourceCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
-    "sourceTree": "90743b1ac9615054accc74754b776586cf235592",
+    "sourceCommit": "5b9d4bfcc1d9177d28376d87204a5fad3e7c0a3e",
+    "sourceTree": "aa50ed1707a286469b2a11c80587792771787a26",
     "txiki": {
       "commit": "5133e8a48d57d0634705915537247c8abcc4d6de",
       "tag": "v26.11.0"
@@ -436,164 +436,164 @@
   "stable": {
     "assets": [
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/install.sh",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/install.sh",
         "digest": "sha256:6ff99de5a78b8505bc7a6c275d891d74fca2475c02e0b39eac06d654f0f8cf22",
-        "id": 949083311,
+        "id": 977673316,
         "name": "install.sh",
         "size": 9344
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-darwin-arm64.tar.gz",
-        "digest": "sha256:e24bf479bcc84491b784e8c67ed377c6380f88d9a29f4d011f62e174358bbb49",
-        "id": 949051702,
-        "name": "workerlet-0.7.2-darwin-arm64.tar.gz",
-        "size": 12288004
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-darwin-arm64.tar.gz",
+        "digest": "sha256:9e2bb61de15a7f0467ce73de8b9edc2ff9d9690f6987bce8079f4c46fa21c2ec",
+        "id": 977673406,
+        "name": "workerlet-0.7.3-darwin-arm64.tar.gz",
+        "size": 8715692
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-darwin-arm64.tar.gz.sha256",
-        "digest": "sha256:411d506b298c3625c63140ed9ea9ddc75ca9e5a357ec08041961b5325eb13494",
-        "id": 949051705,
-        "name": "workerlet-0.7.2-darwin-arm64.tar.gz.sha256",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-darwin-arm64.tar.gz.sha256",
+        "digest": "sha256:3fe69d67035e5d75dd45ea731caa5523de179c8552056506ab2e5e666e93d3fd",
+        "id": 977673426,
+        "name": "workerlet-0.7.3-darwin-arm64.tar.gz.sha256",
         "size": 102
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-darwin-x86_64.tar.gz",
-        "digest": "sha256:7594b466a6e628a43052117ff7ea38355f83efe64ba5c86b2443457db3137a18",
-        "id": 949083153,
-        "name": "workerlet-0.7.2-darwin-x86_64.tar.gz",
-        "size": 12105954
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-darwin-x86_64.tar.gz",
+        "digest": "sha256:387257f0f3bfbb079f6f4cd9b527a5f09cfd3a8433866475d7a1b51556bddcc8",
+        "id": 977673430,
+        "name": "workerlet-0.7.3-darwin-x86_64.tar.gz",
+        "size": 9437266
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-darwin-x86_64.tar.gz.sha256",
-        "digest": "sha256:6d0de07734e94b9bdddbdb557ae745998bbf2994723b9e1c2112cb9e2e83161e",
-        "id": 949083151,
-        "name": "workerlet-0.7.2-darwin-x86_64.tar.gz.sha256",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-darwin-x86_64.tar.gz.sha256",
+        "digest": "sha256:c9415ef37a7a5611ef0869ea836ea6ef26b485fe48385cce281ecabeb742aae4",
+        "id": 977673452,
+        "name": "workerlet-0.7.3-darwin-x86_64.tar.gz.sha256",
         "size": 103
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-gnu-arm64.tar.gz",
-        "digest": "sha256:4ccc8f8070c12fa109e4ff1a468734e5e1a97b55327b8607a2512d61e01a9626",
-        "id": 949039590,
-        "name": "workerlet-0.7.2-linux-gnu-arm64.tar.gz",
-        "size": 21497319
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-gnu-arm64.tar.gz",
+        "digest": "sha256:6cd3d12cc55d43655df32a3c2c3018db5674e3895a754f05fa888ef3f2e25a89",
+        "id": 977673380,
+        "name": "workerlet-0.7.3-linux-gnu-arm64.tar.gz",
+        "size": 12121181
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-gnu-arm64.tar.gz.sha256",
-        "digest": "sha256:9dcd219abae34cebef8d15f0bd141bb4cbda44d1326cfe601a64e8ee9145bdff",
-        "id": 949039592,
-        "name": "workerlet-0.7.2-linux-gnu-arm64.tar.gz.sha256",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-gnu-arm64.tar.gz.sha256",
+        "digest": "sha256:b549d45cec8b8fdc77db32f4e8b3cf431424940cb91664855886d04b6538a921",
+        "id": 977673393,
+        "name": "workerlet-0.7.3-linux-gnu-arm64.tar.gz.sha256",
         "size": 105
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-gnu-x86_64.tar.gz",
-        "digest": "sha256:764a1042af25e13bcae826dbe41ec45d24407681996666340d7b985db2e0d552",
-        "id": 949024582,
-        "name": "workerlet-0.7.2-linux-gnu-x86_64.tar.gz",
-        "size": 21443772
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-gnu-x86_64.tar.gz",
+        "digest": "sha256:a6b084a1af50e47f28cf235644d2db0816e06dbf2fd0a53595e12f824d549f9f",
+        "id": 977673361,
+        "name": "workerlet-0.7.3-linux-gnu-x86_64.tar.gz",
+        "size": 12709295
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-gnu-x86_64.tar.gz.sha256",
-        "digest": "sha256:210f86c7ff05401683b49ee21b635dcad1387475f9af85d1834ef2c67f77db22",
-        "id": 949024585,
-        "name": "workerlet-0.7.2-linux-gnu-x86_64.tar.gz.sha256",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-gnu-x86_64.tar.gz.sha256",
+        "digest": "sha256:c3cf95199ad761038dccca101d980d11e4c52b736035808c0acf32f29bf6ecca",
+        "id": 977673365,
+        "name": "workerlet-0.7.3-linux-gnu-x86_64.tar.gz.sha256",
         "size": 106
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-musl-arm64.tar.gz",
-        "digest": "sha256:13915c769f59f9d34f51bdd7aa8153e9b7704d92078fbf2e76b34c79b7aa5e09",
-        "id": 949055762,
-        "name": "workerlet-0.7.2-linux-musl-arm64.tar.gz",
-        "size": 24349148
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-musl-arm64.tar.gz",
+        "digest": "sha256:371630fc70c9bdb0ece8dc178e6c623cb8da6d3d4ab2499b5507ef287aeff19c",
+        "id": 977673301,
+        "name": "workerlet-0.7.3-linux-musl-arm64.tar.gz",
+        "size": 13474501
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-musl-arm64.tar.gz.sha256",
-        "digest": "sha256:a4fc049fe57da8acf14d995695b00a98eefa961eb76484028dba65767c5ce94c",
-        "id": 949055765,
-        "name": "workerlet-0.7.2-linux-musl-arm64.tar.gz.sha256",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-musl-arm64.tar.gz.sha256",
+        "digest": "sha256:00d16ad26db579d4cec93870f2e55fcb433f66fff1c24105cb0e7eb0aef0f34e",
+        "id": 977673307,
+        "name": "workerlet-0.7.3-linux-musl-arm64.tar.gz.sha256",
         "size": 106
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-musl-x86_64.tar.gz",
-        "digest": "sha256:3adfcc66fa33d2b64e639d039548edef8693543cc2a0b7db8751144a5e17a8f2",
-        "id": 949043829,
-        "name": "workerlet-0.7.2-linux-musl-x86_64.tar.gz",
-        "size": 24007987
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-musl-x86_64.tar.gz",
+        "digest": "sha256:d3dd1bccdbcc583a8023ddae73539452c1cf43dd34769e6abb39e3160c128d70",
+        "id": 977673302,
+        "name": "workerlet-0.7.3-linux-musl-x86_64.tar.gz",
+        "size": 13653835
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-linux-musl-x86_64.tar.gz.sha256",
-        "digest": "sha256:7fc50298d632b374874c7fa3a1c6ec877587c0358f2385c7c75a4a027a1f1988",
-        "id": 949043832,
-        "name": "workerlet-0.7.2-linux-musl-x86_64.tar.gz.sha256",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-linux-musl-x86_64.tar.gz.sha256",
+        "digest": "sha256:a333134fe1402cd781065804d3ef82d07b706648ed614c288c49c76af0bd62f6",
+        "id": 977673300,
+        "name": "workerlet-0.7.3-linux-musl-x86_64.tar.gz.sha256",
         "size": 107
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-windows-x86_64.zip",
-        "digest": "sha256:20605585d0180cc5fb0e75d771075cfee834bd3bd884e87671a5d50c471cecac",
-        "id": 949046108,
-        "name": "workerlet-0.7.2-windows-x86_64.zip",
-        "size": 11309484
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-windows-x86_64.zip",
+        "digest": "sha256:1235438943daa7218db4925d02c739aea501853e5ba3f07f2d4463f67be12cb5",
+        "id": 977673470,
+        "name": "workerlet-0.7.3-windows-x86_64.zip",
+        "size": 10163704
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-0.7.2-windows-x86_64.zip.sha256",
-        "digest": "sha256:bd2ab802b305d42be152c04a01f4fc9dc13a7cfc34f873b763f3334295b2581d",
-        "id": 949046109,
-        "name": "workerlet-0.7.2-windows-x86_64.zip.sha256",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-0.7.3-windows-x86_64.zip.sha256",
+        "digest": "sha256:edd6f731ae2224f5241d887f9afe4058ec0de907239a8d6bf6a1b9fa5aff1535",
+        "id": 977673488,
+        "name": "workerlet-0.7.3-windows-x86_64.zip.sha256",
         "size": 102
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-gnu-arm64.tar.gz",
-        "digest": "sha256:bd04c23fa692a46b775167ee73a46619b3fac678c15e9a2045fc583e2d71b8a5",
-        "id": 949039745,
-        "name": "workerlet-bench-tools-0.7.2-linux-gnu-arm64.tar.gz",
-        "size": 2948674
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-gnu-arm64.tar.gz",
+        "digest": "sha256:b4a11776512bfb86188c65a8051f0e6cc2d99bbbdd80b05895961f8715d5dd52",
+        "id": 977673705,
+        "name": "workerlet-bench-tools-0.7.3-linux-gnu-arm64.tar.gz",
+        "size": 2949646
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-gnu-arm64.tar.gz.sha256",
-        "digest": "sha256:3887cac4ff5d21d61ee798cb8ed67ed7a5873bd4ce71e596149a0bb9bc0f5dc0",
-        "id": 949039746,
-        "name": "workerlet-bench-tools-0.7.2-linux-gnu-arm64.tar.gz.sha256",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-gnu-arm64.tar.gz.sha256",
+        "digest": "sha256:b231a413b96ca292028ada4b83fa8c3180b50d9fab9ec2b8688bb461e6f75c62",
+        "id": 977673785,
+        "name": "workerlet-bench-tools-0.7.3-linux-gnu-arm64.tar.gz.sha256",
         "size": 117
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-gnu-x86_64.tar.gz",
-        "digest": "sha256:18457f410246fe2b743278f2d1a2fd7f0a2f52e4252bbdf1849393bcee56435a",
-        "id": 949024736,
-        "name": "workerlet-bench-tools-0.7.2-linux-gnu-x86_64.tar.gz",
-        "size": 3192654
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-gnu-x86_64.tar.gz",
+        "digest": "sha256:7c038913dfdf6a9d790cd26ed68c363eb65af32ac4863e55c300b99356997d79",
+        "id": 977673628,
+        "name": "workerlet-bench-tools-0.7.3-linux-gnu-x86_64.tar.gz",
+        "size": 3192537
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-gnu-x86_64.tar.gz.sha256",
-        "digest": "sha256:9d4a70d62dc97394706cbf47dae5dc921eb18b6a96317933744d975087a29e39",
-        "id": 949024737,
-        "name": "workerlet-bench-tools-0.7.2-linux-gnu-x86_64.tar.gz.sha256",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-gnu-x86_64.tar.gz.sha256",
+        "digest": "sha256:e0fcb9bb3a7df703ec57be52ad906b90bde5795b30964c6e6198e0932455728c",
+        "id": 977673648,
+        "name": "workerlet-bench-tools-0.7.3-linux-gnu-x86_64.tar.gz.sha256",
         "size": 118
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-musl-arm64.tar.gz",
-        "digest": "sha256:3546e94dbc16d0eabd4d090b009be7646cd8b64d2383579084aa1330497e6420",
-        "id": 949056002,
-        "name": "workerlet-bench-tools-0.7.2-linux-musl-arm64.tar.gz",
-        "size": 3341870
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-musl-arm64.tar.gz",
+        "digest": "sha256:902b2d8eca38602fa7e7777a7f734dde5fb0be279f786b36fd0259c931b06f52",
+        "id": 977673591,
+        "name": "workerlet-bench-tools-0.7.3-linux-musl-arm64.tar.gz",
+        "size": 3341712
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-musl-arm64.tar.gz.sha256",
-        "digest": "sha256:864bb808c6091973578a585d9244d1013dd10969bb637ffd432fb6f2cfbed009",
-        "id": 949056007,
-        "name": "workerlet-bench-tools-0.7.2-linux-musl-arm64.tar.gz.sha256",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-musl-arm64.tar.gz.sha256",
+        "digest": "sha256:e6d328e98e745bbfbabe8dbb11ae9f2597eaf2b59f5ef6822f9a318ae630d499",
+        "id": 977673597,
+        "name": "workerlet-bench-tools-0.7.3-linux-musl-arm64.tar.gz.sha256",
         "size": 118
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-musl-x86_64.tar.gz",
-        "digest": "sha256:9f3b59bf71d1f9ba7c8e0a20a1f702519e241cda7ded97de8a6be36abfa85711",
-        "id": 949043933,
-        "name": "workerlet-bench-tools-0.7.2-linux-musl-x86_64.tar.gz",
-        "size": 3578011
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-musl-x86_64.tar.gz",
+        "digest": "sha256:ddb9ec58e554e28113fc3451b587da29e06b067fba13f642d7fc148114526365",
+        "id": 977673521,
+        "name": "workerlet-bench-tools-0.7.3-linux-musl-x86_64.tar.gz",
+        "size": 3574591
       },
       {
-        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.2/workerlet-bench-tools-0.7.2-linux-musl-x86_64.tar.gz.sha256",
-        "digest": "sha256:2398b171387a1ce69cb8175a8b5ca76ab3c4cd90131815345cf8d63f88558154",
-        "id": 949043931,
-        "name": "workerlet-bench-tools-0.7.2-linux-musl-x86_64.tar.gz.sha256",
+        "browser_download_url": "https://github.com/rowanellis-113/workerlet/releases/download/v0.7.3/workerlet-bench-tools-0.7.3-linux-musl-x86_64.tar.gz.sha256",
+        "digest": "sha256:dd9454571b97e1d78a951c6ae9cffc671b3c2d8a9fe875de41b865a80fc13f25",
+        "id": 977673549,
+        "name": "workerlet-bench-tools-0.7.3-linux-musl-x86_64.tar.gz.sha256",
         "size": 119
       }
     ],
@@ -601,13 +601,13 @@
     "draft": false,
     "githubLatest": true,
     "prerelease": false,
-    "publicationEvidence": "docs/evidence/v0.7.2/2026-12-27-v072-publication/v072-publication-final-r1.json",
-    "publishedAt": "2026-12-26T22:44:43Z",
-    "releaseId": 498938562,
-    "runtimeVersion": "0.7.2",
-    "sourceCommit": "a8e1a341ac04fa0d041d0148126c7d144096d9e2",
-    "sourceTree": "90743b1ac9615054accc74754b776586cf235592",
-    "tag": "v0.7.2",
-    "url": "https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.2"
+    "publicationEvidence": "docs/evidence/v0.7.3/2026-12-31-v073-publication/v073-publication-final-r1.json",
+    "publishedAt": "2026-12-31T11:29:54Z",
+    "releaseId": 505277870,
+    "runtimeVersion": "0.7.3",
+    "sourceCommit": "5b9d4bfcc1d9177d28376d87204a5fad3e7c0a3e",
+    "sourceTree": "aa50ed1707a286469b2a11c80587792771787a26",
+    "tag": "v0.7.3",
+    "url": "https://github.com/rowanellis-113/workerlet/releases/tag/v0.7.3"
   }
 }

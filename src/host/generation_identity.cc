@@ -33,12 +33,12 @@ std::string compute_binding_manifest_digest(std::string_view json) {
         return {};
     }
     json_error_t parse_error;
-    json_t* root = json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES, &parse_error);
-    if (root == nullptr) {
+    UniqueJson root(json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES, &parse_error));
+    if (!root) {
         return {};
     }
-    char* canonical = json_dumps(root, JSON_COMPACT | JSON_SORT_KEYS | JSON_ENSURE_ASCII);
-    json_decref(root);
+    char* canonical = json_dumps(root.get(), JSON_COMPACT | JSON_SORT_KEYS | JSON_ENSURE_ASCII);
+    root.reset();
     if (canonical == nullptr) {
         return {};
     }

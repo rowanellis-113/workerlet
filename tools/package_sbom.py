@@ -722,6 +722,8 @@ def _sbom_expect(doc, expected, *path):
 
 
 def validate_package_metadata(root: Path, source: Path, basename: str) -> dict:
+    if os.path.islink(root):
+        _fail(f"package root must not be a symlink: {root}")
     root = root.resolve()
     source = source.resolve()
     manifest_names = read_verified_package_manifest(root)

@@ -56,10 +56,6 @@ const portable = [
   'host_worker_capacity_ledger_ledger_retired_headroom',
   'gb18030_compatibility_single-worker',
   'gb18030_compatibility_static-pool',
-  'host_ipc_metrics_retirement',
-  'host_ipc_metrics_concurrency',
-  'host_ipc_metrics_bank',
-  'host_ipc_metrics_format',
   'worker_binding_ready_zero',
   'host_managed_listener_contract',
   'host_elastic_pool_scale_to_zero_burst_and_reclaim',
@@ -696,7 +692,7 @@ test('actual CLI reads private CTest registrations and rejects deletion/substitu
     );
     fs.writeFileSync(
       registration,
-      emit(specs.filter((spec) => spec.name !== 'host_ipc_metrics_retirement')),
+      emit(specs.filter((spec) => spec.name !== 'host_websocket_session_lifecycle')),
     );
     run(1);
     const substituted = structuredClone(specs);

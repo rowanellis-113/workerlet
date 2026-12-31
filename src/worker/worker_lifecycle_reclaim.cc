@@ -649,6 +649,10 @@ void WorkerRuntime::close_connection_resources(uint32_t id, ConnectionOwner& own
     identity.origin_generation = owner.origin_generation;
     tjs_cancel_context_timers(ctx_, resource_matches_io_origin, &identity);
     tjs_cancel_context_httpclients(ctx_, resource_matches_io_origin, &identity);
+    if (node_compat_) {
+        cancel_node_crypto_context(ctx_, node_compat_->crypto_quota(), resource_matches_io_origin,
+                                   &identity);
+    }
     if (owner.request_id != 0) {
         cancel_binding_calls_for_owner(owner.request_id, owner.origin_generation);
     }
@@ -742,6 +746,10 @@ void WorkerRuntime::finish_connection_turns() {
                     token->connection_jobs_revoked = true;
                     tjs_cancel_context_timers(ctx_, resource_matches_exact_token, token);
                     tjs_cancel_context_httpclients(ctx_, resource_matches_exact_token, token);
+                    if (node_compat_) {
+                        cancel_node_crypto_context(ctx_, node_compat_->crypto_quota(),
+                                                   resource_matches_exact_token, token);
+                    }
                     if (!abandon_origin_dials(token->origin_generation)) {
                         enter_poison("proxy source cancellation control budget exceeded");
                         return;
@@ -944,6 +952,15 @@ int WorkerRuntime::user_job_hard_unwind_hook(JSContext* ctx, void* job_ctx,
         (void)JS_CancelJobsMatching(JS_GetRuntime(ctx), match_request_token_context,
                                     match_request_token_subscriber, token);
         tjs_cancel_context_timers(ctx, match_request_token_context, token);
+        if (self->node_compat_) {
+            cancel_node_crypto_context(ctx, self->node_compat_->crypto_quota(),
+                                       match_request_token_context, token);
+            if (!token->connection_id && !token->connection_dial_id &&
+                !self->origin_has_live_connection(token->generation) &&
+                !self->has_provisional_coupling(token)) {
+                self->node_compat_->clear_request_env(token->generation);
+            }
+        }
         if (is_deadline_interrupt) {
             self->interrupted_request_id_ = 0;
         }
@@ -1108,6 +1125,51 @@ void WorkerRuntime::retain_token(RequestToken* token) {
     }
 }
 
+bool WorkerRuntime::has_live_io_origin(uint64_t origin_gen) const {
+    if (origin_gen == 0) {
+        return false;
+    }
+    for (auto it = token_registry_.begin(); it != token_registry_.end(); ++it) {
+        const RequestToken* tok = it->second;
+        if (tok != NULL && io_context_identity(tok) == origin_gen) {
+            return true;
+        }
+    }
+    for (auto it = connections_.begin(); it != connections_.end(); ++it) {
+        if (it->second.origin_generation == origin_gen) {
+            return true;
+        }
+    }
+    for (auto it = pending_connections_.begin(); it != pending_connections_.end(); ++it) {
+        if (it->second.origin_generation == origin_gen) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void WorkerRuntime::maybe_reclaim_io_origin_state(uint64_t origin_gen) {
+    if (origin_gen == 0) {
+        return;
+    }
+    const bool has_tracked_timing =
+        !origins_with_user_timing_.empty() &&
+        origins_with_user_timing_.find(origin_gen) != origins_with_user_timing_.end();
+    if (!has_tracked_timing && !node_compat_) {
+        return;
+    }
+    if (has_live_io_origin(origin_gen)) {
+        return;
+    }
+    if (has_tracked_timing) {
+        origins_with_user_timing_.erase(origin_gen);
+        clear_user_timing_scope(origin_gen);
+    }
+    if (node_compat_) {
+        node_compat_->clear_request_env(origin_gen);
+    }
+}
+
 void WorkerRuntime::release_token(RequestToken* token) {
     if (!token || token->refs <= 0) {
         return;
@@ -1125,13 +1187,10 @@ void WorkerRuntime::release_token(RequestToken* token) {
         gc_skipped_since_settle_ = true;
     }
     if (token->refs == 0) {
-        if (token->has_user_timing) {
-            token->has_user_timing = false;
-            clear_user_timing_scope(token->generation);
-        }
-        if (node_compat_) {
-            node_compat_->clear_request_env(token->generation);
-        }
+        const uint64_t owner_gen =
+            io_context_identity(token) != 0 ? io_context_identity(token) : token->generation;
+        const bool had_user_timing = token->has_user_timing;
+        token->has_user_timing = false;
         if (token->registered && (token->connection_id != 0 || token->connection_dial_id != 0)) {
             --active_connection_tokens_;
         }
@@ -1151,6 +1210,18 @@ void WorkerRuntime::release_token(RequestToken* token) {
             if (token->retired_next)
                 token->retired_next->retired_previous = token->retired_previous;
         }
+        if (had_user_timing) {
+            if (has_live_io_origin(owner_gen)) {
+                try {
+                    origins_with_user_timing_.insert(owner_gen);
+                } catch (const std::bad_alloc&) {
+                }
+            } else {
+                origins_with_user_timing_.erase(owner_gen);
+                clear_user_timing_scope(owner_gen);
+            }
+        }
+        maybe_reclaim_io_origin_state(owner_gen);
         recycle_token(token);
     }
 }
@@ -1655,12 +1726,14 @@ void WorkerRuntime::erase_response(ResponseMap::iterator it) {
             JS_FreeValue(ctx_, result);
             JS_FreeValue(ctx_, error);
             current_token_ = previous;
+            const uint64_t cancelled_origin_gen = owner->second.origin_generation;
             JS_FreeValue(ctx_, owner->second.callback);
             JS_FreeValue(ctx_, owner->second.resolve);
             JS_FreeValue(ctx_, owner->second.reject);
             release_coupling(owner->second);
             release_origin_token(owner->second);
             connections_.erase(owner);
+            maybe_reclaim_io_origin_state(cancelled_origin_gen);
         }
     }
     if (token && !tail_owned && !token->connection_id && !token->connection_dial_id &&
@@ -1942,6 +2015,15 @@ void WorkerRuntime::finalize_invocation(RequestToken* token, uint64_t request_id
     if (ctx_ != NULL) {
         tjs_cancel_context_timers(ctx_, resource_matches_exact_token, token);
         tjs_cancel_context_httpclients(ctx_, resource_matches_exact_token, token);
+        if (node_compat_) {
+            cancel_node_crypto_context(ctx_, node_compat_->crypto_quota(),
+                                       resource_matches_exact_token, token);
+            if (!token->connection_id && !token->connection_dial_id &&
+                !origin_has_live_connection(token->generation) &&
+                !has_provisional_coupling(token)) {
+                node_compat_->clear_request_env(token->generation);
+            }
+        }
         cancel_binding_calls_for_owner(request_id, token->generation);
         abandon_tail_channels(request_id, token->generation);
         (void)JS_CancelJobsMatching(JS_GetRuntime(ctx_), match_request_token_context,

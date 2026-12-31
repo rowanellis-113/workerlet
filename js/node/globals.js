@@ -17,8 +17,8 @@ import { createBufferModule } from './buffer.js';
 import { createConsoleFactory } from './console.js';
 import { installNodeWhatwgUrlSupport } from './url_whatwg_node.js';
 
-export function initNodeCompatGlobals(native) {
-  const P = captureNodePrimordials();
+export function initNodeCompatGlobals(native, bootBridge) {
+  const P = captureNodePrimordials(bootBridge);
   const bufferModule = createBufferModule(P, native);
   const { Buffer } = bufferModule;
 

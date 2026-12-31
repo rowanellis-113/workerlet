@@ -109,31 +109,26 @@ bool parse_manifest_fields(const std::string& manifest_json, std::vector<std::st
     if (!parsed.ok) {
         return fail(error, "binding manifest is unparseable");
     }
-    json_t* root = parsed.root.release();
+    json_t* root = parsed.root.get();
     json_t* sandbox = json_object_get(root, "sandbox");
     json_t* permissions = json_object_get(root, "permissions");
     if (sandbox != nullptr && !read_string_array(sandbox, "requires", profiles, error)) {
-        json_decref(root);
         return false;
     }
     if (permissions == nullptr || !read_string_array(permissions, "modules", modules, error) ||
         !read_string_array(permissions, "env", env, error) ||
         !read_string_array(permissions, "stdio", stdio, error)) {
-        json_decref(root);
         return fail(error, "binding manifest is malformed");
     }
     json_t* net = json_object_get(permissions, "net");
     if (net != nullptr && !read_string_array(net, "allow", net_rules, error)) {
-        json_decref(root);
         return false;
     }
     json_t* fs = json_object_get(permissions, "fs");
     if (fs != nullptr && (!read_string_array(fs, "read", fs_read, error) ||
                           !read_string_array(fs, "write", fs_write, error))) {
-        json_decref(root);
         return false;
     }
-    json_decref(root);
     return true;
 }
 
@@ -147,21 +142,16 @@ bool parse_app_bindings(const std::vector<std::uint8_t>& bytes, std::vector<AppB
         return fail(error, "binding parse output is null");
     }
     json_error_t parse_error;
-    json_t* root = json_loadb(reinterpret_cast<const char*>(bytes.data()), bytes.size(),
-                              JSON_REJECT_DUPLICATES, &parse_error);
-    if (root == nullptr || !json_is_object(root)) {
-        if (root != nullptr) {
-            json_decref(root);
-        }
+    UniqueJson root(json_loadb(reinterpret_cast<const char*>(bytes.data()), bytes.size(),
+                               JSON_REJECT_DUPLICATES, &parse_error));
+    if (!root || !json_is_object(root.get())) {
         return fail(error, "invalid workerlet.json");
     }
-    json_t* bindings = json_object_get(root, "bindings");
+    json_t* bindings = json_object_get(root.get(), "bindings");
     if (bindings == nullptr) {
-        json_decref(root);
         return true; // zero bindings
     }
     if (!json_is_object(bindings)) {
-        json_decref(root);
         return fail(error, "app bindings is not an object");
     }
     std::vector<AppBindingRequest> parsed;
@@ -174,18 +164,15 @@ bool parse_app_bindings(const std::vector<std::uint8_t>& bytes, std::vector<AppB
         if (permissions != nullptr) {
             json_t* net = json_object_get(permissions, "net");
             if (net != nullptr && !read_string_array(net, "allow", &request.net_rules, error)) {
-                json_decref(root);
                 return false;
             }
             json_t* fs = json_object_get(permissions, "fs");
             if (fs != nullptr && (!read_string_array(fs, "read", &request.fs_read, error) ||
                                   !read_string_array(fs, "write", &request.fs_write, error))) {
-                json_decref(root);
                 return false;
             }
             if (!read_string_array(permissions, "env", &request.env, error) ||
                 !read_string_array(permissions, "stdio", &request.stdio, error)) {
-                json_decref(root);
                 return false;
             }
         }
@@ -193,7 +180,6 @@ bool parse_app_bindings(const std::vector<std::uint8_t>& bytes, std::vector<AppB
         if (config != nullptr) {
             char* canonical = json_dumps(config, JSON_COMPACT | JSON_SORT_KEYS | JSON_ENSURE_ASCII);
             if (canonical == nullptr) {
-                json_decref(root);
                 return fail(error, "binding config is unreadable");
             }
             request.config_json = canonical;
@@ -224,7 +210,6 @@ bool parse_app_bindings(const std::vector<std::uint8_t>& bytes, std::vector<AppB
     }
     std::sort(parsed.begin(), parsed.end(),
               [](const AppBindingRequest& a, const AppBindingRequest& b) { return a.id < b.id; });
-    json_decref(root);
     *out = std::move(parsed);
     return true;
 }
@@ -271,8 +256,8 @@ bool verify_worker_ready(const std::vector<std::uint8_t>& payload,
 }
 
 std::string serialize_bindings_snapshot(const std::vector<EffectiveBinding>& bindings) {
-    json_t* root = json_array();
-    if (root == nullptr) {
+    UniqueJson root(json_array());
+    if (!root) {
         return {};
     }
     std::vector<const EffectiveBinding*> ordered;
@@ -294,60 +279,50 @@ std::string serialize_bindings_snapshot(const std::vector<EffectiveBinding>& bin
             binding.request.config_json.size() > kMaxBindingConfigBytes ||
             binding.package.source.size() > kMaxBindingGenerationSourceBytes - total_source_bytes ||
             !validate_binding_manifest(binding.package.manifest_json).ok) {
-            json_decref(root);
             return {};
         }
         previous_id = binding.id;
         total_source_bytes += binding.package.source.size();
-        json_t* entry = json_object();
-        const auto set_string = [entry](const char* key, const std::string& value) {
+        UniqueJson entry(json_object());
+        const auto set_string = [&entry](const char* key, const std::string& value) {
             json_t* encoded = json_stringn(value.data(), value.size());
-            return encoded != nullptr && json_object_set_new(entry, key, encoded) == 0;
+            return encoded != nullptr && json_object_set_new(entry.get(), key, encoded) == 0;
         };
-        if (entry == nullptr || !set_string("id", binding.id) ||
+        if (!entry || !set_string("id", binding.id) ||
             !set_string("manifest", binding.package.manifest_json) ||
             !set_string("source", binding.package.source) ||
             !set_string("config", binding.request.config_json)) {
-            if (entry != nullptr) {
-                json_decref(entry);
-            }
-            json_decref(root);
             return {};
         }
-        const auto list = [](const std::vector<std::string>& values) {
-            json_t* array = json_array();
-            if (array == nullptr) {
-                return static_cast<json_t*>(nullptr);
+        const auto list = [](const std::vector<std::string>& values) -> UniqueJson {
+            UniqueJson array(json_array());
+            if (!array) {
+                return nullptr;
             }
             for (const std::string& value : values) {
                 json_t* encoded = json_stringn(value.data(), value.size());
-                if (encoded == nullptr || json_array_append_new(array, encoded) != 0) {
-                    json_decref(array);
-                    return static_cast<json_t*>(nullptr);
+                if (encoded == nullptr || json_array_append_new(array.get(), encoded) != 0) {
+                    return nullptr;
                 }
             }
             return array;
         };
-        const auto set_list = [&list, entry](const char* key,
-                                             const std::vector<std::string>& values) {
-            json_t* array = list(values);
+        const auto set_list = [&list, &entry](const char* key,
+                                              const std::vector<std::string>& values) {
+            UniqueJson array = list(values);
             // Jansson's _new APIs consume a non-null value on both success
-            // and failure, so no extra decref is permitted here.
-            return array != nullptr && json_object_set_new(entry, key, array) == 0;
+            // and failure, so transfer ownership via release().
+            return array && json_object_set_new(entry.get(), key, array.release()) == 0;
         };
         if (!set_list("net", binding.request.net_rules) ||
             !set_list("fs_read", binding.request.fs_read) ||
             !set_list("fs_write", binding.request.fs_write) ||
             !set_list("env", binding.request.env) || !set_list("stdio", binding.request.stdio) ||
             !set_list("profiles", binding.profiles) || !set_list("modules", binding.modules)) {
-            json_decref(entry);
-            json_decref(root);
             return {};
         }
-        json_t* secret_array = json_array();
-        if (secret_array == nullptr) {
-            json_decref(entry);
-            json_decref(root);
+        UniqueJson secret_array(json_array());
+        if (!secret_array) {
             return {};
         }
         std::vector<BindingSecretRef> sorted_secrets = binding.request.secrets;
@@ -363,51 +338,29 @@ std::string serialize_bindings_snapshot(const std::vector<EffectiveBinding>& bin
                   });
         std::string previous_secret_name;
         for (const BindingSecretRef& secret_ref : sorted_secrets) {
-            if (secret_ref.opaque_revision.empty()) {
-                json_decref(secret_array);
-                json_decref(entry);
-                json_decref(root);
-                return {};
-            }
-            if (!previous_secret_name.empty() && secret_ref.name == previous_secret_name) {
-                json_decref(secret_array);
-                json_decref(entry);
-                json_decref(root);
+            if (secret_ref.opaque_revision.empty() ||
+                (!previous_secret_name.empty() && secret_ref.name == previous_secret_name)) {
                 return {};
             }
             previous_secret_name = secret_ref.name;
-            json_t* pair = json_array();
-            const auto append_string = [pair](const std::string& value) {
+            UniqueJson pair(json_array());
+            const auto append_string = [&pair](const std::string& value) {
                 json_t* encoded = json_stringn(value.data(), value.size());
-                return encoded != nullptr && json_array_append_new(pair, encoded) == 0;
+                return encoded != nullptr && json_array_append_new(pair.get(), encoded) == 0;
             };
-            if (pair == nullptr || !append_string(secret_ref.name) ||
-                !append_string(secret_ref.key_id) || !append_string(secret_ref.opaque_revision)) {
-                json_decref(pair);
-                json_decref(secret_array);
-                json_decref(entry);
-                json_decref(root);
-                return {};
-            }
-            if (json_array_append_new(secret_array, pair) != 0) {
-                json_decref(secret_array);
-                json_decref(entry);
-                json_decref(root);
+            if (!pair || !append_string(secret_ref.name) || !append_string(secret_ref.key_id) ||
+                !append_string(secret_ref.opaque_revision) ||
+                json_array_append_new(secret_array.get(), pair.release()) != 0) {
                 return {};
             }
         }
-        if (json_object_set_new(entry, "secrets", secret_array) != 0) {
-            json_decref(entry);
-            json_decref(root);
-            return {};
-        }
-        if (json_array_append_new(root, entry) != 0) {
-            json_decref(root);
+        if (json_object_set_new(entry.get(), "secrets", secret_array.release()) != 0 ||
+            json_array_append_new(root.get(), entry.release()) != 0) {
             return {};
         }
     }
-    char* text = json_dumps(root, JSON_COMPACT | JSON_ENSURE_ASCII);
-    json_decref(root);
+    char* text = json_dumps(root.get(), JSON_COMPACT | JSON_ENSURE_ASCII);
+    root.reset();
     if (text == nullptr) {
         return {};
     }
@@ -451,43 +404,38 @@ bool snapshot_list(json_t* parent, const char* key, std::vector<std::string>* ou
     return true;
 }
 
-bool canonical_config(const std::string& config, json_t** parsed) {
+bool canonical_config(const std::string& config, UniqueJson* parsed) {
     if (config.size() > kMaxBindingConfigBytes) {
         return false;
     }
     json_error_t parse_error;
-    json_t* value = json_loadb(config.data(), config.size(), JSON_REJECT_DUPLICATES, &parse_error);
-    if (!json_is_object(value)) {
-        if (value != nullptr) {
-            json_decref(value);
-        }
+    UniqueJson value(
+        json_loadb(config.data(), config.size(), JSON_REJECT_DUPLICATES, &parse_error));
+    if (!value || !json_is_object(value.get())) {
         return false;
     }
-    char* dumped = json_dumps(value, JSON_COMPACT | JSON_SORT_KEYS | JSON_ENSURE_ASCII);
+    char* dumped = json_dumps(value.get(), JSON_COMPACT | JSON_SORT_KEYS | JSON_ENSURE_ASCII);
     if (dumped == nullptr) {
-        json_decref(value);
         return false;
     }
     const bool matches = config == dumped;
     std::free(dumped);
     if (!matches) {
-        json_decref(value);
         return false;
     }
-    *parsed = value;
+    *parsed = std::move(value);
     return true;
 }
 
-json_t* snapshot_json_list(const std::vector<std::string>& values) {
-    json_t* array = json_array();
-    if (array == nullptr) {
+UniqueJson snapshot_json_list(const std::vector<std::string>& values) {
+    UniqueJson array(json_array());
+    if (!array) {
         return nullptr;
     }
     for (const std::string& value : values) {
         json_t* item = json_stringn(value.data(), value.size());
-        if (item == nullptr || json_array_append_new(array, item) != 0) {
+        if (item == nullptr || json_array_append_new(array.get(), item) != 0) {
             // json_array_append_new consumes non-null item even on failure.
-            json_decref(array);
             return nullptr;
         }
     }
@@ -499,82 +447,51 @@ json_t* snapshot_json_list(const std::vector<std::string>& values) {
 // secret-name/key, config depth/size, and typed permission invariants during
 // recovery instead of trusting the committed JSON wrapper.
 bool validate_snapshot_request(const AppBindingRequest& request, json_t* config) {
-    json_t* app = json_object();
-    json_t* bindings = json_object();
-    json_t* binding = json_object();
-    json_t* permissions = json_object();
-    json_t* net = json_object();
-    json_t* fs = json_object();
-    json_t* secrets = json_object();
-    const auto cleanup = [&]() {
-        json_decref(app);
-        json_decref(bindings);
-        json_decref(binding);
-        json_decref(permissions);
-        json_decref(net);
-        json_decref(fs);
-        json_decref(secrets);
-    };
-    if (app == nullptr || bindings == nullptr || binding == nullptr || permissions == nullptr ||
-        net == nullptr || fs == nullptr || secrets == nullptr) {
-        cleanup();
+    UniqueJson app(json_object());
+    UniqueJson bindings(json_object());
+    UniqueJson binding(json_object());
+    UniqueJson permissions(json_object());
+    UniqueJson net(json_object());
+    UniqueJson fs(json_object());
+    UniqueJson secrets(json_object());
+    if (!app || !bindings || !binding || !permissions || !net || !fs || !secrets) {
         return false;
     }
-    const auto put_new = [](json_t* object, const char* key, json_t* value) {
+    const auto put_raw_new = [](json_t* object, const char* key, json_t* value) {
         return value != nullptr && json_object_set_new(object, key, value) == 0;
     };
-    const auto transfer = [](json_t* object, const char* key, json_t** value) {
-        if (*value == nullptr) {
-            return false;
-        }
-        json_t* owned = *value;
-        *value = nullptr;
-        return json_object_set_new(object, key, owned) == 0;
+    const auto put_unique = [](json_t* object, const char* key, UniqueJson value) {
+        return value && json_object_set_new(object, key, value.release()) == 0;
     };
-    if (!put_new(app, "apiVersion", json_string("workerlet/app-v4")) ||
-        !put_new(net, "allow", snapshot_json_list(request.net_rules)) ||
-        !put_new(fs, "read", snapshot_json_list(request.fs_read)) ||
-        !put_new(fs, "write", snapshot_json_list(request.fs_write)) ||
-        !transfer(permissions, "net", &net) || !transfer(permissions, "fs", &fs) ||
-        !put_new(permissions, "env", snapshot_json_list(request.env)) ||
-        !put_new(permissions, "stdio", snapshot_json_list(request.stdio)) ||
-        !transfer(binding, "permissions", &permissions) ||
-        json_object_set(binding, "config", config) != 0) {
-        cleanup();
+    if (!put_raw_new(app.get(), "apiVersion", json_string("workerlet/app-v4")) ||
+        !put_unique(net.get(), "allow", snapshot_json_list(request.net_rules)) ||
+        !put_unique(fs.get(), "read", snapshot_json_list(request.fs_read)) ||
+        !put_unique(fs.get(), "write", snapshot_json_list(request.fs_write)) ||
+        !put_unique(permissions.get(), "net", std::move(net)) ||
+        !put_unique(permissions.get(), "fs", std::move(fs)) ||
+        !put_unique(permissions.get(), "env", snapshot_json_list(request.env)) ||
+        !put_unique(permissions.get(), "stdio", snapshot_json_list(request.stdio)) ||
+        !put_unique(binding.get(), "permissions", std::move(permissions)) ||
+        json_object_set(binding.get(), "config", config) != 0) {
         return false;
     }
     for (const BindingSecretRef& secret : request.secrets) {
-        json_t* reference = json_object();
-        if (reference == nullptr) {
-            cleanup();
-            return false;
-        }
-        if (!put_new(reference, "valueFrom",
-                     json_stringn(secret.key_id.data(), secret.key_id.size()))) {
-            json_decref(reference);
-            cleanup();
-            return false;
-        }
-        // json_object_set_new_nocheck consumes reference on both success and
-        // failure, so it must not be decref'd after this call.
-        if (json_object_set_new_nocheck(secrets, secret.name.c_str(), reference) != 0) {
-            cleanup();
+        UniqueJson reference(json_object());
+        if (!reference ||
+            !put_raw_new(reference.get(), "valueFrom",
+                         json_stringn(secret.key_id.data(), secret.key_id.size())) ||
+            json_object_set_new_nocheck(secrets.get(), secret.name.c_str(), reference.release()) !=
+                0) {
             return false;
         }
     }
-    if (!transfer(binding, "secrets", &secrets)) {
-        cleanup();
+    if (!put_unique(binding.get(), "secrets", std::move(secrets)) ||
+        json_object_set_new_nocheck(bindings.get(), request.id.c_str(), binding.release()) != 0 ||
+        !put_unique(app.get(), "bindings", std::move(bindings))) {
         return false;
     }
-    json_t* owned_binding = binding;
-    binding = nullptr;
-    if (json_object_set_new_nocheck(bindings, request.id.c_str(), owned_binding) != 0 ||
-        !transfer(app, "bindings", &bindings)) {
-        cleanup();
-        return false;
-    }
-    char* text = json_dumps(app, JSON_COMPACT | JSON_ENSURE_ASCII);
-    json_decref(app);
+    char* text = json_dumps(app.get(), JSON_COMPACT | JSON_ENSURE_ASCII);
+    app.reset();
     if (text == nullptr) {
         return false;
     }
@@ -594,11 +511,8 @@ BindingSnapshotParseResult parse_bindings_snapshot(const std::string& json) {
         return result;
     }
     json_error_t parse_error;
-    json_t* root = json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES, &parse_error);
-    if (!json_is_array(root)) {
-        if (root != nullptr) {
-            json_decref(root);
-        }
+    UniqueJson root(json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES, &parse_error));
+    if (!root || !json_is_array(root.get())) {
         result.error = "bindings snapshot is malformed";
         return result;
     }
@@ -615,16 +529,14 @@ BindingSnapshotParseResult parse_bindings_snapshot(const std::string& json) {
     std::string previous_id;
     std::size_t index = 0;
     json_t* entry = nullptr;
-    json_array_foreach(root, index, entry) {
+    json_array_foreach(root.get(), index, entry) {
         if (!json_is_object(entry) ||
             json_object_size(entry) != sizeof(kFields) / sizeof(kFields[0])) {
-            json_decref(root);
             result.error = "bindings snapshot entry has an invalid field set";
             return result;
         }
         for (const char* field : kFields) {
             if (json_object_get(entry, field) == nullptr) {
-                json_decref(root);
                 result.error = "bindings snapshot entry has an invalid field set";
                 return result;
             }
@@ -639,7 +551,6 @@ BindingSnapshotParseResult parse_bindings_snapshot(const std::string& json) {
             !snapshot_string(entry, "source", &package.source) ||
             !snapshot_string(entry, "config", &request.config_json) ||
             !valid_binding_id(package.id) || (!previous_id.empty() && package.id <= previous_id)) {
-            json_decref(root);
             result.error = "bindings snapshot binding IDs are invalid";
             return result;
         }
@@ -648,7 +559,6 @@ BindingSnapshotParseResult parse_bindings_snapshot(const std::string& json) {
         if (package.manifest_json.size() > kMaxBindingManifestBytes ||
             package.source.size() > kMaxBindingSourceBytes ||
             package.source.size() > kMaxBindingGenerationSourceBytes - total_source_bytes) {
-            json_decref(root);
             result.error = "bindings snapshot artifact exceeds a size limit";
             return result;
         }
@@ -656,7 +566,6 @@ BindingSnapshotParseResult parse_bindings_snapshot(const std::string& json) {
         const ConfigValidationResult manifest_validation =
             validate_binding_manifest(package.manifest_json);
         if (!manifest_validation.ok) {
-            json_decref(root);
             result.error = "bindings snapshot manifest is invalid";
             return result;
         }
@@ -667,14 +576,12 @@ BindingSnapshotParseResult parse_bindings_snapshot(const std::string& json) {
             !snapshot_list(entry, "stdio", &request.stdio) ||
             !snapshot_list(entry, "profiles", &profiles) ||
             !snapshot_list(entry, "modules", &modules)) {
-            json_decref(root);
             result.error = "bindings snapshot list is invalid";
             return result;
         }
 
         json_t* secret_array = json_object_get(entry, "secrets");
         if (!json_is_array(secret_array)) {
-            json_decref(root);
             result.error = "bindings snapshot secrets are invalid";
             return result;
         }
@@ -683,7 +590,6 @@ BindingSnapshotParseResult parse_bindings_snapshot(const std::string& json) {
         json_t* pair = nullptr;
         json_array_foreach(secret_array, pair_index, pair) {
             if (!json_is_array(pair) || json_array_size(pair) != 3) {
-                json_decref(root);
                 result.error = "bindings snapshot secrets are invalid";
                 return result;
             }
@@ -693,7 +599,6 @@ BindingSnapshotParseResult parse_bindings_snapshot(const std::string& json) {
             json_t* revision = json_array_get(pair, 2);
             if (!json_is_string(public_name) || !json_is_string(key_id) ||
                 !json_is_string(revision)) {
-                json_decref(root);
                 result.error = "bindings snapshot secrets are invalid";
                 return result;
             }
@@ -702,24 +607,18 @@ BindingSnapshotParseResult parse_bindings_snapshot(const std::string& json) {
             secret.opaque_revision.assign(json_string_value(revision),
                                           json_string_length(revision));
             if (secret.opaque_revision.empty() || !secret_names.insert(secret.name).second) {
-                json_decref(root);
                 result.error = "bindings snapshot secrets are invalid";
                 return result;
             }
             request.secrets.push_back(std::move(secret));
         }
 
-        json_t* config = nullptr;
+        UniqueJson config;
         if (!canonical_config(request.config_json, &config) ||
-            !validate_snapshot_request(request, config)) {
-            if (config != nullptr) {
-                json_decref(config);
-            }
-            json_decref(root);
+            !validate_snapshot_request(request, config.get())) {
             result.error = "bindings snapshot request is invalid";
             return result;
         }
-        json_decref(config);
 
         package.manifest_digest = compute_binding_manifest_digest(package.manifest_json);
         package.source_digest = sha256_hex(std::span<const std::uint8_t>(
@@ -729,7 +628,7 @@ BindingSnapshotParseResult parse_bindings_snapshot(const std::string& json) {
         committed_profiles.push_back(std::move(profiles));
         committed_modules.push_back(std::move(modules));
     }
-    json_decref(root);
+    root.reset();
 
     BindingCompileResult compiled = compile_effective_bindings(registry, requests);
     if (!compiled.ok || compiled.bindings.size() != committed_profiles.size()) {
@@ -977,16 +876,14 @@ BindingCompileResult compile_effective_bindings(const BindingRegistrySnapshot& r
     result.ok = false;
 
     // Every declared id must exist exactly once in the registry snapshot.
-    std::vector<std::string> declared;
+    std::unordered_set<std::string> declared;
+    declared.reserve(requests.size());
     for (const AppBindingRequest& request : requests) {
-        if (!std::binary_search(declared.begin(), declared.end(), request.id)) {
-            declared.push_back(request.id);
-        } else {
+        if (!declared.insert(request.id).second) {
             result.error = "duplicate binding declaration: " + request.id;
             return result;
         }
     }
-    std::sort(declared.begin(), declared.end());
 
     std::vector<EffectiveBinding> effective;
     effective.reserve(requests.size());

@@ -212,6 +212,21 @@ void test_subset_proofs_fail_closed() {
         const auto result = try_compile(request);
         require(!result.ok, "uninstalled binding was accepted");
     }
+    // Duplicate binding declaration in non-sorted request order (["zeta", "alpha", "zeta"]).
+    {
+        BindingRegistrySnapshot dup_registry;
+        dup_registry.packages.push_back(package("alpha", kManifest));
+        dup_registry.packages.push_back(package("zeta", kManifest));
+        AppBindingRequest zeta;
+        zeta.id = "zeta";
+        zeta.net_rules = {"127.0.0.1:27017"};
+        AppBindingRequest alpha;
+        alpha.id = "alpha";
+        alpha.net_rules = {"127.0.0.1:27017"};
+        const auto result = compile_effective_bindings(dup_registry, {zeta, alpha, zeta});
+        require(!result.ok && result.error == "duplicate binding declaration: zeta",
+                "unsorted duplicate binding declaration was not rejected: " + result.error);
+    }
 }
 
 void test_digest_sensitivity_and_immutability() {

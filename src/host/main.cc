@@ -41,11 +41,13 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <limits>
 #include <map>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace workerlet::host {
 
@@ -221,6 +223,15 @@ void print_version() {
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    std::vector<std::string> utf8_arg_storage;
+    std::vector<char*> utf8_argv;
+    if (!workerlet::win32::parse_wide_command_line_utf8(&utf8_arg_storage, &utf8_argv)) {
+        fail("cannot parse Windows command line");
+    }
+    argc = static_cast<int>(utf8_arg_storage.size());
+    argv = utf8_argv.data();
+#endif
     for (int index = 1; index < argc; ++index) {
         if (argv[index] != nullptr &&
             (std::strcmp(argv[index], "--help") == 0 || std::strcmp(argv[index], "-h") == 0)) {

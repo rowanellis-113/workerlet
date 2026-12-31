@@ -3,6 +3,7 @@
 #include "host/admin_api.h"
 
 #include "host/config.h"
+#include "host/json_codec.h"
 #include "host/managed_fs.h"
 #include "host/metrics.h"
 #include "host/safe_fd_read.h"
@@ -55,7 +56,7 @@ int create_cloexec_unix_socket() {
     if (handle == INVALID_SOCKET) {
         return -1;
     }
-    return _open_osfhandle(static_cast<intptr_t>(handle), _O_RDWR | _O_BINARY);
+    return workerlet::win32::wrap_socket_osfhandle(handle);
 #elif defined(__linux__) && defined(SOCK_CLOEXEC)
     return socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 #else
@@ -202,23 +203,18 @@ std::string operation_state_text(OperationState state) {
 bool parse_deploy_body(const std::string& body, std::string* application, std::string* version,
                        std::string* tenant) {
     json_error_t parse_error;
-    json_t* root = json_loadb(body.data(), body.size(), JSON_REJECT_DUPLICATES, &parse_error);
-    if (root == nullptr || !json_is_object(root) ||
-        (json_object_size(root) != 2 && json_object_size(root) != 3)) {
-        if (root) {
-            json_decref(root);
-        }
+    UniqueJson root(json_loadb(body.data(), body.size(), JSON_REJECT_DUPLICATES, &parse_error));
+    if (!root || !json_is_object(root.get()) ||
+        (json_object_size(root.get()) != 2 && json_object_size(root.get()) != 3)) {
         return false;
     }
-    json_t* app_json = json_object_get(root, "app");
-    json_t* version_json = json_object_get(root, "version");
-    json_t* tenant_json = json_object_get(root, "tenant");
+    json_t* app_json = json_object_get(root.get(), "app");
+    json_t* version_json = json_object_get(root.get(), "version");
+    json_t* tenant_json = json_object_get(root.get(), "tenant");
     if (!json_is_string(app_json) || !json_is_string(version_json)) {
-        json_decref(root);
         return false;
     }
-    if (json_object_size(root) == 3 && !json_is_string(tenant_json)) {
-        json_decref(root);
+    if (json_object_size(root.get()) == 3 && !json_is_string(tenant_json)) {
         return false;
     }
     application->assign(json_string_value(app_json), json_string_length(app_json));
@@ -228,7 +224,6 @@ bool parse_deploy_body(const std::string& body, std::string* application, std::s
     } else {
         *tenant = *application;
     }
-    json_decref(root);
     return valid_tenant_id(*application) && valid_version_id(*version) && valid_tenant_id(*tenant);
 }
 
@@ -518,7 +513,7 @@ bool verify_socket_parent(const std::string& path) {
 bool remove_stale_socket(const std::string& path) {
 #if defined(_WIN32)
     std::wstring wide_path;
-    if (!utf8_to_wide(path, &wide_path)) {
+    if (!workerlet::win32::utf8_to_wide(path, &wide_path)) {
         return false;
     }
     // Verify the existing path is genuinely a Host-owned AF_UNIX socket
@@ -656,7 +651,7 @@ bool open_admin_listener(const AdminSocketOptions& options, int* listener, std::
     std::wstring wide_sock_path;
     bool verified_af_unix = false;
     bool sock_acl_ok = false;
-    if (utf8_to_wide(options.path, &wide_sock_path)) {
+    if (workerlet::win32::utf8_to_wide(options.path, &wide_sock_path)) {
         HANDLE h_sock =
             CreateFileW(wide_sock_path.c_str(), FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC,
                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,

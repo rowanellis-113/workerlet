@@ -54,6 +54,9 @@ if(WORKERLET_BUILD_HOST)
     workerlet_add_cc_test(test-host-safe-fd-read CXX_STD 20 SOURCES tests/test_host_safe_fd_read.cc LIBS
         workerlet_host_core)
     workerlet_register_test(host_safe_fd_read COMMAND test-host-safe-fd-read)
+    workerlet_add_cc_test(test-ws-codec CXX_STD 20 SOURCES tests/test_ws_codec.cc LIBS
+        workerlet_host_core)
+    workerlet_register_test(ws_codec COMMAND test-ws-codec)
     workerlet_add_cc_test(test-host-bytecode-attestation CXX_STD 20 SOURCES
         tests/test_host_bytecode_attestation.cc LIBS workerlet_host_core OpenSSL::Crypto)
     workerlet_register_test(host_bytecode_attestation COMMAND test-host-bytecode-attestation)
@@ -1758,7 +1761,7 @@ if(TARGET workerlet_host_core AND Boost_FOUND)
     workerlet_register_test(host_websocket_session_lifecycle TIMEOUT 15 LABELS
         "host;websocket;lifecycle" COMMAND test-host-websocket-session)
     workerlet_add_cc_test(test-host-dns-dialer CXX_STD 20 SOURCES tests/test_host_dns_dialer.cc LIBS
-        workerlet_host_core Boost::system)
+        workerlet_host_core Boost::system OpenSSL::SSL OpenSSL::Crypto)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_definitions(test-host-dns-dialer PRIVATE WORKERLET_TEST_WRAP_CONNECT=1)
         target_link_options(test-host-dns-dialer PRIVATE "LINKER:--wrap=connect")
@@ -1784,12 +1787,6 @@ if(WORKERLET_BUILD_WORKER)
             workerlet_jansson OpenSSL::Crypto DEPENDS workerlet-core)
         workerlet_register_test(host_worker_executor_contract TIMEOUT 40 COMMAND
             test-host-worker-executor $<TARGET_FILE:workerlet-core>)
-        workerlet_register_test(host_ipc_metrics_retirement TIMEOUT 40 LABELS "host;metrics;lifecycle"
-            COMMAND test-host-worker-executor $<TARGET_FILE:workerlet-core> --metrics-retirement)
-        workerlet_register_test(host_ipc_metrics_concurrency TIMEOUT 40 LABELS "host;metrics;lifecycle"
-            COMMAND test-host-worker-executor $<TARGET_FILE:workerlet-core> --metrics-concurrency)
-        workerlet_register_test(host_ipc_metrics_bank TIMEOUT 15 LABELS "host;metrics;unit" COMMAND
-            test-host-worker-executor $<TARGET_FILE:workerlet-core> --metrics-bank)
         workerlet_add_cc_test(test-inspector-preflush-shutdown NO_MAYBE_UNINIT CXX_STD 20 SOURCES
             tests/test_inspector_preflush_shutdown.cc LIBS workerlet_runtime workerlet_host_core
             Boost::system workerlet_jansson OpenSSL::Crypto)
@@ -1824,10 +1821,6 @@ if(WORKERLET_BUILD_WORKER)
             Boost::system workerlet_jansson OpenSSL::Crypto)
         workerlet_register_test(inspector_service_security TIMEOUT 15 LABELS
             "host;debugger;security;unit;regression" COMMAND test-inspector-service-security)
-        workerlet_add_cc_test(test-host-ipc-metrics-format CXX_STD 20 SOURCES
-            tests/test_ipc_metrics_format.cc LIBS workerlet_host_core workerlet_runtime)
-        workerlet_register_test(host_ipc_metrics_format TIMEOUT 15 LABELS "host;metrics;format" COMMAND
-            test-host-ipc-metrics-format)
         if(WORKERLET_HOST_TEST_NODE)
             set(WORKERLET_HOST_QUALIFICATION_WPT_ARGS)
             if(WORKERLET_WPT_ROOT)

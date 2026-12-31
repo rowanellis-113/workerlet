@@ -1034,18 +1034,7 @@ bool WorkerRuntime::load_binding_packages(std::string* error) {
 // The synthetic user facade: workerlet:binding/<id> resolves to a frozen
 // default export whose methods enqueue neutral-value calls.
 JSValue WorkerRuntime::rejected_promise(JSContext* ctx, JSValue error) {
-    JSValue resolving[2];
-    JSValue promise = JS_NewPromiseCapability(ctx, resolving);
-    if (JS_IsException(promise)) {
-        JS_FreeValue(ctx, error);
-        return promise;
-    }
-    JSValue ignored = JS_Call(ctx, resolving[1], JS_UNDEFINED, 1, &error);
-    JS_FreeValue(ctx, ignored);
-    JS_FreeValue(ctx, error);
-    JS_FreeValue(ctx, resolving[1]);
-    JS_FreeValue(ctx, resolving[0]);
-    return promise;
+    return workerlet::qjs::js_make_rejected_promise(ctx, error);
 }
 
 JSValue WorkerRuntime::build_binding_facade(JSContext* ctx, size_t table_index) {
@@ -1086,14 +1075,17 @@ int WorkerRuntime::binding_facade_init(JSContext* ctx, JSModuleDef* module) {
     if (self == NULL) {
         return -1;
     }
-    const JSAtom name_atom = JS_GetModuleName(ctx, module);
-    const char* name = JS_AtomToCString(ctx, name_atom);
-    if (name == NULL) {
+    workerlet::qjs::JsAtomGuard name_atom(ctx, JS_GetModuleName(ctx, module));
+    if (!name_atom.valid()) {
         return -1;
     }
-    const std::string module_name(name);
-    JS_FreeCString(ctx, name);
-    JS_FreeAtom(ctx, name_atom);
+    workerlet::qjs::JsCStringGuard name(ctx, name_atom.get());
+    if (!name) {
+        return -1;
+    }
+    const std::string module_name(name.get(), name.size());
+    name.reset();
+    name_atom.reset();
     if (module_name.compare(0, 18, "workerlet:binding/") != 0) {
         return -1;
     }
@@ -4309,13 +4301,21 @@ void WorkerRuntime::settle_binding_call_error(uint64_t call_id,
 JSValue WorkerRuntime::take_binding_exception(const BindingRuntimeMethodTable& table,
                                               const char* fallback) {
     JSContext* ctx = table.ctx;
-    JSValue exception = JS_GetException(ctx);
+    JSValue exception = JS_HasException(ctx) ? JS_GetException(ctx) : JS_UNDEFINED;
     if (!JS_IsUndefined(exception) && !JS_IsNull(exception)) {
         return exception;
     }
     JS_FreeValue(ctx, exception);
     JSValue error = JS_NewError(ctx);
-    JS_DefinePropertyValueStr(ctx, error, "message", JS_NewString(ctx, fallback), JS_PROP_C_W_E);
+    if (JS_IsException(error)) {
+        return JS_HasException(ctx) ? JS_GetException(ctx) : JS_UNDEFINED;
+    }
+    JSValue msg = JS_NewString(ctx, fallback);
+    if (JS_IsException(msg) ||
+        JS_DefinePropertyValueStr(ctx, error, "message", msg, JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, error);
+        return JS_HasException(ctx) ? JS_GetException(ctx) : JS_UNDEFINED;
+    }
     return error;
 }
 
@@ -4522,9 +4522,14 @@ void WorkerRuntime::pump_binding_calls() {
             auto mit = hit->second.method_fns.find(call.method);
             if (mit == hit->second.method_fns.end() || !JS_IsFunction(ctx, mit->second)) {
                 JSValue error = JS_NewError(ctx);
-                JS_DefinePropertyValueStr(ctx, error, "message",
-                                          JS_NewString(ctx, "binding method is unavailable"),
-                                          JS_PROP_C_W_E);
+                JSValue msg = JS_IsException(error)
+                                  ? JS_EXCEPTION
+                                  : JS_NewString(ctx, "binding method is unavailable");
+                if (JS_IsException(error) || JS_IsException(msg) ||
+                    JS_DefinePropertyValueStr(ctx, error, "message", msg, JS_PROP_C_W_E) < 0) {
+                    JS_FreeValue(ctx, error);
+                    error = take_binding_exception(table, "binding method is unavailable");
+                }
                 settle_binding_call_error(call_id, table, error);
                 continue;
             }
@@ -4540,9 +4545,14 @@ void WorkerRuntime::pump_binding_calls() {
             if (!JS_IsFunction(ctx, method)) {
                 JS_FreeValue(ctx, method);
                 JSValue error = JS_NewError(ctx);
-                JS_DefinePropertyValueStr(ctx, error, "message",
-                                          JS_NewString(ctx, "binding method is unavailable"),
-                                          JS_PROP_C_W_E);
+                JSValue msg = JS_IsException(error)
+                                  ? JS_EXCEPTION
+                                  : JS_NewString(ctx, "binding method is unavailable");
+                if (JS_IsException(error) || JS_IsException(msg) ||
+                    JS_DefinePropertyValueStr(ctx, error, "message", msg, JS_PROP_C_W_E) < 0) {
+                    JS_FreeValue(ctx, error);
+                    error = take_binding_exception(table, "binding method is unavailable");
+                }
                 settle_binding_call_error(call_id, table, error);
                 continue;
             }
@@ -4579,21 +4589,25 @@ void WorkerRuntime::pump_binding_calls() {
                                       take_binding_exception(table, "binding call setup failed"));
             continue;
         }
-        bool call_object_ok = JS_SetPropertyStr(ctx, call_object, "requestId",
-                                                JS_NewBigUint64(ctx, call.request_id)) >= 0 &&
-                              JS_SetPropertyStr(ctx, call_object, "deadline",
-                                                JS_NewBigUint64(ctx, call.deadline_ns)) >= 0;
-        if (!JS_IsUndefined(call.abort_controller)) {
-            JSValue signal = binding_abort_signal(table, call.abort_controller);
-            if (JS_IsException(signal)) {
-                JS_FreeValue(ctx, signal);
-                call_object_ok = false;
-            } else if (JS_SetPropertyStr(ctx, call_object, "signal", signal) < 0) {
+        bool call_object_ok =
+            JS_DefinePropertyValueStr(ctx, call_object, "requestId",
+                                      JS_NewBigUint64(ctx, call.request_id), JS_PROP_C_W_E) >= 0 &&
+            JS_DefinePropertyValueStr(ctx, call_object, "deadline",
+                                      JS_NewBigUint64(ctx, call.deadline_ns), JS_PROP_C_W_E) >= 0;
+        if (call_object_ok) {
+            if (!JS_IsUndefined(call.abort_controller)) {
+                JSValue signal = binding_abort_signal(table, call.abort_controller);
+                if (JS_IsException(signal)) {
+                    JS_FreeValue(ctx, signal);
+                    call_object_ok = false;
+                } else if (JS_DefinePropertyValueStr(ctx, call_object, "signal", signal,
+                                                     JS_PROP_C_W_E) < 0) {
+                    call_object_ok = false;
+                }
+            } else if (JS_DefinePropertyValueStr(ctx, call_object, "signal", JS_UNDEFINED,
+                                                 JS_PROP_C_W_E) < 0) {
                 call_object_ok = false;
             }
-        } else {
-            call_object_ok =
-                JS_SetPropertyStr(ctx, call_object, "signal", JS_UNDEFINED) >= 0 && call_object_ok;
         }
         call_object_ok = call_object_ok && JS_FreezeObject(ctx, call_object) >= 0;
         if (!call_object_ok) {

@@ -119,17 +119,6 @@ bool normalize_windows_fs_path(const std::string& input, std::string* normalized
     return true;
 }
 
-std::wstring windows_fs_wide(const std::string& utf8) {
-    const int size =
-        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.c_str(), -1, nullptr, 0);
-    if (size <= 0) {
-        return {};
-    }
-    std::wstring wide(static_cast<std::size_t>(size - 1), L'\0');
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.c_str(), -1, &wide[0], size);
-    return wide;
-}
-
 std::string windows_fs_utf8(const std::wstring& wide) {
     const int size =
         WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
@@ -150,8 +139,8 @@ int open_windows_read_path(const std::string& canonical_path, bool directory) {
         errno = EINVAL;
         return -1;
     }
-    std::wstring wide = windows_fs_wide(normalized);
-    if (wide.empty()) {
+    std::wstring wide;
+    if (!workerlet::win32::utf8_to_wide(normalized, &wide) || wide.empty()) {
         errno = EINVAL;
         return -1;
     }
@@ -356,13 +345,14 @@ WorkerRuntime::WorkerRuntime(int fd, int network_namespace_fd, int64_t borrowed_
       readable_stream_proto_(JS_UNDEFINED), wrapped_stream_get_reader_(JS_UNDEFINED),
       default_reader_proto_(JS_UNDEFINED), wrapped_reader_read_(JS_UNDEFINED),
       close_event_sources_(JS_UNDEFINED), clear_user_timing_scope_(JS_UNDEFINED),
-      atom_then_(JS_ATOM_NULL), atom_constructor_(JS_ATOM_NULL), atom_symbol_species_(JS_ATOM_NULL),
+      node_bootstrap_bridge_(JS_UNDEFINED), atom_then_(JS_ATOM_NULL),
+      atom_constructor_(JS_ATOM_NULL), atom_symbol_species_(JS_ATOM_NULL),
       atom_symbol_has_instance_(JS_ATOM_NULL), atom_done_(JS_ATOM_NULL), atom_value_(JS_ATOM_NULL),
       atom_read_(JS_ATOM_NULL), atom_get_reader_(JS_ATOM_NULL), atom_cancelled_(JS_ATOM_NULL),
       atom_response_reader_(JS_ATOM_NULL), stream_pump_class_id_(0), execution_context_class_id_(0),
       execution_context_proto_(JS_UNDEFINED), execution_context_ctor_(JS_UNDEFINED),
       module_worker_env_(JS_UNDEFINED), microtask_error_reporter_(JS_UNDEFINED),
-      next_token_generation_(0), current_token_(NULL), poisoned_(false), poison_reason_(NULL),
+      next_token_generation_(1), current_token_(NULL), poisoned_(false), poison_reason_(NULL),
       poison_started_ns_(0), poison_deadline_ns_(0), poison_triggers_(0),
       poison_exit_started_(false), reclaim_pending_(false), gc_skipped_since_settle_(false),
       pending_memory_metrics_(0), retained_refs_(0), interrupted_request_id_(0),
@@ -1142,10 +1132,13 @@ JSValue WorkerRuntime::js_current_timing_scope(JSContext* ctx, JSValueConst, int
     const bool mark_used = argc >= 1 && JS_ToBool(ctx, argv[0]) > 0;
     if (ctx == self->ctx_) {
         if (self->current_token_ != NULL) {
+            const uint64_t scope_gen = io_context_identity(self->current_token_) != 0
+                                           ? io_context_identity(self->current_token_)
+                                           : self->current_token_->generation;
             if (mark_used) {
                 self->current_token_->has_user_timing = true;
             }
-            return JS_NewFloat64(ctx, static_cast<double>(self->current_token_->generation));
+            return JS_NewFloat64(ctx, static_cast<double>(scope_gen));
         }
         if (mark_used) {
             self->top_level_has_user_timing_ = true;
@@ -1364,8 +1357,8 @@ bool WorkerRuntime::binding_path_allowed(const std::string& path) {
         const size_t end = normalized.find('/', pos);
         const std::string prefix = normalized.substr(0, end);
 #if defined(_WIN32)
-        const auto wide = windows_fs_wide(prefix);
-        if (wide.empty())
+        std::wstring wide;
+        if (!workerlet::win32::utf8_to_wide(prefix, &wide) || wide.empty())
             return false;
         const DWORD attrs = GetFileAttributesW(wide.c_str());
         if (attrs == INVALID_FILE_ATTRIBUTES) {
@@ -1705,6 +1698,7 @@ JSValue WorkerRuntime::js_install_bridge(JSContext* ctx, JSValueConst, int argc,
     JS_FreeValue(ctx, g_worker->wrapped_reader_read_);
     JS_FreeValue(ctx, g_worker->close_event_sources_);
     JS_FreeValue(ctx, g_worker->clear_user_timing_scope_);
+    JS_FreeValue(ctx, g_worker->node_bootstrap_bridge_);
     g_worker->fetch_channel_stream_flag_ = nullptr;
     if (g_worker->atom_then_ != JS_ATOM_NULL) {
         JS_FreeAtom(ctx, g_worker->atom_then_);
@@ -1772,6 +1766,7 @@ JSValue WorkerRuntime::js_install_bridge(JSContext* ctx, JSValueConst, int argc,
     g_worker->wrapped_reader_read_ = JS_UNDEFINED;
     g_worker->close_event_sources_ = JS_UNDEFINED;
     g_worker->clear_user_timing_scope_ = JS_UNDEFINED;
+    g_worker->node_bootstrap_bridge_ = JS_UNDEFINED;
     g_worker->atom_then_ = JS_NewAtomLen(ctx, "then", 4);
     g_worker->atom_constructor_ = JS_NewAtomLen(ctx, "constructor", 11);
     g_worker->atom_done_ = JS_NewAtomLen(ctx, "done", 4);
@@ -1794,6 +1789,9 @@ JSValue WorkerRuntime::js_install_bridge(JSContext* ctx, JSValueConst, int argc,
         load_field("fetchChannelStreamState", &g_worker->fetch_channel_stream_state_);
         load_field("closeEventSources", &g_worker->close_event_sources_);
         load_field("clearUserTimingScope", &g_worker->clear_user_timing_scope_);
+        if (g_worker->config_.nodejs_compat_enabled) {
+            load_field("nodeBootstrapBridge", &g_worker->node_bootstrap_bridge_);
+        }
         if (JS_IsObject(g_worker->fetch_channel_stream_state_)) {
             size_t flag_size = 0;
             uint8_t* ptr = JS_GetUint8Array(ctx, &flag_size, g_worker->fetch_channel_stream_state_);
@@ -2183,6 +2181,7 @@ void WorkerRuntime::free_bridge_functions() {
     JS_FreeValue(ctx_, wrapped_reader_read_);
     JS_FreeValue(ctx_, close_event_sources_);
     JS_FreeValue(ctx_, clear_user_timing_scope_);
+    JS_FreeValue(ctx_, node_bootstrap_bridge_);
     fetch_channel_stream_flag_ = nullptr;
     if (atom_then_ != JS_ATOM_NULL) {
         JS_FreeAtom(ctx_, atom_then_);
@@ -2261,7 +2260,14 @@ void WorkerRuntime::free_bridge_functions() {
     execution_context_ctor_ = JS_UNDEFINED;
     close_event_sources_ = JS_UNDEFINED;
     clear_user_timing_scope_ = JS_UNDEFINED;
+    node_bootstrap_bridge_ = JS_UNDEFINED;
     microtask_error_reporter_ = JS_UNDEFINED;
+}
+
+JSValue WorkerRuntime::take_node_bootstrap_bridge() {
+    JSValue bridge = node_bootstrap_bridge_;
+    node_bootstrap_bridge_ = JS_UNDEFINED;
+    return bridge;
 }
 
 bool WorkerRuntime::permission_from_name(const std::string& name,
@@ -3174,14 +3180,6 @@ int WorkerRuntime::fs_module_init(JSContext* ctx, JSModuleDef* module) {
 JSModuleDef* WorkerRuntime::module_load(JSContext* ctx, const char* name, void*,
                                         JSValueConst attributes) {
     (void)attributes;
-#ifdef WORKERLET_BENCHMARK_SQLITE_ONLY
-    if (name && std::strcmp(name, "workerlet:sqlite") == 0) {
-        return tjs_module_loader(ctx, "tjs:sqlite", NULL, attributes);
-    }
-    if (name && std::strcmp(name, "tjs:internal/core") == 0) {
-        return tjs_module_loader(ctx, name, NULL, attributes);
-    }
-#endif
     if (is_utility_module(name)) {
         JSModuleDef* module = tjs__load_builtin(ctx, utility_implementation_module(name));
         if (!module) {
@@ -3265,13 +3263,6 @@ char* WorkerRuntime::normalize_module(JSContext* ctx, const char* base_name, con
                                       void* opaque) {
     WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
     const std::string module = name ? name : "<unknown>";
-#ifdef WORKERLET_BENCHMARK_SQLITE_ONLY
-    if (module == "workerlet:sqlite" || module == "tjs:internal/core") {
-        self->emit_audit(WORKERLET_AUDIT_STAGE_MODULE, WORKERLET_AUDIT_ALLOW, 0, 0, module,
-                         "benchmark-only module", "specifier", module);
-        return js_strdup(ctx, module.c_str());
-    }
-#endif
     const bool trusted_utility_import =
         base_name && std::strcmp(base_name, "tjs:hashing") == 0 && module == "tjs:internal/core";
     if (trusted_utility_import) {
@@ -5690,12 +5681,32 @@ bool WorkerRuntime::map_borrowed_source(std::string* error) {
 #if defined(_WIN32)
     HANDLE handle = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(borrowed_source_handle_));
     borrowed_source_handle_ = -1;
+    void* writable_probe = MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, 0);
+    if (writable_probe != NULL) {
+        UnmapViewOfFile(writable_probe);
+        CloseHandle(handle);
+        if (error != nullptr) {
+            *error = "borrowed source handle must be read-only";
+        }
+        return false;
+    }
     void* view =
         MapViewOfFile(handle, FILE_MAP_READ, 0, 0, static_cast<SIZE_T>(borrowed_source_size_));
     CloseHandle(handle);
     if (view == nullptr) {
         if (error != nullptr) {
             *error = "MapViewOfFile failed";
+        }
+        return false;
+    }
+    MEMORY_BASIC_INFORMATION mbi;
+    std::memset(&mbi, 0, sizeof(mbi));
+    if (VirtualQuery(view, &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.State != MEM_COMMIT ||
+        mbi.Protect != PAGE_READONLY ||
+        mbi.RegionSize < static_cast<SIZE_T>(borrowed_source_size_)) {
+        UnmapViewOfFile(view);
+        if (error != nullptr) {
+            *error = "borrowed source mapping failed read-only commit verification";
         }
         return false;
     }
@@ -5781,7 +5792,15 @@ bool WorkerRuntime::preload_tls_ca_bundle(std::string* error) {
         h = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(tls_ca_handle_));
         tls_ca_handle_ = -1;
     } else {
-        h = CreateFileA(config_.tls_ca_bundle_path.c_str(), GENERIC_READ,
+        std::wstring wide_path;
+        if (!workerlet::win32::utf8_to_wide(config_.tls_ca_bundle_path, &wide_path) ||
+            wide_path.empty()) {
+            if (error != nullptr) {
+                *error = "invalid UTF-8 in TLS CA bundle path";
+            }
+            return false;
+        }
+        h = CreateFileW(wide_path.c_str(), GENERIC_READ,
                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                         FILE_ATTRIBUTE_NORMAL, NULL);
     }

@@ -116,6 +116,12 @@ p::Frame data(size_t count, bool start, bool end) {
     f.payload.resize(4 + count, 'x');
     return f;
 }
+bool blocked_writer(const p::Frame&, void*) { return false; }
+bool accepted_writer(const p::Frame&, void*) { return true; }
+bool capture_writer(const p::Frame& f, void* opaque) {
+    *static_cast<p::Frame*>(opaque) = f;
+    return true;
+}
 void owned_large_message_and_lease() {
     Pair pair;
     std::vector<uint8_t> source(150000);
@@ -131,12 +137,17 @@ void owned_large_message_and_lease() {
     p::Frame fragment;
     size_t fragments = 0;
     while (pair.worker.next_fragment(&fragment)) {
+        require(!pair.worker.transmit_fragment(blocked_writer, nullptr, &error),
+                "blocked writer refuses fragment");
         p::Frame retry;
         require(pair.worker.next_fragment(&retry) && retry.payload == fragment.payload &&
                     retry.flags == fragment.flags,
                 "WOULD_BLOCK peek leaves bytes, cursor and credit untouched");
-        require(pair.worker.commit_fragment(fragment, &error), "writer commits exact fragment");
-        require(pair.host.receive(fragment).accepted, "receiver accepts owned fragment");
+        p::Frame committed;
+        require(pair.worker.transmit_fragment(capture_writer, &committed, &error) &&
+                    committed.payload == fragment.payload && committed.flags == fragment.flags,
+                "writer commits exact fragment");
+        require(pair.host.receive(committed).accepted, "receiver accepts owned fragment");
         if (!(fragment.flags & p::kFlagEnd))
             require(pair.worker.send_reserved() == reserved,
                     "partial send retains allocation charge");
@@ -236,8 +247,10 @@ void native_forwarding_preserves_leases_and_retries() {
         require(p::load_u32_at(fragment.payload.data()) == 2 &&
                     !(fragment.flags & p::kFlagChanText),
                 "forward preserves binary type on its own output channel");
-        require(pair.worker.commit_fragment(fragment, &error) &&
-                    pair.host.receive(fragment).accepted,
+        p::Frame committed;
+        require(pair.worker.transmit_fragment(capture_writer, &committed, &error) &&
+                    committed.payload == fragment.payload && committed.flags == fragment.flags &&
+                    pair.host.receive(committed).accepted,
                 "forward commits exact leased chunks");
         p::ChannelCreditPayload credit;
         credit.channel_id = 2;
@@ -279,8 +292,7 @@ void native_forwarding_preserves_leases_and_retries() {
                 pressure.worker.send_reserved() == sending &&
                 pressure.worker.receive_reserved() == receiving,
             "busy output preserves the input lease for retry");
-    require(pressure.worker.next_fragment(&fragment) &&
-                pressure.worker.commit_fragment(fragment, &error) &&
+    require(pressure.worker.transmit_fragment(capture_writer, &fragment, &error) &&
                 pressure.host.receive(fragment).accepted,
             "busy output actually drains");
     pressure.host.take_message().reset();
@@ -377,9 +389,9 @@ void per_channel_queue_and_fairness() {
                 pair.worker.queue_message(2, bytes.data(), bytes.size(), false, &error),
             "two sends queue");
     p::Frame first, second;
-    require(pair.worker.next_fragment(&first) && pair.worker.commit_fragment(first, &error),
+    require(pair.worker.transmit_fragment(capture_writer, &first, &error),
             "first channel makes progress");
-    require(pair.worker.next_fragment(&second) && pair.worker.commit_fragment(second, &error),
+    require(pair.worker.transmit_fragment(capture_writer, &second, &error),
             "second channel makes progress");
     require(p::load_u32_at(first.payload.data()) == 1 && p::load_u32_at(second.payload.data()) == 2,
             "one channel cannot monopolize the fragment pump");
@@ -514,8 +526,6 @@ void half_close_releases_only_the_local_producer() {
     require(message && message->size() == 1,
             "peer message still reaches independent receive owner");
 }
-bool blocked_writer(const p::Frame&, void*) { return false; }
-bool accepted_writer(const p::Frame&, void*) { return true; }
 void writer_transaction_quarantine_and_close_receive() {
     Pair pair(4096, 1024, 4096);
     std::string error;

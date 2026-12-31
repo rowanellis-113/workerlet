@@ -127,7 +127,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0 (node24)
         with:
           path: ${{ runner.temp }}/workerlet-provider-cache
-          key: linux-x64-release-providers-v2-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
+          key: linux-x64-release-providers-v3-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
 
       - name: Build OpenSSL 3.5 and c-ares 1.34.9 for Release
         run: |
@@ -147,7 +147,7 @@ jobs:
             cd openssl-3.5.10
             python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
               --provider openssl --source "$PWD" | tee "${evidence}/openssl-source.json"
-            ./config --prefix=/opt/openssl35 --openssldir=/opt/openssl35 no-shared no-tests \
+            ./config --prefix=/opt/openssl35 --openssldir=/etc/ssl no-shared no-tests \
               no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 \
               no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 \
               no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-siphash \
@@ -569,7 +569,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0 (node24)
         with:
           path: ${{ runner.temp }}/workerlet-sanitizer-provider-cache
-          key: linux-x64-sanitizer-providers-${{ matrix.name }}-${{ matrix.compiler || 'gcc' }}-v2-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
+          key: linux-x64-sanitizer-providers-${{ matrix.name }}-${{ matrix.compiler || 'gcc' }}-v3-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
 
       - name: Build OpenSSL 3.5 and c-ares 1.34.9 for sanitizer targets
         run: |
@@ -601,7 +601,7 @@ jobs:
             python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
               --provider openssl --source "$PWD" | tee "${evidence}/openssl-source.json"
             CC="${compiler}" CFLAGS="${sanitizer_flags}" CXXFLAGS="${sanitizer_flags}" LDFLAGS="-fsanitize=${sanitizer}" \
-              ./config --prefix=/opt/openssl35 --openssldir=/opt/openssl35 no-shared no-tests no-asm \
+              ./config --prefix=/opt/openssl35 --openssldir=/etc/ssl no-shared no-tests no-asm \
                 no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 \
                 no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 \
                 no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-siphash \
@@ -729,25 +729,40 @@ jobs:
             --parallel ${{ matrix.ctest_parallel }} \
             -E '${{ matrix.ctest_exclude }}'
 
+      - name: Test npm packages in a nodejs_compat Worker under ASan
+        if: matrix.name == 'asan'
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:strict_string_checks=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: npm test -- --build-dir build-asan --workerd "$WORKERLET_WORKERD_REF"
+
       - name: Run C++-backed nodejs/node test/parallel buckets under ${{ matrix.name }}
-        if: matrix.name == 'asan' || matrix.name == 'ubsan'
+        if: matrix.name == 'asan' || matrix.name == 'ubsan' || matrix.name == 'tsan'
         env:
           NODE_TEST_DIRECTORY: ${{ runner.temp }}/node-test-src-${{ matrix.name }}
           ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:strict_string_checks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          TSAN_OPTIONS: halt_on_error=1
         run: |
           set -euo pipefail
           node tools/run-node-parallel-suite.mjs \
             --mode checkout \
             --node-root "${NODE_TEST_DIRECTORY}"
-          for mod in zlib crypto buffer async_hooks stream; do
+          if [ "${{ matrix.name }}" = "tsan" ]; then
+            buckets=(zlib crypto stream)
+            concurrency=1
+          else
+            buckets=(zlib crypto buffer async_hooks stream)
+            concurrency=2
+          fi
+          for mod in "${buckets[@]}"; do
             node tools/run-node-parallel-suite.mjs \
               --mode gate \
               --module "${mod}" \
               --node-root "${NODE_TEST_DIRECTORY}" \
               --build-dir "build-${{ matrix.name }}" \
               --strict-sandbox on \
-              --concurrency 2 \
+              --concurrency "${concurrency}" \
               --timeout 45000
           done
 
@@ -967,7 +982,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0 (node24)
         with:
           path: ${{ runner.temp }}/workerlet-macos-provider-cache
-          key: macos-arm64-providers-v2-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
+          key: macos-arm64-providers-v3-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
 
       - name: Build trimmed static OpenSSL 3.5.10 and c-ares 1.34.9 for macOS
         run: |
@@ -984,7 +999,7 @@ jobs:
             cd openssl-3.5.10
             python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
               --provider openssl --source "$PWD" | tee "${RUNNER_TEMP}/openssl-source.json"
-            ./config --prefix=/opt/openssl35 --openssldir=/opt/openssl35 no-shared no-tests \
+            ./config --prefix=/opt/openssl35 --openssldir=/etc/ssl no-shared no-tests \
               no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 \
               no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 \
               no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-siphash \
@@ -1289,7 +1304,7 @@ jobs:
           path: |
             ${{ runner.temp }}/workerlet-win-providers/prefix
             ${{ runner.temp }}/vcpkg-archives
-          key: win-x64-providers-v2-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
+          key: win-x64-providers-v3-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
 
       - name: Build trimmed static OpenSSL 3.5.10, c-ares 1.34.9, and Boost headers for Windows
         shell: pwsh
@@ -1360,7 +1375,7 @@ jobs:
             try {
               & $strawberryPerl Configure VC-WIN64A `
                 "--prefix=$prefix" `
-                "--openssldir=$prefix\ssl" `
+                "--openssldir=C:\Program Files\Common Files\SSL" `
                 no-shared no-tests no-apps no-docs no-asm `
                 no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 `
                 no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 `

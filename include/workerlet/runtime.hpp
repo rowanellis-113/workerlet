@@ -199,11 +199,22 @@ class CapabilityPolicyBuilder {
 class Error : public std::runtime_error {
   public:
     explicit Error(workerlet_result result)
-        : std::runtime_error(workerlet_result_string(result)), result_(result) {}
+        : std::runtime_error(format_message(result)), result_(result) {}
 
     workerlet_result result() const { return result_; }
 
   private:
+    static std::string format_message(workerlet_result result) {
+        const char* base = workerlet_result_string(result);
+        std::string message(base != NULL ? base : "unknown result");
+        const char* detail = workerlet_last_error();
+        if (detail != NULL && detail[0] != '\0') {
+            message += ": ";
+            message += detail;
+        }
+        return message;
+    }
+
     workerlet_result result_;
 };
 
@@ -247,6 +258,9 @@ class Worker {
     }
     workerlet_result cancel(uint32_t channel, uint32_t reason = WORKERLET_CANCEL_REASON_LOCAL) {
         return workerlet_worker_channel_cancel(handle_, channel, reason);
+    }
+    workerlet_result cancel_request(uint64_t request) {
+        return workerlet_worker_cancel(handle_, request);
     }
     workerlet_result confirm(uint32_t channel, uint64_t dial, uint32_t kind) {
         return workerlet_worker_channel_confirm(handle_, channel, dial, kind);

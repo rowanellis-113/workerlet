@@ -80,7 +80,7 @@ RUN set -eux; \
     cd "openssl-${OPENSSL_VERSION}"; \
     python3 /opt/provider-prep/tools/apply-native-provider-patches.py \
       --provider openssl --source "$PWD" > /tmp/openssl-source.json; \
-    ./config --prefix=/opt/workerlet-providers --openssldir=/opt/workerlet-providers --libdir=lib \
+    ./config --prefix=/opt/workerlet-providers --openssldir=/etc/ssl --libdir=lib \
       no-shared no-tests no-apps no-docs \
       no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 \
       no-sm2 no-sm3 no-bf no-cast no-des \

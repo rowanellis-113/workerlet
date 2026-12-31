@@ -10,6 +10,7 @@
 
 #include "host/binding_compile.h"
 #include "host/config.h"
+#include "host/json_codec.h"
 
 #include <jansson.h>
 
@@ -106,17 +107,15 @@ bool decode_worker_log_event(const workerlet_event& event, WorkerEvent* output,
         return false;
     }
     json_error_t json_error = {};
-    json_t* fields = json_loadb(log_extra.log_fields_json.data(), log_extra.log_fields_json.size(),
-                                JSON_REJECT_DUPLICATES | JSON_DECODE_ANY, &json_error);
-    if (fields == nullptr || !json_is_object(fields)) {
-        if (fields != nullptr) {
-            json_decref(fields);
-        }
+    UniqueJson fields(json_loadb(log_extra.log_fields_json.data(), log_extra.log_fields_json.size(),
+                                 JSON_REJECT_DUPLICATES | JSON_DECODE_ANY, &json_error));
+    if (!fields || !json_is_object(fields.get())) {
         *error = "invalid Binding log fields";
         return false;
     }
-    char* canonical_fields = json_dumps(fields, JSON_COMPACT | JSON_ENSURE_ASCII | JSON_SORT_KEYS);
-    json_decref(fields);
+    char* canonical_fields =
+        json_dumps(fields.get(), JSON_COMPACT | JSON_ENSURE_ASCII | JSON_SORT_KEYS);
+    fields.reset();
     if (canonical_fields == nullptr) {
         *error = "cannot canonicalize Binding log fields";
         return false;
@@ -294,10 +293,8 @@ void WorkerExecutor::stop_and_join() {
     if (worker_thread_.joinable()) {
         worker_thread_.join();
     }
-#ifdef WORKERLET_HOST_NETWORKING
     if (outbound_)
         outbound_->stop_and_join();
-#endif
 }
 
 bool WorkerExecutor::submit(Command command) { return submit_command(std::move(command), false); }
@@ -752,22 +749,7 @@ void WorkerExecutor::set_metrics_enabled(bool enabled) {
 
 workerlet_worker* WorkerExecutor::worker() const {
     std::unique_lock<std::mutex> lock(mutex_);
-    // This accessor only observes publication. A diagnostic reader must
-    // use snapshot_client_metrics(), which holds the owner lock through
-    // the actual reads instead of borrowing this pointer.
     return destroying_ ? nullptr : worker_;
-}
-
-bool WorkerExecutor::snapshot_client_metrics(workerlet::ClientIpcMetrics* metrics) {
-    if (metrics == nullptr) {
-        return false;
-    }
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (worker_ != nullptr && !destroying_) {
-        return workerlet::client_ipc_metrics_snapshot(worker_, metrics);
-    }
-    return final_client_metrics_valid_ &&
-           workerlet::client_ipc_metrics_drain(&final_client_metrics_, metrics);
 }
 
 workerlet::WorkerExitStatus WorkerExecutor::exit_status() const {
@@ -1038,22 +1020,16 @@ void WorkerExecutor::worker_thread_main() {
     }
 
 worker_exit:
-#ifdef WORKERLET_HOST_NETWORKING
     if (outbound_)
         outbound_->request_stop();
-#endif
     // The worker thread remains the sole owner up to and including the
     // blocking destroy (§8.1: workerlet_worker_destroy runs only on the
-    // owner/reaper thread). Snapshot and unpublication share the same
-    // lock. The abortive destroy only closes/signals/reaps: every IPC
-    // increment has happened before this final transfer.
+    // owner/reaper thread).
     workerlet_worker* retired_worker = nullptr;
     {
         std::unique_lock<std::mutex> lock(mutex_);
         destroying_ = true;
         retired_worker = worker_;
-        final_client_metrics_valid_ =
-            workerlet::client_ipc_metrics_snapshot(retired_worker, &final_client_metrics_);
         worker_ = nullptr;
         // A worker that died mid-probe leaves no verdict: the supervisor
         // sees in_flight=false/complete=false and treats the probe as
@@ -1598,6 +1574,12 @@ bool WorkerExecutor::execute_command(Command& command) {
 bool WorkerExecutor::batch_flush(std::size_t* flushed_bytes) {
     const workerlet_result result = workerlet::client_flush_nonblocking(worker_, flushed_bytes);
     ipc_write_pending_ = result == WORKERLET_WOULD_BLOCK;
+    if (metrics_enabled_.load(std::memory_order_relaxed)) {
+        metrics_.flush_calls.fetch_add(1, std::memory_order_relaxed);
+        if (result == WORKERLET_WOULD_BLOCK) {
+            metrics_.flush_eagain.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     if (result == WORKERLET_OK || result == WORKERLET_WOULD_BLOCK) {
         // WOULD_BLOCK is fine — the frames are in the worker's input buffer;
         // the next batch's poll/wait will drain and flush more.
@@ -1842,7 +1824,6 @@ bool WorkerExecutor::handle_worker_protocol_event(const workerlet_event& event) 
         return true;
     }
     case WORKERLET_EVENT_CHANNEL_DIAL: {
-#ifdef WORKERLET_HOST_NETWORKING
         if (!outbound_) {
             workerlet::EgressPolicy authority;
             if (!workerlet::client_egress_snapshot(worker_, &authority))
@@ -1858,7 +1839,6 @@ bool WorkerExecutor::handle_worker_protocol_event(const workerlet_event& event) 
                 },
                 std::move(options));
         }
-#endif
         workerlet::protocol::ChannelOpenPayload open;
         std::string error;
         if (!workerlet::protocol::decode_channel_open(event.payload.data, event.payload.size, &open,
@@ -1900,15 +1880,6 @@ bool WorkerExecutor::handle_worker_protocol_event(const workerlet_event& event) 
                 return execute_command(rejected);
             }
         }
-#ifndef WORKERLET_HOST_NETWORKING
-        Command rejected;
-        rejected.type = CommandType::kDialReject;
-        rejected.dial_id = open.dial_id;
-        rejected.channel_flags = 8;
-        rejected.ensure_channel_extra().close_reason = "Host WebSocket networking is unavailable";
-        if (!execute_command(rejected))
-            return false;
-#endif
         queue_worker_event(std::move(output));
         refresh_channels();
         return true;
@@ -1995,16 +1966,6 @@ bool WorkerExecutor::handle_worker_protocol_event(const workerlet_event& event) 
                 }
             }
         }
-#ifndef WORKERLET_HOST_NETWORKING
-        if (output.outbound && event.type == WORKERLET_EVENT_CHANNEL_CANCEL && !view.channel_id) {
-            Command confirmation;
-            confirmation.type = CommandType::kChannelConfirm;
-            confirmation.dial_id = view.dial_id;
-            confirmation.channel_flags = 1;
-            if (!execute_command(confirmation))
-                return false;
-        }
-#endif
         refresh_channels();
         if (batching_events_) {
             batch_saw_activity_ = true;
@@ -2233,13 +2194,12 @@ bool WorkerExecutor::push_event_locked(WorkerEvent&& event) {
 
 void WorkerExecutor::queue_worker_event(WorkerEvent event) {
     if (event.outbound) {
-#ifdef WORKERLET_HOST_NETWORKING
-        if (outbound_)
+        if (outbound_) {
             outbound_->post(std::move(event));
-#else
-        std::unique_lock<std::mutex> lock(mutex_);
-        channel_event_bytes_ -= event.channel_charge;
-#endif
+        } else if (event.channel_charge != 0) {
+            std::unique_lock<std::mutex> lock(mutex_);
+            channel_event_bytes_ -= event.channel_charge;
+        }
         return;
     }
     if (batching_events_) {

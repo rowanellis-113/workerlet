@@ -73,7 +73,14 @@ defineLazyGlobal(
   },
   false,
 );
-defineLazyGlobal('URLPattern', () => require('urlpattern-polyfill').URLPattern, true);
+let intrinsicURLPattern;
+const getIntrinsicURLPattern = () => {
+  if (intrinsicURLPattern === undefined) {
+    intrinsicURLPattern = require('urlpattern-polyfill').URLPattern;
+  }
+  return intrinsicURLPattern;
+};
+defineLazyGlobal('URLPattern', getIntrinsicURLPattern, true);
 defineLazyGlobal('WebAssembly', () => require('./wasm.js').WebAssembly, true);
 for (const name of [
   'ReadableStream',
@@ -194,14 +201,22 @@ Object.defineProperties(globalThis, {
 const nativePerformance = globalThis.performance;
 const intrinsicStructuredClone = globalThis.structuredClone;
 const intrinsicCurrentTimingScope = core.workerletCurrentTimingScope;
-const timingScopes = new Map();
-const timingMapGet = Map.prototype.get;
-const timingMapSet = Map.prototype.set;
-const timingMapDelete = Map.prototype.delete;
-const timingMapKeys = Map.prototype.keys;
-const timingMapSizeGet = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
+const IntrinsicMap = Map;
+const IntrinsicArraySlice = Array.prototype.slice;
+const IntrinsicArrayPush = Array.prototype.push;
+const IntrinsicArrayShift = Array.prototype.shift;
+const IntrinsicStringRepeat = String.prototype.repeat;
+const timingScopes = new IntrinsicMap();
+const timingMapGet = IntrinsicMap.prototype.get;
+const timingMapSet = IntrinsicMap.prototype.set;
+const timingMapHas = IntrinsicMap.prototype.has;
+const timingMapDelete = IntrinsicMap.prototype.delete;
+const timingMapKeys = IntrinsicMap.prototype.keys;
+const timingMapSizeGet = Object.getOwnPropertyDescriptor(IntrinsicMap.prototype, 'size').get;
 const MAX_USER_TIMING_ENTRIES = 256;
 const MAX_USER_TIMING_SCOPES = 4096;
+const MAX_CONSOLE_GROUP_DEPTH = 64;
+const MAX_CONSOLE_SCOPE_KEYS = 1024;
 
 const kInternalPerformanceEntry = Symbol('kInternalPerformanceEntry');
 const kInternalPerformanceMeasure = Symbol('kInternalPerformanceMeasure');
@@ -250,11 +265,22 @@ class PerformanceEntry {
   }
 
   static {
-    readEntryFields = (entry) => ({
-      name: entry.#name,
-      entryType: entry.#entryType,
-      startTime: entry.#startTime,
-    });
+    readEntryFields = (entry) => {
+      if (entry !== null && typeof entry === 'object' && #name in entry) {
+        return {
+          name: entry.#name,
+          entryType: entry.#entryType,
+          startTime: entry.#startTime,
+          duration: entry.#duration,
+        };
+      }
+      return {
+        name: entry.name,
+        entryType: entry.entryType,
+        startTime: entry.startTime,
+        duration: entry.duration,
+      };
+    };
   }
 }
 
@@ -344,42 +370,68 @@ Object.defineProperty(PerformanceMeasure.prototype, Symbol.toStringTag, {
   value: 'PerformanceMeasure',
 });
 
-const getActiveTimingEntries = (createIfMissing) => {
+const getTimingScopeState = (createIfMissing) => {
+  const create = Boolean(createIfMissing);
   const scopeId =
-    typeof intrinsicCurrentTimingScope === 'function'
-      ? intrinsicCurrentTimingScope(createIfMissing)
-      : 0;
-  let entries = timingMapGet.call(timingScopes, scopeId);
-  if (entries === undefined && createIfMissing) {
+    typeof intrinsicCurrentTimingScope === 'function' ? intrinsicCurrentTimingScope(create) : 0;
+  let state = timingMapGet.call(timingScopes, scopeId);
+  if (state === undefined && create) {
     if (timingMapSizeGet.call(timingScopes) >= MAX_USER_TIMING_SCOPES) {
       const oldestKey = timingMapKeys.call(timingScopes).next().value;
       if (oldestKey !== undefined) {
         timingMapDelete.call(timingScopes, oldestKey);
       }
     }
-    entries = [];
-    timingMapSet.call(timingScopes, scopeId, entries);
+    state = {
+      __proto__: null,
+      entries: [],
+      head: 0,
+      observers: null,
+      counts: null,
+      timers: null,
+      groupDepth: 0,
+    };
+    timingMapSet.call(timingScopes, scopeId, state);
   }
-  return entries;
+  return state;
 };
 
 const clearUserTimingScope = (scopeId) => {
+  const state = timingMapGet.call(timingScopes, scopeId);
+  if (state !== undefined && state.observers !== null) {
+    for (const obs of state.observers) {
+      if (obs && typeof obs === 'object') {
+        obs._connected = false;
+        if (Array.isArray(obs._pending)) {
+          obs._pending.length = 0;
+        }
+      }
+    }
+    state.observers = null;
+  }
   timingMapDelete.call(timingScopes, scopeId);
 };
 
 const recordTimingEntry = (entry) => {
-  const entries = getActiveTimingEntries(true);
-  if (entries.length >= MAX_USER_TIMING_ENTRIES) {
-    entries.shift();
+  const state = getTimingScopeState(true);
+  if (state.head > 0) {
+    state.entries = IntrinsicArraySlice.call(state.entries, state.head);
+    state.head = 0;
   }
-  entries.push(entry);
+  if (state.entries.length >= MAX_USER_TIMING_ENTRIES) {
+    IntrinsicArrayShift.call(state.entries);
+  }
+  IntrinsicArrayPush.call(state.entries, entry);
 };
 
 const resolveMarkTimestamp = (markName) => {
-  const entries = getActiveTimingEntries(false);
-  if (entries !== undefined) {
-    for (let i = entries.length - 1; i >= 0; i -= 1) {
-      const fields = readEntryFields(entries[i]);
+  const state = getTimingScopeState(false);
+  if (state !== undefined) {
+    const entries = state.entries;
+    for (let i = entries.length - 1; i >= state.head; i -= 1) {
+      const entry = entries[i];
+      if (entry === undefined) continue;
+      const fields = readEntryFields(entry);
       if (fields.entryType === 'mark' && fields.name === markName) {
         return fields.startTime;
       }
@@ -548,14 +600,16 @@ class Performance {
     if (this !== performanceObject) {
       throw new TypeError('Illegal invocation');
     }
-    const entries = getActiveTimingEntries(false);
-    if (entries === undefined || entries.length === 0) {
+    const state = getTimingScopeState(false);
+    if (state === undefined || state.entries.length <= state.head) {
       return;
     }
+    const entries = state.entries;
     const targetName = markName === undefined ? undefined : String(markName);
     let writeIdx = 0;
-    for (let i = 0; i < entries.length; i += 1) {
+    for (let i = state.head; i < entries.length; i += 1) {
       const entry = entries[i];
+      if (entry === undefined) continue;
       const fields = readEntryFields(entry);
       const remove =
         fields.entryType === 'mark' && (targetName === undefined || fields.name === targetName);
@@ -565,20 +619,23 @@ class Performance {
       }
     }
     entries.length = writeIdx;
+    state.head = 0;
   }
 
   clearMeasures(measureName = undefined) {
     if (this !== performanceObject) {
       throw new TypeError('Illegal invocation');
     }
-    const entries = getActiveTimingEntries(false);
-    if (entries === undefined || entries.length === 0) {
+    const state = getTimingScopeState(false);
+    if (state === undefined || state.entries.length <= state.head) {
       return;
     }
+    const entries = state.entries;
     const targetName = measureName === undefined ? undefined : String(measureName);
     let writeIdx = 0;
-    for (let i = 0; i < entries.length; i += 1) {
+    for (let i = state.head; i < entries.length; i += 1) {
       const entry = entries[i];
+      if (entry === undefined) continue;
       const fields = readEntryFields(entry);
       const remove =
         fields.entryType === 'measure' && (targetName === undefined || fields.name === targetName);
@@ -588,17 +645,25 @@ class Performance {
       }
     }
     entries.length = writeIdx;
+    state.head = 0;
   }
 
   getEntries() {
     if (this !== performanceObject) {
       throw new TypeError('Illegal invocation');
     }
-    const entries = getActiveTimingEntries(false);
-    if (entries === undefined || entries.length === 0) {
+    const state = getTimingScopeState(false);
+    if (state === undefined || state.entries.length <= state.head) {
       return [];
     }
-    return [...entries].sort((a, b) => readEntryFields(a).startTime - readEntryFields(b).startTime);
+    const out = [];
+    const entries = state.entries;
+    for (let i = state.head; i < entries.length; i += 1) {
+      if (entries[i] !== undefined) {
+        out.push(entries[i]);
+      }
+    }
+    return out.sort((a, b) => readEntryFields(a).startTime - readEntryFields(b).startTime);
   }
 
   getEntriesByType(type) {
@@ -611,14 +676,16 @@ class Performance {
       );
     }
     const targetType = String(type);
-    const entries = getActiveTimingEntries(false);
-    if (entries === undefined || entries.length === 0) {
+    const state = getTimingScopeState(false);
+    if (state === undefined || state.entries.length <= state.head) {
       return [];
     }
     const filtered = [];
-    for (let i = 0; i < entries.length; i += 1) {
-      if (readEntryFields(entries[i]).entryType === targetType) {
-        filtered.push(entries[i]);
+    const entries = state.entries;
+    for (let i = state.head; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (entry !== undefined && readEntryFields(entry).entryType === targetType) {
+        filtered.push(entry);
       }
     }
     return filtered.sort((a, b) => readEntryFields(a).startTime - readEntryFields(b).startTime);
@@ -635,18 +702,21 @@ class Performance {
     }
     const targetName = String(name);
     const targetType = type === undefined ? undefined : String(type);
-    const entries = getActiveTimingEntries(false);
-    if (entries === undefined || entries.length === 0) {
+    const state = getTimingScopeState(false);
+    if (state === undefined || state.entries.length <= state.head) {
       return [];
     }
     const filtered = [];
-    for (let i = 0; i < entries.length; i += 1) {
-      const fields = readEntryFields(entries[i]);
+    const entries = state.entries;
+    for (let i = state.head; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (entry === undefined) continue;
+      const fields = readEntryFields(entry);
       if (
         fields.name === targetName &&
         (targetType === undefined || fields.entryType === targetType)
       ) {
-        filtered.push(entries[i]);
+        filtered.push(entry);
       }
     }
     return filtered.sort((a, b) => readEntryFields(a).startTime - readEntryFields(b).startTime);
@@ -1023,12 +1093,25 @@ const formatConsoleArgs = (args) => {
 
 const consolePrototype = Object.create(Object.prototype);
 const consoleObject = Object.create(consolePrototype);
-const consoleCounts = new Map();
-const consoleTimers = new Map();
-let consoleGroupDepth = 0;
+
+const getConsoleIndent = () => {
+  const state = getTimingScopeState(false);
+  const depth = state !== undefined ? state.groupDepth : 0;
+  return depth > 0 ? IntrinsicStringRepeat.call('  ', depth) : '';
+};
+
+const setBoundedScopeMapEntry = (map, key, value) => {
+  if (!timingMapHas.call(map, key) && timingMapSizeGet.call(map) >= MAX_CONSOLE_SCOPE_KEYS) {
+    const oldestKey = timingMapKeys.call(map).next().value;
+    if (oldestKey !== undefined) {
+      timingMapDelete.call(map, oldestKey);
+    }
+  }
+  timingMapSet.call(map, key, value);
+};
 
 const emitConsole = (level, values) => {
-  const prefix = '  '.repeat(consoleGroupDepth);
+  const prefix = getConsoleIndent();
   core.workerletLog(level, prefix + formatConsoleArgs(values));
 };
 
@@ -1060,80 +1143,110 @@ defineConsoleMethod('assert', (condition = false, ...values) => {
   }
 });
 defineConsoleMethod('clear', () => {
-  consoleGroupDepth = 0;
+  const state = getTimingScopeState(false);
+  if (state !== undefined) {
+    state.groupDepth = 0;
+  }
   emitConsole('clear', []);
 });
 defineConsoleMethod('count', (label = 'default') => {
   label = String(label);
-  const count = (consoleCounts.get(label) ?? 0) + 1;
-  consoleCounts.set(label, count);
+  const state = getTimingScopeState(true);
+  let counts = state.counts;
+  if (counts === null) {
+    counts = new IntrinsicMap();
+    state.counts = counts;
+  }
+  const count = (timingMapGet.call(counts, label) ?? 0) + 1;
+  setBoundedScopeMapEntry(counts, label, count);
   emitConsole('log', [`${label}: ${count}`]);
 });
 defineConsoleMethod('countReset', (label = 'default') => {
   label = String(label);
-  if (!consoleCounts.delete(label)) {
+  const state = getTimingScopeState(false);
+  const counts = state !== undefined ? state.counts : null;
+  if (counts === null || !timingMapDelete.call(counts, label)) {
     emitConsole('warn', [`countReset: No counter named ${label}`]);
   }
 });
 defineConsoleMethod('dir', (item, _options) => {
-  const prefix = '  '.repeat(consoleGroupDepth);
+  const prefix = getConsoleIndent();
   core.workerletLog('log', prefix + formatLogValue(item));
 });
 defineConsoleMethod('dirxml', (...values) => {
   emitConsole('log', values);
 });
-defineConsoleMethod('group', (...values) => {
+const enterConsoleGroup = (values) => {
   if (values.length > 0) {
     emitConsole('log', values);
   }
-  consoleGroupDepth += 1;
+  const state = getTimingScopeState(true);
+  if (state.groupDepth < MAX_CONSOLE_GROUP_DEPTH) {
+    state.groupDepth += 1;
+  }
+};
+defineConsoleMethod('group', (...values) => {
+  enterConsoleGroup(values);
 });
 defineConsoleMethod('groupCollapsed', (...values) => {
-  consoleObject.group(...values);
+  enterConsoleGroup(values);
 });
 defineConsoleMethod('groupEnd', () => {
-  consoleGroupDepth = Math.max(0, consoleGroupDepth - 1);
+  const state = getTimingScopeState(false);
+  if (state !== undefined && state.groupDepth > 0) {
+    state.groupDepth -= 1;
+  }
 });
 defineConsoleMethod('table', (data, properties) => {
   if (properties !== undefined && !Array.isArray(properties)) {
     throw new TypeError('console.table properties must be an array');
   }
-  const prefix = '  '.repeat(consoleGroupDepth);
+  const prefix = getConsoleIndent();
   core.workerletLog('log', prefix + formatLogValue(data));
 });
 defineConsoleMethod('time', (label = 'default') => {
   label = String(label);
-  if (consoleTimers.has(label)) {
+  const state = getTimingScopeState(true);
+  let timers = state.timers;
+  if (timers === null) {
+    timers = new IntrinsicMap();
+    state.timers = timers;
+  }
+  if (timingMapHas.call(timers, label)) {
     emitConsole('warn', [`Timer ${label} already exists`]);
     return;
   }
-  consoleTimers.set(label, performance.now());
+  setBoundedScopeMapEntry(timers, label, nativePerformance.now());
 });
 defineConsoleMethod('timeLog', (label = 'default', ...values) => {
   label = String(label);
-  const start = consoleTimers.get(label);
+  const state = getTimingScopeState(false);
+  const timers = state !== undefined ? state.timers : null;
+  const start = timers !== null ? timingMapGet.call(timers, label) : undefined;
   if (start === undefined) {
     emitConsole('warn', [`timeLog: No such timer: ${label}`]);
     return;
   }
-  const prefix = '  '.repeat(consoleGroupDepth);
+  const prefix = getConsoleIndent();
   const suffix = values.length > 0 ? ` ${values.map(formatLogValue).join(' ')}` : '';
-  core.workerletLog('log', `${prefix}${label}: ${performance.now() - start}ms${suffix}`);
+  core.workerletLog('log', `${prefix}${label}: ${nativePerformance.now() - start}ms${suffix}`);
 });
 defineConsoleMethod('timeEnd', (label = 'default') => {
   label = String(label);
-  const start = consoleTimers.get(label);
+  const state = getTimingScopeState(false);
+  const timers = state !== undefined ? state.timers : null;
+  const start = timers !== null ? timingMapGet.call(timers, label) : undefined;
   if (start === undefined) {
     emitConsole('warn', [`timeEnd: No such timer: ${label}`]);
     return;
   }
-  consoleTimers.delete(label);
-  emitConsole('log', [`${label}: ${performance.now() - start}ms`]);
+  timingMapDelete.call(timers, label);
+  emitConsole('log', [`${label}: ${nativePerformance.now() - start}ms`]);
 });
 defineConsoleMethod('trace', (...values) => {
   const stack = new Error().stack;
   const formatted = formatConsoleArgs(values);
-  const prefix = '  '.repeat(consoleGroupDepth);
+  const prefix = getConsoleIndent();
   const header = formatted.length > 0 ? `Trace: ${formatted}` : 'Trace';
   core.workerletLog('error', `${prefix}${header}\n${stack}`);
 });
@@ -1760,6 +1873,13 @@ core.workerletInstallBridge(
       eventSourceModule?.closeEventSourcesForRequest(id);
     },
     clearUserTimingScope,
+    nodeBootstrapBridge: {
+      __proto__: null,
+      getStreamGlobal,
+      getIntrinsicURLPattern,
+      getTimingScopeState,
+      readEntryFields,
+    },
   },
 );
 let bridgeInstallCount = 0;

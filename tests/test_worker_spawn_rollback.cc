@@ -26,6 +26,7 @@ struct Fault {
 #if defined(_WIN32)
     HANDLE child = nullptr, witness = nullptr;
     bool asynchronous_applied = false, termination_ok = false;
+    bool create_w_seen = false, create_as_user_seen = false;
 #else
     pid_t child = -1;
 #endif
@@ -33,7 +34,7 @@ struct Fault {
 #if defined(_WIN32)
 std::thread terminator;
 #endif
-}
+} // namespace
 
 #if defined(_MSC_VER)
 #define ROLLBACK_NOINLINE __declspec(noinline)
@@ -72,8 +73,10 @@ ROLLBACK_NOINLINE void* operator new[](std::size_t size, const std::nothrow_t& t
 }
 ROLLBACK_NOINLINE void operator delete(void* value) noexcept { std::free(value); }
 ROLLBACK_NOINLINE void operator delete[](void* value) noexcept { std::free(value); }
+#if __cplusplus >= 201402L || defined(_MSC_VER)
 ROLLBACK_NOINLINE void operator delete(void* value, std::size_t) noexcept { std::free(value); }
 ROLLBACK_NOINLINE void operator delete[](void* value, std::size_t) noexcept { std::free(value); }
+#endif
 ROLLBACK_NOINLINE void operator delete(void* value, const std::nothrow_t&) noexcept {
     std::free(value);
 }
@@ -82,15 +85,14 @@ ROLLBACK_NOINLINE void operator delete[](void* value, const std::nothrow_t&) noe
 }
 
 #if defined(_WIN32)
-extern "C" BOOL WINAPI workerlet_test_rollback_create(LPCSTR app, LPSTR command,
-                                                      LPSECURITY_ATTRIBUTES process_attributes,
-                                                      LPSECURITY_ATTRIBUTES thread_attributes,
-                                                      BOOL inherit, DWORD flags, LPVOID environment,
-                                                      LPCSTR directory, LPSTARTUPINFOA startup,
-                                                      LPPROCESS_INFORMATION process) {
-    const BOOL created = CreateProcessA(app, command, process_attributes, thread_attributes,
-                                        inherit, flags, environment, directory, startup, process);
+namespace {
+BOOL arm_win32_child_witness(BOOL created, LPPROCESS_INFORMATION process, bool as_user) {
     if (created && fault.active) {
+        if (as_user) {
+            fault.create_as_user_seen = true;
+        } else {
+            fault.create_w_seen = true;
+        }
         fault.child = process->hProcess;
         if (!DuplicateHandle(
                 GetCurrentProcess(), process->hProcess, GetCurrentProcess(), &fault.witness,
@@ -104,6 +106,25 @@ extern "C" BOOL WINAPI workerlet_test_rollback_create(LPCSTR app, LPSTR command,
         fault.after_spawn = true;
     }
     return created;
+}
+} // namespace
+
+extern "C" BOOL WINAPI workerlet_test_rollback_create_w(
+    LPCWSTR app, LPWSTR command, LPSECURITY_ATTRIBUTES process_attributes,
+    LPSECURITY_ATTRIBUTES thread_attributes, BOOL inherit, DWORD flags, LPVOID environment,
+    LPCWSTR directory, LPSTARTUPINFOW startup, LPPROCESS_INFORMATION process) {
+    const BOOL created = CreateProcessW(app, command, process_attributes, thread_attributes,
+                                        inherit, flags, environment, directory, startup, process);
+    return arm_win32_child_witness(created, process, false);
+}
+extern "C" BOOL WINAPI workerlet_test_rollback_create_as_user_w(
+    HANDLE token, LPCWSTR app, LPWSTR command, LPSECURITY_ATTRIBUTES process_attributes,
+    LPSECURITY_ATTRIBUTES thread_attributes, BOOL inherit, DWORD flags, LPVOID environment,
+    LPCWSTR directory, LPSTARTUPINFOW startup, LPPROCESS_INFORMATION process) {
+    const BOOL created =
+        CreateProcessAsUserW(token, app, command, process_attributes, thread_attributes, inherit,
+                             flags, environment, directory, startup, process);
+    return arm_win32_child_witness(created, process, true);
 }
 extern "C" BOOL WINAPI workerlet_test_rollback_terminate(HANDLE child, UINT code) {
     if (!fault.active || child != fault.child)
@@ -256,7 +277,8 @@ unsigned descriptor_count() {
     return count;
 #endif
 }
-}
+} // namespace
+
 int main(int argc, char** argv) {
     if (argc != 3)
         return 2;
@@ -264,84 +286,117 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "FAIL: initial real healthy request\n");
         return 2;
     }
+#if defined(_WIN32) && !defined(WORKERLET_ASAN_BUILD) && !defined(__SANITIZE_ADDRESS__)
+    // Warm one-time Windows LSA/advapi32 restricted-token & CreateProcessAsUserW
+    // DLL caches before snapping baseline handle count so strict_sandbox=1
+    // handle leak assertions measure exact per-spawn handle rollback.
+    {
+        workerlet_worker_config warm_cfg;
+        workerlet_worker_config_init(&warm_cfg);
+        warm_cfg.worker_path = argv[2];
+        warm_cfg.process_memory_limit = 0;
+        warm_cfg.strict_sandbox = 1u;
+        workerlet_worker* warm_worker = nullptr;
+        if (workerlet_worker_spawn_ex(&warm_cfg, NULL, &warm_worker) != WORKERLET_OK ||
+            !warm_worker) {
+            std::fprintf(stderr, "FAIL: initial strict Windows spawn warm-up\n");
+            return 2;
+        }
+        workerlet_worker_destroy(warm_worker);
+    }
+#endif
     const unsigned before = descriptor_count();
     if (!before)
         return 2;
     bool passed = true;
-    for (unsigned mode = 0; mode < 3; ++mode) {
-#if defined(_WIN32)
-        const unsigned parameters[] = {0, 350};
-#else
-        const unsigned parameters[] = {0, 1, 3};
+    const uint8_t strict_modes[] = {
+        0u,
+#if !(defined(_WIN32) && (defined(WORKERLET_ASAN_BUILD) || defined(__SANITIZE_ADDRESS__)))
+        1u,
 #endif
-        for (unsigned parameter : parameters) {
-            fault = Fault{};
-            fault.active = true;
-            fault.mode = mode;
+    };
+    for (size_t si = 0; si < sizeof(strict_modes) / sizeof(strict_modes[0]); ++si) {
+        const uint8_t strict_sandbox = strict_modes[si];
+        for (unsigned mode = 0; mode < 3; ++mode) {
 #if defined(_WIN32)
-            fault.delay_ms = parameter;
+            const unsigned parameters[] = {0, 350};
 #else
-            fault.remaining = parameter;
+            const unsigned parameters[] = {0, 1, 3};
 #endif
-            workerlet_worker_config config;
-            workerlet_worker_config_init(&config);
-            config.worker_path = argv[2];
-            config.process_memory_limit = 0;
-            workerlet_worker* worker = reinterpret_cast<workerlet_worker*>(1);
-            const auto result = workerlet_worker_spawn_ex(&config, NULL, &worker);
-            fault.active = false;
-            fault.after_spawn = false;
-            fault.constructor = false;
-            const bool error =
-                result == (mode == 2 ? WORKERLET_INTERNAL_ERROR : WORKERLET_OUT_OF_MEMORY) &&
-                worker == nullptr && workerlet_last_error() &&
-                std::strlen(workerlet_last_error()) > 0;
-            bool completed = false, exact = false;
+            for (unsigned parameter : parameters) {
+                fault = Fault{};
+                fault.active = true;
+                fault.mode = mode;
 #if defined(_WIN32)
-            completed = fault.witness && WaitForSingleObject(fault.witness, 0) == WAIT_OBJECT_0;
-            if (terminator.joinable())
-                terminator.join();
-            exact =
-                fault.killed && fault.termination_ok && (!parameter || fault.asynchronous_applied);
-            if (fault.witness) {
-                if (WaitForSingleObject(fault.witness, 0) != WAIT_OBJECT_0)
-                    TerminateProcess(fault.witness, 1);
-                const DWORD waited = WaitForSingleObject(fault.witness, 5000);
-                DWORD status = STILL_ACTIVE;
-                exact = exact && waited == WAIT_OBJECT_0 &&
-                        GetExitCodeProcess(fault.witness, &status) && status == 1;
-                CloseHandle(fault.witness);
-                fault.witness = nullptr;
-            }
+                fault.delay_ms = parameter;
 #else
-            if (fault.child > 0) {
-                siginfo_t info{};
-                int waited;
-                do {
-                    errno = 0;
-                    waited = waitid(P_PID, static_cast<id_t>(fault.child), &info,
-                                    WEXITED | WNOHANG | WNOWAIT);
-                } while (waited < 0 && errno == EINTR);
-                completed = waited < 0 && errno == ECHILD;
-                exact = fault.killed && fault.interruptions == parameter && fault.remaining == 0 &&
-                        fault.wait_calls == parameter + 1;
-                if (!completed) {
-                    do {
-                        waited = waitpid(fault.child, nullptr, 0);
-                    } while (waited < 0 && errno == EINTR);
-                    if (waited != fault.child)
-                        return 2;
+                fault.remaining = parameter;
+#endif
+                workerlet_worker_config config;
+                workerlet_worker_config_init(&config);
+                config.worker_path = argv[2];
+                config.process_memory_limit = 0;
+                config.strict_sandbox = strict_sandbox;
+                workerlet_worker* worker = reinterpret_cast<workerlet_worker*>(1);
+                const auto result = workerlet_worker_spawn_ex(&config, NULL, &worker);
+                fault.active = false;
+                fault.after_spawn = false;
+                fault.constructor = false;
+                const bool error =
+                    result == (mode == 2 ? WORKERLET_INTERNAL_ERROR : WORKERLET_OUT_OF_MEMORY) &&
+                    worker == nullptr && workerlet_last_error() &&
+                    std::strlen(workerlet_last_error()) > 0;
+                bool completed = false, exact = false;
+#if defined(_WIN32)
+                completed = fault.witness && WaitForSingleObject(fault.witness, 0) == WAIT_OBJECT_0;
+                if (terminator.joinable())
+                    terminator.join();
+                const bool expected_api = strict_sandbox != 0
+                                              ? (fault.create_as_user_seen && !fault.create_w_seen)
+                                              : (fault.create_w_seen && !fault.create_as_user_seen);
+                exact = expected_api && fault.killed && fault.termination_ok &&
+                        (!parameter || fault.asynchronous_applied);
+                if (fault.witness) {
+                    if (WaitForSingleObject(fault.witness, 0) != WAIT_OBJECT_0)
+                        TerminateProcess(fault.witness, 1);
+                    const DWORD waited = WaitForSingleObject(fault.witness, 5000);
+                    DWORD status = STILL_ACTIVE;
+                    exact = exact && waited == WAIT_OBJECT_0 &&
+                            GetExitCodeProcess(fault.witness, &status) && status == 1;
+                    CloseHandle(fault.witness);
+                    fault.witness = nullptr;
                 }
-            }
+#else
+                if (fault.child > 0) {
+                    siginfo_t info{};
+                    int waited;
+                    do {
+                        errno = 0;
+                        waited = waitid(P_PID, static_cast<id_t>(fault.child), &info,
+                                        WEXITED | WNOHANG | WNOWAIT);
+                    } while (waited < 0 && errno == EINTR);
+                    completed = waited < 0 && errno == ECHILD;
+                    exact = fault.killed && fault.interruptions == parameter &&
+                            fault.remaining == 0 && fault.wait_calls == parameter + 1;
+                    if (!completed) {
+                        do {
+                            waited = waitpid(fault.child, nullptr, 0);
+                        } while (waited < 0 && errno == EINTR);
+                        if (waited != fault.child)
+                            return 2;
+                    }
+                }
 #endif
-            const bool no_descriptors = descriptor_count() == before;
-            const bool injected = fault.injected && fault.nothrow_seen;
-            std::printf(
-                "SPAWN_ROLLBACK mode=%u parameter=%u injected=%d error=%d completed_before_fixture_cleanup=%d exact=%d descriptors_restored=%d\n",
-                mode, parameter, int(injected), int(error), int(completed), int(exact),
-                int(no_descriptors));
-            if (!injected || !error || !completed || !exact || !no_descriptors)
-                passed = false;
+                const bool no_descriptors = descriptor_count() == before;
+                const bool injected = fault.injected && fault.nothrow_seen;
+                std::printf(
+                    "SPAWN_ROLLBACK strict=%u mode=%u parameter=%u injected=%d error=%d "
+                    "completed_before_fixture_cleanup=%d exact=%d descriptors_restored=%d\n",
+                    static_cast<unsigned>(strict_sandbox), mode, parameter, int(injected),
+                    int(error), int(completed), int(exact), int(no_descriptors));
+                if (!injected || !error || !completed || !exact || !no_descriptors)
+                    passed = false;
+            }
         }
     }
     if (!healthy(argv[1]) || descriptor_count() != before)

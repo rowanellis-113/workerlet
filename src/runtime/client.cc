@@ -5,7 +5,6 @@
 #include "common/capability_policy.h"
 #include "common/channel_registry.h"
 #include "runtime/client_inspector.h"
-#include "runtime/client_ipc_metrics.h"
 #include "runtime/cpu_topology.h"
 #include "common/egress_policy.h"
 #include "common/flat_u64_map.h"
@@ -45,6 +44,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <type_traits>
 #include <deque>
@@ -159,8 +159,6 @@ struct workerlet_worker {
     // the worker. They drain one REQUEST_TIMEOUT event per next_event call
     // (stable map order) before the channel reports WORKERLET_CLOSED.
     std::vector<uint64_t> pending_timeouts{0, uint64_t{0}, std::allocator<uint64_t>{}};
-    bool ipc_metrics_enabled;
-    workerlet::ClientIpcMetrics ipc_metrics;
 
     // Single-worker developer CDP debugger three-lane IPC state
     // (single-worker-cdp.md §7.4.4). Dormant when inspector_enabled == false so
@@ -327,22 +325,12 @@ ssize_t write_socket(int fd, const uint8_t* data, size_t size) {
 #endif
 }
 
-void record_queued_high_water(workerlet_worker* worker, size_t outstanding) {
-    size_t hw = worker->ipc_metrics.queued_bytes_high_water.load(std::memory_order_relaxed);
-    while (hw < outstanding && !worker->ipc_metrics.queued_bytes_high_water.compare_exchange_weak(
-                                   hw, outstanding, std::memory_order_relaxed)) {
-    }
-}
-
 workerlet_result queue_wire(workerlet_worker* worker, const std::vector<uint8_t>& wire) {
     if (!worker || worker->closed) {
         return WORKERLET_CLOSED;
     }
     const size_t queued = worker->write_buffer.size() - worker->write_offset;
     if (wire.size() > worker->max_queued_bytes || queued > worker->max_queued_bytes - wire.size()) {
-        if (worker->ipc_metrics_enabled) {
-            worker->ipc_metrics.queue_would_block.fetch_add(1, std::memory_order_relaxed);
-        }
         return WORKERLET_WOULD_BLOCK;
     }
     if (worker->write_offset &&
@@ -353,10 +341,6 @@ workerlet_result queue_wire(workerlet_worker* worker, const std::vector<uint8_t>
         worker->write_offset = 0;
     }
     worker->write_buffer.insert(worker->write_buffer.end(), wire.begin(), wire.end());
-    if (worker->ipc_metrics_enabled) {
-        worker->ipc_metrics.queued_wire_bytes.fetch_add(wire.size(), std::memory_order_relaxed);
-        record_queued_high_water(worker, worker->write_buffer.size() - worker->write_offset);
-    }
     return WORKERLET_OK;
 }
 
@@ -461,18 +445,12 @@ workerlet_result queue_runtime_frame_inspector(workerlet_worker* worker, uint16_
         return WORKERLET_CLOSED;
     }
     if (!inspector_runtime_window_allows(worker, type, wire.size(), 1)) {
-        if (worker->ipc_metrics_enabled) {
-            worker->ipc_metrics.queue_would_block.fetch_add(1, std::memory_order_relaxed);
-        }
         return WORKERLET_WOULD_BLOCK;
     }
     if (type != workerlet::protocol::kShutdown) {
         const size_t queued = inspector_runtime_queued_bytes(worker);
         if (wire.size() > worker->max_queued_bytes ||
             queued > worker->max_queued_bytes - wire.size()) {
-            if (worker->ipc_metrics_enabled) {
-                worker->ipc_metrics.queue_would_block.fetch_add(1, std::memory_order_relaxed);
-            }
             return WORKERLET_WOULD_BLOCK;
         }
     }
@@ -488,11 +466,6 @@ workerlet_result queue_runtime_frame_inspector(workerlet_worker* worker, uint16_
     if (worker->protocol_ready && type != workerlet::protocol::kShutdown) {
         worker->runtime_tx_bytes_total += wire_size;
         worker->runtime_tx_frames_total += 1;
-    }
-    if (worker->ipc_metrics_enabled) {
-        worker->ipc_metrics.queued_wire_bytes.fetch_add(wire_size, std::memory_order_relaxed);
-        worker->ipc_metrics.queued_frames.fetch_add(1, std::memory_order_relaxed);
-        record_queued_high_water(worker, inspector_runtime_queued_bytes(worker));
     }
     return WORKERLET_OK;
 }
@@ -567,11 +540,7 @@ workerlet_result queue_frame(workerlet_worker* worker, const workerlet::protocol
     if (worker && worker->inspector_enabled) {
         return queue_runtime_frame_inspector(worker, frame.type, frame.request_id, std::move(wire));
     }
-    const workerlet_result result = queue_wire(worker, wire);
-    if (result == WORKERLET_OK && worker->ipc_metrics_enabled) {
-        worker->ipc_metrics.queued_frames.fetch_add(1, std::memory_order_relaxed);
-    }
-    return result;
+    return queue_wire(worker, wire);
 }
 
 workerlet_result queue_chunked(workerlet_worker* worker, uint16_t type, uint64_t request_id,
@@ -618,16 +587,10 @@ workerlet_result queue_chunked(workerlet_worker* worker, uint16_t type, uint64_t
     }
     if (worker->inspector_enabled) {
         if (!inspector_runtime_window_allows(worker, type, wire_size, frame_count)) {
-            if (worker->ipc_metrics_enabled) {
-                worker->ipc_metrics.queue_would_block.fetch_add(1, std::memory_order_relaxed);
-            }
             return WORKERLET_WOULD_BLOCK;
         }
         const size_t queued = inspector_runtime_queued_bytes(worker);
         if (wire_size > worker->max_queued_bytes || queued > worker->max_queued_bytes - wire_size) {
-            if (worker->ipc_metrics_enabled) {
-                worker->ipc_metrics.queue_would_block.fetch_add(1, std::memory_order_relaxed);
-            }
             return WORKERLET_WOULD_BLOCK;
         }
         std::vector<workerlet_worker::OutboundFrame> frames;
@@ -674,18 +637,10 @@ workerlet_result queue_chunked(workerlet_worker* worker, uint16_t type, uint64_t
                 worker->runtime_tx_frames_total += 1;
             }
         }
-        if (worker->ipc_metrics_enabled) {
-            worker->ipc_metrics.queued_wire_bytes.fetch_add(wire_size, std::memory_order_relaxed);
-            worker->ipc_metrics.queued_frames.fetch_add(frame_count, std::memory_order_relaxed);
-            record_queued_high_water(worker, inspector_runtime_queued_bytes(worker));
-        }
         return WORKERLET_OK;
     }
     const size_t queued = worker->write_buffer.size() - worker->write_offset;
     if (wire_size > worker->max_queued_bytes || queued > worker->max_queued_bytes - wire_size) {
-        if (worker->ipc_metrics_enabled) {
-            worker->ipc_metrics.queue_would_block.fetch_add(1, std::memory_order_relaxed);
-        }
         return WORKERLET_WOULD_BLOCK;
     }
 
@@ -717,11 +672,7 @@ workerlet_result queue_chunked(workerlet_worker* worker, uint16_t type, uint64_t
         offset += chunk_size;
         first = false;
     } while (offset < size || first);
-    const workerlet_result result = queue_wire(worker, batch);
-    if (result == WORKERLET_OK && worker->ipc_metrics_enabled) {
-        worker->ipc_metrics.queued_frames.fetch_add(frame_count, std::memory_order_relaxed);
-    }
-    return result;
+    return queue_wire(worker, batch);
 }
 
 using workerlet::protocol::append_string16;
@@ -1895,77 +1846,6 @@ bool decode_header_at(const workerlet_event* event, size_t wanted_index, size_t*
 } // namespace
 
 namespace workerlet {
-
-ClientIpcMetrics::ClientIpcMetrics() {}
-
-void client_ipc_metrics_enable(workerlet_worker* worker, bool enabled) {
-    if (!worker) {
-        return;
-    }
-    worker->ipc_metrics_enabled = enabled;
-    client_ipc_metrics_reset(worker);
-}
-
-void client_ipc_metrics_reset(workerlet_worker* worker) {
-    if (!worker) {
-        return;
-    }
-#define WORKERLET_METRIC_STORE(field) worker->ipc_metrics.field.store(0, std::memory_order_relaxed)
-    WORKERLET_METRIC_STORE(queued_frames);
-    WORKERLET_METRIC_STORE(queued_wire_bytes);
-    WORKERLET_METRIC_STORE(queue_would_block);
-    WORKERLET_METRIC_STORE(flush_calls);
-    WORKERLET_METRIC_STORE(socket_write_calls);
-    WORKERLET_METRIC_STORE(socket_write_bytes);
-    WORKERLET_METRIC_STORE(socket_write_eagain);
-    WORKERLET_METRIC_STORE(next_event_calls);
-    WORKERLET_METRIC_STORE(parsed_frames);
-    WORKERLET_METRIC_STORE(parser_payload_copied_bytes);
-    WORKERLET_METRIC_STORE(socket_read_calls);
-    WORKERLET_METRIC_STORE(socket_read_bytes);
-    WORKERLET_METRIC_STORE(socket_read_eagain);
-    WORKERLET_METRIC_STORE(queued_bytes_high_water);
-#undef WORKERLET_METRIC_STORE
-}
-
-bool client_ipc_metrics_snapshot(workerlet_worker* worker, ClientIpcMetrics* metrics) {
-    if (!worker || !metrics || !worker->ipc_metrics_enabled) {
-        return false;
-    }
-    return client_ipc_metrics_drain(&worker->ipc_metrics, metrics);
-}
-
-bool client_ipc_metrics_drain(ClientIpcMetrics* source, ClientIpcMetrics* metrics) {
-    if (!source || !metrics || source == metrics) {
-        return false;
-    }
-    // Delta snapshot: exchange() reads and zeroes each counter in one
-    // atomic step, so the snapshot is the delta accumulated since the
-    // previous snapshot (same per-line semantics as the host metrics) and a
-    // concurrent increment is never torn or lost.
-#define WORKERLET_METRIC_EXCHANGE(field)                                                           \
-    metrics->field = source->field.exchange(0, std::memory_order_relaxed)
-    WORKERLET_METRIC_EXCHANGE(queued_frames);
-    WORKERLET_METRIC_EXCHANGE(queued_wire_bytes);
-    WORKERLET_METRIC_EXCHANGE(queue_would_block);
-    WORKERLET_METRIC_EXCHANGE(flush_calls);
-    WORKERLET_METRIC_EXCHANGE(socket_write_calls);
-    WORKERLET_METRIC_EXCHANGE(socket_write_bytes);
-    WORKERLET_METRIC_EXCHANGE(socket_write_eagain);
-    WORKERLET_METRIC_EXCHANGE(next_event_calls);
-    WORKERLET_METRIC_EXCHANGE(parsed_frames);
-    WORKERLET_METRIC_EXCHANGE(parser_payload_copied_bytes);
-    WORKERLET_METRIC_EXCHANGE(socket_read_calls);
-    WORKERLET_METRIC_EXCHANGE(socket_read_bytes);
-    WORKERLET_METRIC_EXCHANGE(socket_read_eagain);
-    WORKERLET_METRIC_EXCHANGE(queued_bytes_high_water);
-#undef WORKERLET_METRIC_EXCHANGE
-    return true;
-}
-
-} // namespace workerlet
-
-namespace workerlet {
 namespace abi {
 
 // Thread-local, fixed-size error detail storage (WP-06, spec §10.1). The
@@ -2155,6 +2035,7 @@ workerlet_result spawn_worker_internal(const workerlet_worker_config* input,
             workerlet::EgressPolicy validated_egress_policy;
             std::string egress_policy_error("");
             if (!validated_egress_policy.configure(config.egress_policy, &egress_policy_error)) {
+                workerlet::abi::set_error(egress_policy_error.c_str());
                 return WORKERLET_INVALID_ARGUMENT;
             }
             workerlet::CapabilityPolicy validated_capability_policy;
@@ -2164,6 +2045,7 @@ workerlet_result spawn_worker_internal(const workerlet_worker_config* input,
                 (resolved.capabilities & workerlet::protocol::kCapNodejsCompat) != 0;
             if (!validated_capability_policy.configure(
                     config.capability_policy, &capability_policy_error, allow_injected_env)) {
+                workerlet::abi::set_error(capability_policy_error.c_str());
                 return WORKERLET_INVALID_ARGUMENT;
             }
             size_t egress_rule_payload_size = 0;
@@ -2372,72 +2254,36 @@ workerlet_result spawn_worker_internal(const workerlet_worker_config* input,
                 return WORKERLET_INVALID_ARGUMENT;
             }
 
+            const char* worker_path =
+                config.worker_path ? config.worker_path : WORKERLET_WORKER_DEFAULT_PATH;
+#if defined(_WIN32)
+            std::wstring wide_worker_path;
+            if (!workerlet::win32::utf8_to_wide(worker_path, std::strlen(worker_path),
+                                                &wide_worker_path)) {
+                workerlet::abi::set_error("invalid UTF-8 worker_path");
+                return WORKERLET_INVALID_ARGUMENT;
+            }
+            std::wstring wide_ca_bundle_path;
+            if (config.tls_ca_bundle_path != nullptr && config.tls_ca_bundle_path[0] != '\0') {
+                if (!workerlet::win32::utf8_to_wide(config.tls_ca_bundle_path,
+                                                    std::strlen(config.tls_ca_bundle_path),
+                                                    &wide_ca_bundle_path) ||
+                    wide_ca_bundle_path.empty()) {
+                    workerlet::abi::set_error("invalid UTF-8 tls_ca_bundle_path");
+                    return WORKERLET_INVALID_ARGUMENT;
+                }
+            }
+#endif
+
             int sockets[2];
 #if defined(_WIN32)
-            // Windows worker IPC: a loopback TCP socket pair replaces
+            // Windows worker IPC: a hardened loopback TCP socket pair replaces
             // socketpair(AF_UNIX, SOCK_STREAM). Both ends become CRT fds so the
             // shared read()/send() paths below stay identical to POSIX. Only the
-            // child end is marked inheritable, and it is the only handle passed
-            // through CreateProcess's explicit handle list — no other parent
-            // descriptor crosses the process boundary (stdio is added to the list
-            // only when --close-stdio is absent).
-            if (!workerlet::win32::ensure_winsock()) {
+            // child end is marked inheritable, and it is passed explicitly
+            // through CreateProcess*W's PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
+            if (!workerlet::win32::create_socket_pair(sockets, /*inherit_second=*/true)) {
                 return WORKERLET_SYSTEM_ERROR;
-            }
-            {
-                const SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-                if (listener == INVALID_SOCKET) {
-                    return WORKERLET_SYSTEM_ERROR;
-                }
-                SOCKET child = INVALID_SOCKET;
-                SOCKET parent = INVALID_SOCKET;
-                struct sockaddr_in address = {};
-                address.sin_family = AF_INET;
-                address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-                address.sin_port = 0;
-                socklen_t address_size = sizeof(address);
-                if (bind(listener, reinterpret_cast<const struct sockaddr*>(&address),
-                         sizeof(address)) != 0 ||
-                    listen(listener, 1) != 0 ||
-                    getsockname(listener, reinterpret_cast<struct sockaddr*>(&address),
-                                &address_size) != 0 ||
-                    (child = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) == INVALID_SOCKET ||
-                    connect(child, reinterpret_cast<const struct sockaddr*>(&address),
-                            sizeof(address)) != 0 ||
-                    (parent = accept(listener, NULL, NULL)) == INVALID_SOCKET) {
-                    if (child != INVALID_SOCKET) {
-                        closesocket(child);
-                    }
-                    if (parent != INVALID_SOCKET) {
-                        closesocket(parent);
-                    }
-                    closesocket(listener);
-                    return WORKERLET_SYSTEM_ERROR;
-                }
-                // Re-bind the accepted socket to the listener's context before
-                // the listener closes; AFD recycles the listener's endpoint name
-                // and the accepted socket's I/O then collides with it
-                // (ERROR_ALREADY_EXISTS) once the teardown lands.
-                setsockopt(parent, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT,
-                           reinterpret_cast<const char*>(&listener), sizeof(listener));
-                closesocket(listener);
-                if (!SetHandleInformation(reinterpret_cast<HANDLE>(child), HANDLE_FLAG_INHERIT,
-                                          HANDLE_FLAG_INHERIT)) {
-                    closesocket(child);
-                    closesocket(parent);
-                    return WORKERLET_SYSTEM_ERROR;
-                }
-                sockets[0] = _open_osfhandle(static_cast<intptr_t>(parent), _O_RDWR | _O_BINARY);
-                sockets[1] = _open_osfhandle(static_cast<intptr_t>(child), _O_RDWR | _O_BINARY);
-                if (sockets[0] < 0 || sockets[1] < 0) {
-                    if (sockets[0] >= 0) {
-                        close(sockets[0]);
-                    }
-                    if (sockets[1] >= 0) {
-                        close(sockets[1]);
-                    }
-                    return WORKERLET_SYSTEM_ERROR;
-                }
             }
             if (!set_nonblocking_cloexec(sockets[0])) {
                 close(sockets[0]);
@@ -2534,100 +2380,295 @@ workerlet_result spawn_worker_internal(const workerlet_worker_config* input,
 #endif
 #endif
 
-            const char* worker_path =
-                config.worker_path ? config.worker_path : WORKERLET_WORKER_DEFAULT_PATH;
-            char fd_argument[32];
-            std::snprintf(fd_argument, sizeof(fd_argument),
-#if defined(_WIN32)
-                          // The child inherits the same OS handle value; pass it through the
-                          // command line the way POSIX passes the dup2 target fd number.
-                          "%llu",
-                          static_cast<unsigned long long>(
-                              static_cast<uintptr_t>(_get_osfhandle(sockets[1]))));
-#else
-                          "%d", child_fd);
-#endif
 #if defined(_WIN32)
             HANDLE dup_source_handle = NULL;
+            HANDLE dup_tls_ca_handle = NULL;
+            LPPROC_THREAD_ATTRIBUTE_LIST attr_list = NULL;
+            bool attr_list_initialized = false;
+            HANDLE primary_token = NULL;
+            HANDLE outer_job_handle = NULL;
+            struct Win32PreSpawnGuard {
+                int* descriptors;
+                HANDLE* dup_source;
+                HANDLE* dup_tls_ca;
+                LPPROC_THREAD_ATTRIBUTE_LIST* attr;
+                bool* attr_inited;
+                HANDLE* primary;
+                HANDLE* outer_job;
+                bool active;
+                ~Win32PreSpawnGuard() {
+                    if (!active) {
+                        return;
+                    }
+                    if (*primary != NULL) {
+                        CloseHandle(*primary);
+                        *primary = NULL;
+                    }
+                    if (*outer_job != NULL) {
+                        CloseHandle(*outer_job);
+                        *outer_job = NULL;
+                    }
+                    if (*attr != NULL) {
+                        if (*attr_inited) {
+                            DeleteProcThreadAttributeList(*attr);
+                            *attr_inited = false;
+                        }
+                        HeapFree(GetProcessHeap(), 0, *attr);
+                        *attr = NULL;
+                    }
+                    if (*dup_source != NULL) {
+                        CloseHandle(*dup_source);
+                        *dup_source = NULL;
+                    }
+                    if (*dup_tls_ca != NULL) {
+                        CloseHandle(*dup_tls_ca);
+                        *dup_tls_ca = NULL;
+                    }
+                    if (descriptors[0] >= 0) {
+                        close(descriptors[0]);
+                        descriptors[0] = -1;
+                    }
+                    if (descriptors[1] >= 0) {
+                        close(descriptors[1]);
+                        descriptors[1] = -1;
+                    }
+                }
+            } pre_spawn_guard = {sockets,
+                                 &dup_source_handle,
+                                 &dup_tls_ca_handle,
+                                 &attr_list,
+                                 &attr_list_initialized,
+                                 &primary_token,
+                                 &outer_job_handle,
+                                 true};
+
             if (resolved.borrowed_source_handle > 0) {
                 const HANDLE src_h = reinterpret_cast<HANDLE>(
                     static_cast<uintptr_t>(resolved.borrowed_source_handle));
                 if (!DuplicateHandle(GetCurrentProcess(), src_h, GetCurrentProcess(),
                                      &dup_source_handle, FILE_MAP_READ, TRUE, 0)) {
-                    close(sockets[0]);
-                    close(sockets[1]);
                     return WORKERLET_SYSTEM_ERROR;
                 }
             }
-            HANDLE dup_tls_ca_handle = NULL;
-            if (config.tls_ca_bundle_path != nullptr && config.tls_ca_bundle_path[0] != '\0') {
+            if (!wide_ca_bundle_path.empty()) {
                 SECURITY_ATTRIBUTES ca_sa = {};
                 ca_sa.nLength = sizeof(ca_sa);
                 ca_sa.bInheritHandle = TRUE;
-                HANDLE ca_file = CreateFileA(config.tls_ca_bundle_path, GENERIC_READ,
+                HANDLE ca_file = CreateFileW(wide_ca_bundle_path.c_str(), GENERIC_READ,
                                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                              &ca_sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
                 if (ca_file == INVALID_HANDLE_VALUE) {
-                    if (dup_source_handle != NULL) {
-                        CloseHandle(dup_source_handle);
-                    }
-                    close(sockets[0]);
-                    close(sockets[1]);
                     workerlet::abi::set_error("cannot open tls_ca_bundle_path");
                     return WORKERLET_SYSTEM_ERROR;
                 }
                 dup_tls_ca_handle = ca_file;
             }
-            // CreateProcessA takes the command line as one string. Every argument
-            // here is a bareword (--ipc-fd, the numeric fd, --close-stdio), and the
-            // worker path is quoted with embedded quotes doubled.
-            // Command-line construction can allocate before a child exists.
-            // Keep both IPC descriptors and any duplicated handles owned
-            // until that construction completes.
-            struct CommandLineDescriptors {
-                int* descriptors;
-                HANDLE* dup_source;
-                HANDLE* dup_tls_ca;
-                bool active;
-                ~CommandLineDescriptors() {
-                    if (active) {
-                        close(descriptors[0]);
-                        close(descriptors[1]);
-                        if (dup_source != nullptr && *dup_source != NULL) {
-                            CloseHandle(*dup_source);
-                            *dup_source = NULL;
-                        }
-                        if (dup_tls_ca != nullptr && *dup_tls_ca != NULL) {
-                            CloseHandle(*dup_tls_ca);
-                            *dup_tls_ca = NULL;
+
+            std::wstring command_line;
+            workerlet::win32::append_windows_quoted_arg_w(&command_line, wide_worker_path);
+            command_line += L" --ipc-fd ";
+            command_line += std::to_wstring(static_cast<unsigned long long>(
+                static_cast<uintptr_t>(_get_osfhandle(sockets[1]))));
+            if (dup_source_handle != NULL) {
+                command_line += L" --source-fd ";
+                command_line += std::to_wstring(static_cast<unsigned long long>(
+                    reinterpret_cast<uintptr_t>(dup_source_handle)));
+                command_line += L" --source-len ";
+                command_line +=
+                    std::to_wstring(static_cast<unsigned long long>(resolved.borrowed_source_size));
+            }
+            if (dup_tls_ca_handle != NULL) {
+                command_line += L" --tls-ca-fd ";
+                command_line += std::to_wstring(static_cast<unsigned long long>(
+                    reinterpret_cast<uintptr_t>(dup_tls_ca_handle)));
+            }
+            if (config.strict_sandbox) {
+                command_line += L" --close-stdio";
+            }
+            std::vector<wchar_t> command_line_buf(command_line.begin(), command_line.end());
+            command_line_buf.push_back(L'\0');
+
+            // Winsock expands its provider path through SystemRoot. Supply that
+            // one OS-derived value as a wide environment block, independently
+            // of the parent's environment.
+            std::vector<wchar_t> worker_environment;
+            if (!workerlet::win32::build_system_root_env_block_w(&worker_environment)) {
+                workerlet::abi::set_error("cannot resolve Windows system directory");
+                return WORKERLET_SYSTEM_ERROR;
+            }
+
+            // EXTENDED_STARTUPINFO_PRESENT + PROC_THREAD_ATTRIBUTE_HANDLE_LIST:
+            // only the listed inheritable handles cross the process boundary.
+            STARTUPINFOEXW startup;
+            std::memset(&startup, 0, sizeof(startup));
+            startup.StartupInfo.cb = sizeof(startup);
+            HANDLE inherited_handles[8];
+            SIZE_T inherited_count = 0;
+            const auto add_inherited_handle = [&](HANDLE h) {
+                if (h == NULL || h == INVALID_HANDLE_VALUE) {
+                    return;
+                }
+                for (SIZE_T j = 0; j < inherited_count; ++j) {
+                    if (inherited_handles[j] == h) {
+                        return;
+                    }
+                }
+                if (inherited_count < 8) {
+                    inherited_handles[inherited_count++] = h;
+                }
+            };
+            add_inherited_handle(reinterpret_cast<HANDLE>(_get_osfhandle(sockets[1])));
+            if (dup_source_handle != NULL) {
+                add_inherited_handle(dup_source_handle);
+            }
+            if (dup_tls_ca_handle != NULL) {
+                add_inherited_handle(dup_tls_ca_handle);
+            }
+            if (!config.strict_sandbox) {
+                const HANDLE standard_handles[3] = {GetStdHandle(STD_INPUT_HANDLE),
+                                                    GetStdHandle(STD_OUTPUT_HANDLE),
+                                                    GetStdHandle(STD_ERROR_HANDLE)};
+                for (size_t index = 0; index < 3; ++index) {
+                    add_inherited_handle(standard_handles[index]);
+                }
+            }
+            SIZE_T attribute_size = 0;
+            (void)InitializeProcThreadAttributeList(NULL, 1, 0, &attribute_size);
+            attr_list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(
+                HeapAlloc(GetProcessHeap(), 0, attribute_size));
+            if (attr_list == NULL ||
+                !InitializeProcThreadAttributeList(attr_list, 1, 0, &attribute_size)) {
+                return WORKERLET_SYSTEM_ERROR;
+            }
+            attr_list_initialized = true;
+            if (!UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                           inherited_handles, inherited_count * sizeof(HANDLE),
+                                           NULL, NULL)) {
+                return WORKERLET_SYSTEM_ERROR;
+            }
+            startup.lpAttributeList = attr_list;
+
+            PROCESS_INFORMATION process_info;
+            std::memset(&process_info, 0, sizeof(process_info));
+            uint32_t win32_preinstalled_features = 0;
+            BOOL created = FALSE;
+            DWORD spawn_err = 0;
+            const char* spawn_stage = "CreateProcessW";
+#if !defined(WORKERLET_ASAN_BUILD) && !defined(WORKERLET_SANITIZER_SANDBOX)
+            if (config.strict_sandbox != 0) {
+                workerlet::win32_sandbox::StrictTokenOptions token_opts;
+                token_opts.keep_current_user =
+                    (resolved.spawn_flags & WORKERLET_SPAWN_FLAG_WIN32_USER_FS) != 0;
+                if (!token_opts.keep_current_user && config.capability_policy != NULL &&
+                    config.capability_policy->rules != NULL) {
+                    for (uint32_t ri = 0; ri < config.capability_policy->rule_count; ++ri) {
+                        const workerlet_permission_rule& r = config.capability_policy->rules[ri];
+                        if (r.action == WORKERLET_PERMISSION_ALLOW &&
+                            r.permission == WORKERLET_PERMISSION_READ && r.resource != NULL &&
+                            workerlet::win32_sandbox::path_requires_current_user_read(
+                                std::string(r.resource))) {
+                            token_opts.keep_current_user = true;
+                            break;
                         }
                     }
                 }
-            } command_line_descriptors = {sockets, &dup_source_handle, &dup_tls_ca_handle, true};
-            std::string command_line;
-            workerlet::win32::append_windows_quoted_arg(&command_line, worker_path);
-            command_line += " --ipc-fd ";
-            command_line += fd_argument;
+                std::string win_err;
+                if (!workerlet::win32_sandbox::create_strict_primary_token(
+                        token_opts, &primary_token, &win_err) ||
+                    !workerlet::win32_sandbox::create_strict_job_object(
+                        config.process_memory_limit,
+                        /*kill_on_job_close=*/true, &outer_job_handle, &win_err)) {
+                    workerlet::abi::set_error(win_err.c_str());
+                    return WORKERLET_SYSTEM_ERROR;
+                }
+                spawn_stage = "CreateProcessAsUserW";
+                created = CreateProcessAsUserW(
+                    primary_token, wide_worker_path.c_str(), &command_line_buf[0], NULL, NULL, TRUE,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS |
+                        CREATE_SUSPENDED,
+                    &worker_environment[0], NULL, &startup.StartupInfo, &process_info);
+                if (!created) {
+                    spawn_err = GetLastError();
+                }
+                CloseHandle(primary_token);
+                primary_token = NULL;
+                if (created) {
+                    if (!AssignProcessToJobObject(outer_job_handle, process_info.hProcess)) {
+                        spawn_err = GetLastError();
+                        spawn_stage = "AssignProcessToJobObject";
+                        TerminateProcess(process_info.hProcess, 1);
+                        WaitForSingleObject(process_info.hProcess, 5000);
+                        CloseHandle(process_info.hThread);
+                        CloseHandle(process_info.hProcess);
+                        CloseHandle(outer_job_handle);
+                        outer_job_handle = NULL;
+                        created = FALSE;
+                    } else if (ResumeThread(process_info.hThread) == static_cast<DWORD>(-1)) {
+                        spawn_err = GetLastError();
+                        spawn_stage = "ResumeThread";
+                        TerminateProcess(process_info.hProcess, 1);
+                        WaitForSingleObject(process_info.hProcess, 5000);
+                        CloseHandle(process_info.hThread);
+                        CloseHandle(process_info.hProcess);
+                        CloseHandle(outer_job_handle);
+                        outer_job_handle = NULL;
+                        created = FALSE;
+                    } else {
+                        win32_preinstalled_features = WORKERLET_SANDBOX_FEATURE_JOB_OBJECT |
+                                                      WORKERLET_SANDBOX_FEATURE_RESTRICTED_TOKEN;
+                    }
+                } else {
+                    CloseHandle(outer_job_handle);
+                    outer_job_handle = NULL;
+                }
+            } else {
+                created = CreateProcessW(
+                    wide_worker_path.c_str(), &command_line_buf[0], NULL, NULL, TRUE,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                    &worker_environment[0], NULL, &startup.StartupInfo, &process_info);
+                if (!created) {
+                    spawn_err = GetLastError();
+                }
+            }
+#else
+            created =
+                CreateProcessW(wide_worker_path.c_str(), &command_line_buf[0], NULL, NULL, TRUE,
+                               EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                               &worker_environment[0], NULL, &startup.StartupInfo, &process_info);
+            if (!created) {
+                spawn_err = GetLastError();
+            }
+#endif
+            if (!created) {
+                char err_msg[128];
+                std::snprintf(err_msg, sizeof(err_msg), "%s failed (win32=%lu)", spawn_stage,
+                              static_cast<unsigned long>(spawn_err));
+                workerlet::abi::set_error(err_msg);
+                return WORKERLET_CHILD_ERROR;
+            }
+            // Spawn succeeded: release temporary startup handles while retaining
+            // sockets[0], process_info.hProcess, and outer_job_handle.
+            pre_spawn_guard.active = false;
+            DeleteProcThreadAttributeList(attr_list);
+            HeapFree(GetProcessHeap(), 0, attr_list);
+            attr_list = NULL;
             if (dup_source_handle != NULL) {
-                char src_args[96];
-                std::snprintf(
-                    src_args, sizeof(src_args), " --source-fd %llu --source-len %llu",
-                    static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(dup_source_handle)),
-                    static_cast<unsigned long long>(resolved.borrowed_source_size));
-                command_line += src_args;
+                CloseHandle(dup_source_handle);
+                dup_source_handle = NULL;
             }
             if (dup_tls_ca_handle != NULL) {
-                char ca_args[64];
-                std::snprintf(ca_args, sizeof(ca_args), " --tls-ca-fd %llu",
-                              static_cast<unsigned long long>(
-                                  reinterpret_cast<uintptr_t>(dup_tls_ca_handle)));
-                command_line += ca_args;
+                CloseHandle(dup_tls_ca_handle);
+                dup_tls_ca_handle = NULL;
             }
-            if (config.strict_sandbox) {
-                command_line += " --close-stdio";
-            }
-            command_line_descriptors.active = false;
+            close(sockets[1]);
+            CloseHandle(process_info.hThread);
+            // Named "pid" like the POSIX branch so the shared post-spawn paths
+            // (cgroup rejection, worker construction, reap-on-failure) compile
+            // against one identifier: a HANDLE here, pid_t elsewhere.
+            HANDLE pid = process_info.hProcess;
 #else
+            char fd_argument[32];
+            std::snprintf(fd_argument, sizeof(fd_argument), "%d", child_fd);
             char network_namespace_fd_argument[32];
             std::snprintf(network_namespace_fd_argument, sizeof(network_namespace_fd_argument),
                           "%d", child_network_namespace_fd);
@@ -2655,192 +2696,7 @@ workerlet_result spawn_worker_internal(const workerlet_worker_config* input,
                 arguments[argument_count++] = const_cast<char*>("--close-stdio");
             }
             arguments[argument_count] = NULL;
-#endif
 
-#if defined(_WIN32)
-            // Winsock expands its provider path through SystemRoot. Supply that
-            // one OS-derived value, independently of the parent's environment.
-            // Application environment values still come from the HELLO snapshot.
-            static const size_t system_root_prefix = sizeof("SystemRoot=") - 1;
-            char worker_environment[MAX_PATH + sizeof("SystemRoot=") + 1] = "SystemRoot=";
-            const UINT system_root_size =
-                GetWindowsDirectoryA(worker_environment + system_root_prefix, MAX_PATH + 1);
-            if (system_root_size == 0 || system_root_size > MAX_PATH) {
-                if (dup_source_handle != NULL) {
-                    CloseHandle(dup_source_handle);
-                }
-                if (dup_tls_ca_handle != NULL) {
-                    CloseHandle(dup_tls_ca_handle);
-                }
-                close(sockets[0]);
-                close(sockets[1]);
-                workerlet::abi::set_error("cannot resolve Windows system directory");
-                return WORKERLET_SYSTEM_ERROR;
-            }
-            worker_environment[system_root_prefix + system_root_size + 1] = '\0';
-
-            // EXTENDED_STARTUPINFO_PRESENT + PROC_THREAD_ATTRIBUTE_HANDLE_LIST:
-            // only the listed inheritable handles cross the process boundary.
-            STARTUPINFOEXA startup;
-            std::memset(&startup, 0, sizeof(startup));
-            startup.StartupInfo.cb = sizeof(startup);
-            HANDLE inherited_handles[8];
-            SIZE_T inherited_count = 0;
-            const auto add_inherited_handle = [&](HANDLE h) {
-                if (h == NULL || h == INVALID_HANDLE_VALUE) {
-                    return;
-                }
-                for (SIZE_T j = 0; j < inherited_count; ++j) {
-                    if (inherited_handles[j] == h) {
-                        return;
-                    }
-                }
-                if (inherited_count < 8) {
-                    inherited_handles[inherited_count++] = h;
-                }
-            };
-            add_inherited_handle(reinterpret_cast<HANDLE>(_get_osfhandle(sockets[1])));
-            if (dup_source_handle != NULL) {
-                add_inherited_handle(dup_source_handle);
-            }
-            if (dup_tls_ca_handle != NULL) {
-                add_inherited_handle(dup_tls_ca_handle);
-            }
-            if (!config.strict_sandbox) {
-                // Preserve stdio inheritance parity with POSIX spawn (no
-                // --close-stdio): the worker's stderr diagnostics stay visible.
-                const HANDLE standard_handles[3] = {GetStdHandle(STD_INPUT_HANDLE),
-                                                    GetStdHandle(STD_OUTPUT_HANDLE),
-                                                    GetStdHandle(STD_ERROR_HANDLE)};
-                for (size_t index = 0; index < 3; ++index) {
-                    add_inherited_handle(standard_handles[index]);
-                }
-            }
-            SIZE_T attribute_size = 0;
-            (void)InitializeProcThreadAttributeList(NULL, 1, 0, &attribute_size);
-            startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(
-                HeapAlloc(GetProcessHeap(), 0, attribute_size));
-            if (startup.lpAttributeList == NULL ||
-                !InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0,
-                                                   &attribute_size) ||
-                !UpdateProcThreadAttribute(startup.lpAttributeList, 0,
-                                           PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited_handles,
-                                           inherited_count * sizeof(HANDLE), NULL, NULL)) {
-                if (startup.lpAttributeList != NULL) {
-                    DeleteProcThreadAttributeList(startup.lpAttributeList);
-                    HeapFree(GetProcessHeap(), 0, startup.lpAttributeList);
-                }
-                if (dup_source_handle != NULL) {
-                    CloseHandle(dup_source_handle);
-                }
-                if (dup_tls_ca_handle != NULL) {
-                    CloseHandle(dup_tls_ca_handle);
-                }
-                close(sockets[0]);
-                close(sockets[1]);
-                return WORKERLET_SYSTEM_ERROR;
-            }
-            PROCESS_INFORMATION process_info;
-            std::memset(&process_info, 0, sizeof(process_info));
-            HANDLE outer_job_handle = NULL;
-            uint32_t win32_preinstalled_features = 0;
-            BOOL created = FALSE;
-#if !defined(WORKERLET_ASAN_BUILD) && !defined(WORKERLET_SANITIZER_SANDBOX)
-            if (config.strict_sandbox != 0) {
-                workerlet::win32_sandbox::StrictTokenOptions token_opts;
-                token_opts.keep_current_user =
-                    (resolved.spawn_flags & WORKERLET_SPAWN_FLAG_WIN32_USER_FS) != 0;
-                if (!token_opts.keep_current_user && config.capability_policy != NULL &&
-                    config.capability_policy->rules != NULL) {
-                    for (uint32_t ri = 0; ri < config.capability_policy->rule_count; ++ri) {
-                        const workerlet_permission_rule& r = config.capability_policy->rules[ri];
-                        if (r.action == WORKERLET_PERMISSION_ALLOW &&
-                            r.permission == WORKERLET_PERMISSION_READ && r.resource != NULL &&
-                            workerlet::win32_sandbox::path_requires_current_user_read(
-                                std::string(r.resource))) {
-                            token_opts.keep_current_user = true;
-                            break;
-                        }
-                    }
-                }
-                HANDLE primary_token = NULL;
-                std::string win_err;
-                if (!workerlet::win32_sandbox::create_strict_primary_token(
-                        token_opts, &primary_token, &win_err) ||
-                    !workerlet::win32_sandbox::create_strict_job_object(
-                        config.process_memory_limit,
-                        /*kill_on_job_close=*/true, &outer_job_handle, &win_err)) {
-                    if (primary_token != NULL) {
-                        CloseHandle(primary_token);
-                    }
-                    if (outer_job_handle != NULL) {
-                        CloseHandle(outer_job_handle);
-                    }
-                    DeleteProcThreadAttributeList(startup.lpAttributeList);
-                    HeapFree(GetProcessHeap(), 0, startup.lpAttributeList);
-                    if (dup_source_handle != NULL) {
-                        CloseHandle(dup_source_handle);
-                    }
-                    if (dup_tls_ca_handle != NULL) {
-                        CloseHandle(dup_tls_ca_handle);
-                    }
-                    close(sockets[0]);
-                    close(sockets[1]);
-                    workerlet::abi::set_error(win_err.c_str());
-                    return WORKERLET_SYSTEM_ERROR;
-                }
-                created = CreateProcessAsUserA(
-                    primary_token, worker_path, &command_line[0], NULL, NULL, TRUE,
-                    EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_SUSPENDED,
-                    worker_environment, NULL, &startup.StartupInfo, &process_info);
-                CloseHandle(primary_token);
-                if (created) {
-                    if (!AssignProcessToJobObject(outer_job_handle, process_info.hProcess) ||
-                        ResumeThread(process_info.hThread) == static_cast<DWORD>(-1)) {
-                        TerminateProcess(process_info.hProcess, 1);
-                        WaitForSingleObject(process_info.hProcess, 5000);
-                        CloseHandle(process_info.hThread);
-                        CloseHandle(process_info.hProcess);
-                        CloseHandle(outer_job_handle);
-                        outer_job_handle = NULL;
-                        created = FALSE;
-                    } else {
-                        win32_preinstalled_features = WORKERLET_SANDBOX_FEATURE_JOB_OBJECT |
-                                                      WORKERLET_SANDBOX_FEATURE_RESTRICTED_TOKEN;
-                    }
-                } else {
-                    CloseHandle(outer_job_handle);
-                    outer_job_handle = NULL;
-                }
-            } else {
-                created = CreateProcessA(worker_path, &command_line[0], NULL, NULL, TRUE,
-                                         EXTENDED_STARTUPINFO_PRESENT, worker_environment, NULL,
-                                         &startup.StartupInfo, &process_info);
-            }
-#else
-            created = CreateProcessA(worker_path, &command_line[0], NULL, NULL, TRUE,
-                                     EXTENDED_STARTUPINFO_PRESENT, worker_environment, NULL,
-                                     &startup.StartupInfo, &process_info);
-#endif
-            DeleteProcThreadAttributeList(startup.lpAttributeList);
-            HeapFree(GetProcessHeap(), 0, startup.lpAttributeList);
-            if (dup_source_handle != NULL) {
-                CloseHandle(dup_source_handle);
-            }
-            if (dup_tls_ca_handle != NULL) {
-                CloseHandle(dup_tls_ca_handle);
-            }
-            close(sockets[1]);
-            if (!created) {
-                close(sockets[0]);
-                return WORKERLET_CHILD_ERROR;
-            }
-            CloseHandle(process_info.hThread);
-            // Named "pid" like the POSIX branch so the shared post-spawn paths
-            // (cgroup rejection, worker construction, reap-on-failure) compile
-            // against one identifier: a HANDLE here, pid_t elsewhere.
-            HANDLE pid = process_info.hProcess;
-#else
             // Never forward host variables, including WORKERLET_* diagnostic controls.
             // A non-null empty vector also avoids platform-dependent NULL semantics.
             char* worker_environment[] = {NULL};
@@ -3023,7 +2879,6 @@ workerlet_result spawn_worker_internal(const workerlet_worker_config* input,
             worker->max_header_bytes = config.max_header_bytes;
             worker->max_queued_bytes = config.max_queued_bytes;
             worker->write_offset = 0;
-            worker->ipc_metrics_enabled = false;
 
             // WP-06, spec §10.2/§10.4: allocations between fork and the first
             // wire frame (cgroup attach, hello encode/queue) may throw; the child
@@ -3091,6 +2946,8 @@ workerlet_result workerlet_worker_spawn_ex(const workerlet_worker_config* config
 // contract of each entry point.
 // ---------------------------------------------------------------------
 
+} // extern "C"
+
 namespace {
 
 // Shared precondition: a live v4 channel registry (spawn_ex with the
@@ -3110,27 +2967,82 @@ workerlet_result channel_abi_readiness(workerlet_worker* worker) {
 }
 
 workerlet_result apply_and_queue_host(workerlet_worker* worker, workerlet::protocol::Frame* frame) {
-    // the registry pins the connection's wire version
+    // Validate against the registry FIRST without copying or mutating state,
+    // preserving WORKERLET_PROTOCOL_ERROR precedence over WORKERLET_WOULD_BLOCK.
     frame->version = workerlet::protocol::kVersion;
-    workerlet::ChannelRegistry next = worker->channel_registry;
-    const workerlet::ChannelRegistry::ApplyResult applied =
-        next.apply(workerlet::ChannelSide::Host, *frame);
-    if (!applied.accepted) {
+    if (!worker->channel_registry.validate(workerlet::ChannelSide::Host, *frame).accepted) {
         return WORKERLET_PROTOCOL_ERROR;
     }
-    const workerlet_result queued = queue_frame(worker, *frame);
-    if (queued == WORKERLET_OK) {
-        worker->channel_registry = std::move(next);
-        sync_channel_clock_arm(worker);
-        if (frame->type == workerlet::protocol::kChannelAccept) {
-            worker->announced_channel_id =
-                workerlet::protocol::load_u32_at(frame->payload.data() + 8);
-        }
+    if (!worker || worker->closed) {
+        return WORKERLET_CLOSED;
     }
-    return queued;
+    std::vector<uint8_t> wire(0);
+    if (!workerlet::protocol::encode(*frame, &wire)) {
+        return WORKERLET_INVALID_ARGUMENT;
+    }
+    const size_t wire_size = wire.size();
+    if (worker->inspector_enabled) {
+        if (!inspector_runtime_window_allows(worker, frame->type, wire_size, 1)) {
+            return WORKERLET_WOULD_BLOCK;
+        }
+        if (frame->type != workerlet::protocol::kShutdown) {
+            const size_t queued = inspector_runtime_queued_bytes(worker);
+            if (wire_size > worker->max_queued_bytes ||
+                queued > worker->max_queued_bytes - wire_size) {
+                return WORKERLET_WOULD_BLOCK;
+            }
+        }
+        worker->runtime_lane.emplace_back();
+        try {
+            if (!worker->channel_registry.apply(workerlet::ChannelSide::Host, *frame).accepted) {
+                worker->runtime_lane.pop_back();
+                return WORKERLET_PROTOCOL_ERROR;
+            }
+        } catch (...) {
+            worker->runtime_lane.pop_back();
+            throw;
+        }
+        workerlet_worker::OutboundFrame& outbound = worker->runtime_lane.back();
+        outbound.type = frame->type;
+        outbound.request_id = frame->request_id;
+        outbound.accounts_runtime_window =
+            worker->protocol_ready && frame->type != workerlet::protocol::kShutdown;
+        outbound.wire.swap(wire);
+        worker->runtime_lane_bytes += wire_size;
+        if (outbound.accounts_runtime_window) {
+            worker->runtime_tx_bytes_total += wire_size;
+            worker->runtime_tx_frames_total += 1;
+        }
+    } else {
+        const size_t queued = worker->write_buffer.size() - worker->write_offset;
+        if (wire_size > worker->max_queued_bytes || queued > worker->max_queued_bytes - wire_size) {
+            return WORKERLET_WOULD_BLOCK;
+        }
+        if (worker->write_offset &&
+            (worker->write_offset >= worker->write_buffer.size() / 2 ||
+             worker->write_buffer.size() > worker->max_queued_bytes - wire_size)) {
+            worker->write_buffer.erase(worker->write_buffer.begin(),
+                                       worker->write_buffer.begin() + worker->write_offset);
+            worker->write_offset = 0;
+        }
+        worker->write_buffer.reserve(worker->write_buffer.size() + wire_size);
+        if (!worker->channel_registry.apply(workerlet::ChannelSide::Host, *frame).accepted) {
+            return WORKERLET_PROTOCOL_ERROR;
+        }
+        const size_t prev_size = worker->write_buffer.size();
+        worker->write_buffer.resize(prev_size + wire_size);
+        std::memcpy(worker->write_buffer.data() + prev_size, wire.data(), wire_size);
+    }
+    sync_channel_clock_arm(worker);
+    if (frame->type == workerlet::protocol::kChannelAccept) {
+        worker->announced_channel_id = workerlet::protocol::load_u32_at(frame->payload.data() + 8);
+    }
+    return WORKERLET_OK;
 }
 
 } // namespace
+
+extern "C" {
 
 workerlet_result workerlet_channel_event_init_sized(workerlet_channel_event* event,
                                                     uint32_t caller_size) {
@@ -3496,12 +3408,23 @@ workerlet_result workerlet_worker_upgrade_begin(workerlet_worker* worker, uint64
             tail.channel_id = channel_id;
             tail.max_message_bytes = max_message_bytes;
             workerlet::protocol::encode_upgrade_tail(tail, &probe.payload);
-            workerlet::ChannelRegistry next = worker->channel_registry;
-            if (!next.apply(workerlet::ChannelSide::Host, probe).accepted) {
+            if (!worker->channel_registry.validate(workerlet::ChannelSide::Host, probe).accepted) {
                 return WORKERLET_PROTOCOL_ERROR;
             }
-            worker->staged_upgrades.emplace(request_id, tail);
-            worker->channel_registry = std::move(next);
+            const auto staged = worker->staged_upgrades.emplace(request_id, tail);
+            try {
+                if (!worker->channel_registry.apply(workerlet::ChannelSide::Host, probe).accepted) {
+                    if (staged.second) {
+                        worker->staged_upgrades.erase(staged.first);
+                    }
+                    return WORKERLET_PROTOCOL_ERROR;
+                }
+            } catch (...) {
+                if (staged.second) {
+                    worker->staged_upgrades.erase(staged.first);
+                }
+                throw;
+            }
             sync_channel_clock_arm(worker);
             return WORKERLET_OK;
         },
@@ -4173,24 +4096,15 @@ static workerlet_result begin_request_impl(workerlet_worker* worker, uint64_t re
     if (worker->inspector_enabled) {
         if (!inspector_runtime_window_allows(worker, workerlet::protocol::kRequestHead, wire_size,
                                              1)) {
-            if (worker->ipc_metrics_enabled) {
-                worker->ipc_metrics.queue_would_block.fetch_add(1, std::memory_order_relaxed);
-            }
             return WORKERLET_WOULD_BLOCK;
         }
         const size_t queued = inspector_runtime_queued_bytes(worker);
         if (wire_size > worker->max_queued_bytes || queued > worker->max_queued_bytes - wire_size) {
-            if (worker->ipc_metrics_enabled) {
-                worker->ipc_metrics.queue_would_block.fetch_add(1, std::memory_order_relaxed);
-            }
             return WORKERLET_WOULD_BLOCK;
         }
     } else {
         const size_t queued = worker->write_buffer.size() - worker->write_offset;
         if (wire_size > worker->max_queued_bytes || queued > worker->max_queued_bytes - wire_size) {
-            if (worker->ipc_metrics_enabled) {
-                worker->ipc_metrics.queue_would_block.fetch_add(1, std::memory_order_relaxed);
-            }
             return WORKERLET_WOULD_BLOCK;
         }
     }
@@ -4268,11 +4182,6 @@ static workerlet_result begin_request_impl(workerlet_worker* worker, uint64_t re
         worker->write_buffer.resize(saved_write_size);
         worker->requests.erase(request_id);
         throw;
-    }
-    if (worker->ipc_metrics_enabled) {
-        worker->ipc_metrics.queued_wire_bytes.fetch_add(wire_size, std::memory_order_relaxed);
-        record_queued_high_water(worker, worker->write_buffer.size() - worker->write_offset);
-        worker->ipc_metrics.queued_frames.fetch_add(1, std::memory_order_relaxed);
     }
     forget_canceled_request(worker, request_id);
     if (upgrade != worker->staged_upgrades.end()) {
@@ -4486,17 +4395,10 @@ workerlet_result write_slice_with_poll(workerlet_worker* worker, const uint8_t* 
             size > worker->inspector_test_write_budget) {
             size = worker->inspector_test_write_budget;
         }
-        if (worker->ipc_metrics_enabled) {
-            worker->ipc_metrics.socket_write_calls.fetch_add(1, std::memory_order_relaxed);
-        }
         const ssize_t written = write_socket(worker->fd, data, size);
         if (written > 0) {
             if (honor_test_budget && worker->inspector_test_write_budget_enabled) {
                 worker->inspector_test_write_budget -= static_cast<size_t>(written);
-            }
-            if (worker->ipc_metrics_enabled) {
-                worker->ipc_metrics.socket_write_bytes.fetch_add(static_cast<uint64_t>(written),
-                                                                 std::memory_order_relaxed);
             }
             if (flushed_bytes) {
                 *flushed_bytes += static_cast<size_t>(written);
@@ -4508,9 +4410,6 @@ workerlet_result write_slice_with_poll(workerlet_worker* worker, const uint8_t* 
             continue;
         }
         if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (worker->ipc_metrics_enabled) {
-                worker->ipc_metrics.socket_write_eagain.fetch_add(1, std::memory_order_relaxed);
-            }
             if (!allow_poll_wait) {
                 return WORKERLET_WOULD_BLOCK;
             }
@@ -4612,9 +4511,6 @@ workerlet_result flush_worker_outbound(workerlet_worker* worker, bool allow_poll
     const auto clock_result = advance_channel_clock(worker);
     if (clock_result != WORKERLET_OK)
         return clock_result;
-    if (worker->ipc_metrics_enabled) {
-        worker->ipc_metrics.flush_calls.fetch_add(1, std::memory_order_relaxed);
-    }
     // Total EAGAIN retry window for this flush call: once the first
     // WOULD_BLOCK appears, all subsequent EAGAIN waits share one deadline
     // instead of resetting a fresh per-poll timeout each time.
@@ -4717,9 +4613,6 @@ workerlet_result workerlet_worker_next_event(workerlet_worker* worker, workerlet
             const auto clock_result = advance_channel_clock(worker);
             if (clock_result != WORKERLET_OK)
                 return clock_result;
-            if (worker->ipc_metrics_enabled) {
-                worker->ipc_metrics.next_event_calls.fetch_add(1, std::memory_order_relaxed);
-            }
             // §13.2: the hard timeout killed the worker with requests inflight;
             // deliver the remaining terminal reasons before reporting the closed
             // channel. The construction mirrors the timeout branch (all fields
@@ -4760,10 +4653,6 @@ workerlet_result workerlet_worker_next_event(workerlet_worker* worker, workerlet
                         if (!dst || avail == 0) {
                             return WORKERLET_PROTOCOL_ERROR;
                         }
-                        if (worker->ipc_metrics_enabled) {
-                            worker->ipc_metrics.socket_read_calls.fetch_add(
-                                1, std::memory_order_relaxed);
-                        }
                         const ssize_t read_size =
 #if defined(_WIN32)
                             workerlet::win32::read_fd(worker->fd, dst, avail);
@@ -4771,10 +4660,6 @@ workerlet_result workerlet_worker_next_event(workerlet_worker* worker, workerlet
                             read(worker->fd, dst, avail);
 #endif
                         if (read_size > 0) {
-                            if (worker->ipc_metrics_enabled) {
-                                worker->ipc_metrics.socket_read_bytes.fetch_add(
-                                    static_cast<uint64_t>(read_size), std::memory_order_relaxed);
-                            }
                             worker->parser.commit_write(static_cast<size_t>(read_size));
                             break;
                         }
@@ -4799,10 +4684,6 @@ workerlet_result workerlet_worker_next_event(workerlet_worker* worker, workerlet
                             continue;
                         }
                         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                            if (worker->ipc_metrics_enabled) {
-                                worker->ipc_metrics.socket_read_eagain.fetch_add(
-                                    1, std::memory_order_relaxed);
-                            }
                             if ((!worker->requests.empty() ||
                                  !worker->pending_cancel_requests.empty()) &&
                                 !worker->inspector_paused) {
@@ -4897,9 +4778,6 @@ workerlet_result workerlet_worker_next_event(workerlet_worker* worker, workerlet
                 }
                 if (parse_result == workerlet::protocol::kParseError) {
                     return WORKERLET_PROTOCOL_ERROR;
-                }
-                if (worker->ipc_metrics_enabled) {
-                    worker->ipc_metrics.parsed_frames.fetch_add(1, std::memory_order_relaxed);
                 }
                 if (frame.request_id != 0) {
                     if (workerlet_worker::PendingCancelState* pending =
@@ -5194,7 +5072,6 @@ workerlet_result adopt_socket_for_test(int fd, uint32_t capabilities, uint32_t m
     worker->max_header_bytes = 64u * 1024u;
     worker->max_queued_bytes = max_queued_bytes ? max_queued_bytes : (16u * 1024u * 1024u);
     worker->write_offset = 0;
-    worker->ipc_metrics_enabled = false;
     worker->protocol_capabilities = capabilities | workerlet::protocol::kCapInspector;
     worker->worker_capabilities = worker->protocol_capabilities;
     worker->inspector_enabled = true;

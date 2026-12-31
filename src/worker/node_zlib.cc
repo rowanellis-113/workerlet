@@ -12,6 +12,7 @@
 // 4. Zero file I/O (no gz* symbols compiled) and single-threaded zstd (sandbox-safe).
 
 #include "worker/node_zlib.h"
+#include "worker/qjs_raii.h"
 
 #include <brotli/decode.h>
 #include <brotli/encode.h>
@@ -643,25 +644,27 @@ struct ZlibStreamState {
 
     JSValue make_result(JSContext* ctx, const QjsByteBuffer& output, bool ended,
                         size_t consumed = 0, bool has_more = false) {
-        JSValue obj = JS_NewObject(ctx);
-        if (JS_IsException(obj))
+        workerlet::qjs::JsValueGuard obj(ctx, JS_NewObject(ctx));
+        if (obj.is_exception())
             return JS_EXCEPTION;
         JSValue ab = make_arraybuffer(ctx, output.data(), output.size());
         if (JS_IsException(ab)) {
-            JS_FreeValue(ctx, obj);
             return JS_EXCEPTION;
         }
-        if (JS_SetPropertyStr(ctx, obj, "buf", ab) < 0 ||
-            JS_SetPropertyStr(ctx, obj, "bytesWritten",
-                              JS_NewInt64(ctx, static_cast<int64_t>(bytes_written))) < 0 ||
-            JS_SetPropertyStr(ctx, obj, "ended", JS_NewBool(ctx, ended)) < 0 ||
-            JS_SetPropertyStr(ctx, obj, "consumed",
-                              JS_NewInt64(ctx, static_cast<int64_t>(consumed))) < 0 ||
-            JS_SetPropertyStr(ctx, obj, "hasMore", JS_NewBool(ctx, has_more)) < 0) {
-            JS_FreeValue(ctx, obj);
+        if (JS_DefinePropertyValueStr(ctx, obj.get(), "buf", ab, JS_PROP_C_W_E) < 0 ||
+            JS_DefinePropertyValueStr(ctx, obj.get(), "bytesWritten",
+                                      JS_NewInt64(ctx, static_cast<int64_t>(bytes_written)),
+                                      JS_PROP_C_W_E) < 0 ||
+            JS_DefinePropertyValueStr(ctx, obj.get(), "ended", JS_NewBool(ctx, ended),
+                                      JS_PROP_C_W_E) < 0 ||
+            JS_DefinePropertyValueStr(ctx, obj.get(), "consumed",
+                                      JS_NewInt64(ctx, static_cast<int64_t>(consumed)),
+                                      JS_PROP_C_W_E) < 0 ||
+            JS_DefinePropertyValueStr(ctx, obj.get(), "hasMore", JS_NewBool(ctx, has_more),
+                                      JS_PROP_C_W_E) < 0) {
             return JS_EXCEPTION;
         }
-        return obj;
+        return obj.release();
     }
 
     JSValue process_zlib(JSContext* ctx, const uint8_t* input, size_t input_len, int flush_flag,
@@ -1213,13 +1216,8 @@ JSValue js_zlib_stream_process(JSContext* ctx, JSValueConst, int argc, JSValueCo
     auto* st = static_cast<ZlibStreamState*>(JS_GetOpaque2(ctx, argv[0], g_zlib_stream_class_id));
     if (!st)
         return JS_EXCEPTION;
-    const uint8_t* input = nullptr;
-    size_t input_len = 0;
-    if (!JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1])) {
-        if (!get_bytes_view(ctx, argv[1], &input, &input_len)) {
-            return JS_ThrowTypeError(ctx, "zlib input must be a byte view");
-        }
-    }
+    // R-06: Coerce all scalar arguments BEFORE extracting raw byte pointers from
+    // argv[1] so user valueOf() callbacks cannot detach argv[1]'s ArrayBuffer.
     int32_t flush_flag = 0;
     if (JS_ToInt32(ctx, &flush_flag, argv[2]) < 0)
         return JS_EXCEPTION;
@@ -1230,6 +1228,13 @@ JSValue js_zlib_stream_process(JSContext* ctx, JSValueConst, int argc, JSValueCo
             return JS_EXCEPTION;
         if (ms > 0)
             max_step_bytes = static_cast<size_t>(std::min<int64_t>(ms, kHardMaxOutputBytes));
+    }
+    const uint8_t* input = nullptr;
+    size_t input_len = 0;
+    if (!JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1])) {
+        if (!get_bytes_view(ctx, argv[1], &input, &input_len)) {
+            return JS_ThrowTypeError(ctx, "zlib input must be a byte view");
+        }
     }
     return st->process(ctx, input, input_len, flush_flag, max_step_bytes);
 }
@@ -1309,15 +1314,17 @@ JSValue js_zlib_stream_close(JSContext* ctx, JSValueConst, int argc, JSValueCons
 JSValue js_zlib_crc32(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 1)
         return JS_ThrowTypeError(ctx, "zlibCrc32 requires input");
-    const uint8_t* data = nullptr;
-    size_t len = 0;
-    if (!get_bytes_view(ctx, argv[0], &data, &len)) {
-        return JS_ThrowTypeError(ctx, "crc32 input must be a byte view");
-    }
+    // R-06: Coerce `init` BEFORE extracting raw byte pointers from argv[0] so
+    // user valueOf() cannot detach argv[0]'s ArrayBuffer.
     uint32_t init = 0;
     if (argc >= 2 && !JS_IsUndefined(argv[1])) {
         if (JS_ToUint32(ctx, &init, argv[1]) < 0)
             return JS_EXCEPTION;
+    }
+    const uint8_t* data = nullptr;
+    size_t len = 0;
+    if (!get_bytes_view(ctx, argv[0], &data, &len)) {
+        return JS_ThrowTypeError(ctx, "crc32 input must be a byte view");
     }
     uLong crc = init;
     size_t pos = 0;

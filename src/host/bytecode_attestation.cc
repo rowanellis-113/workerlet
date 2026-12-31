@@ -180,25 +180,10 @@ bool parse_attestation_json(std::string_view json, ParsedClaims* claims,
 }
 
 std::vector<std::uint8_t> build_signed_message(const ParsedClaims& claims) {
-    // The domain includes its terminating NUL: sizeof - 1 is the domain
-    // length, matching the format pinned by the design review.
-    static constexpr char kDomain[] = "workerlet-bytecode-attestation-v1\0";
-    std::vector<std::uint8_t> message(reinterpret_cast<const std::uint8_t*>(kDomain),
-                                      reinterpret_cast<const std::uint8_t*>(kDomain) +
-                                          sizeof(kDomain) - 1);
-    const std::string* fields[] = {
-        &claims.schema,           &claims.application,   &claims.version,
-        &claims.source_name,      &claims.source_sha256, &claims.bytecode_sha256,
-        &claims.compatibility_id, &claims.key_id,
-    };
-    for (const std::string* field : fields) {
-        const std::uint32_t size = static_cast<std::uint32_t>(field->size());
-        message.push_back(static_cast<std::uint8_t>(size >> 24));
-        message.push_back(static_cast<std::uint8_t>(size >> 16));
-        message.push_back(static_cast<std::uint8_t>(size >> 8));
-        message.push_back(static_cast<std::uint8_t>(size));
-        message.insert(message.end(), field->begin(), field->end());
-    }
+    std::vector<std::uint8_t> message;
+    workerlet::bytecode_format::build_attestation_signing_message(
+        claims.schema, claims.application, claims.version, claims.source_name, claims.source_sha256,
+        claims.bytecode_sha256, claims.compatibility_id, claims.key_id, &message);
     return message;
 }
 
@@ -356,7 +341,7 @@ std::string derive_attested_source_name(std::string_view app_id, std::string_vie
     out.append(version);
     out.push_back('/');
     if (bytecode_present) {
-        out.append("bundle.qjsb");
+        out.append(workerlet::bytecode_format::kBytecodeArtifactFile);
     } else {
         out.append(entry_name);
     }

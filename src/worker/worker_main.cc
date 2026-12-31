@@ -111,26 +111,32 @@ JSModuleDef* compile_placeholder_module_loader(JSContext* ctx, const char* modul
 
 #if defined(_WIN32) && !defined(WORKERLET_ASAN_BUILD) && !defined(WORKERLET_SANITIZER_SANDBOX)
 int run_win32_compile_trampoline(const std::string& source_name) {
-    char self_exe[MAX_PATH] = {};
-    const DWORD exe_len = GetModuleFileNameA(NULL, self_exe, MAX_PATH);
-    if (exe_len == 0 || exe_len >= MAX_PATH) {
-        std::cerr << "workerlet-core: GetModuleFileNameA failed for compile trampoline"
+    std::wstring self_exe;
+    if (!workerlet::win32::current_module_path_w(&self_exe)) {
+        std::cerr << "workerlet-core: GetModuleFileNameW failed for compile trampoline"
                   << std::endl;
         return 1;
     }
-    std::string cmd;
-    workerlet::win32::append_windows_quoted_arg(&cmd, self_exe);
-    cmd += " --compile-module --source-name ";
-    workerlet::win32::append_windows_quoted_arg(&cmd, source_name);
-    cmd += " --strict-sandbox --compile-trampolined";
-
-    static const std::size_t sr_prefix = sizeof("SystemRoot=") - 1;
-    char worker_env[MAX_PATH + sizeof("SystemRoot=") + 1] = "SystemRoot=";
-    const UINT sr_len = GetWindowsDirectoryA(worker_env + sr_prefix, MAX_PATH + 1);
-    if (sr_len == 0 || sr_len > MAX_PATH) {
+    std::wstring wide_source_name;
+    if (!workerlet::win32::utf8_to_wide(source_name, &wide_source_name)) {
+        std::cerr << "workerlet-core: invalid UTF-8 --source-name for compile trampoline"
+                  << std::endl;
         return 1;
     }
-    worker_env[sr_prefix + sr_len + 1] = '\0';
+    std::wstring cmd;
+    workerlet::win32::append_windows_quoted_arg_w(&cmd, self_exe);
+    cmd += L" --compile-module --source-name ";
+    workerlet::win32::append_windows_quoted_arg_w(&cmd, wide_source_name);
+    cmd += L" --strict-sandbox --compile-trampolined";
+    std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
+    cmd_buf.push_back(L'\0');
+
+    std::vector<wchar_t> worker_env;
+    if (!workerlet::win32::build_system_root_env_block_w(&worker_env)) {
+        std::cerr << "workerlet-core: GetWindowsDirectoryW failed for compile trampoline"
+                  << std::endl;
+        return 1;
+    }
 
     HANDLE std_in = GetStdHandle(STD_INPUT_HANDLE);
     HANDLE std_out = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -163,7 +169,7 @@ int run_win32_compile_trampoline(const std::string& source_name) {
     add_h(dup_out);
     add_h(dup_err);
 
-    STARTUPINFOEXA si;
+    STARTUPINFOEXW si;
     std::memset(&si, 0, sizeof(si));
     si.StartupInfo.cb = sizeof(si);
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -196,10 +202,10 @@ int run_win32_compile_trampoline(const std::string& source_name) {
     std::memset(&pi, 0, sizeof(pi));
     BOOL created = FALSE;
     if (sec_ok) {
-        created =
-            CreateProcessAsUserA(primary, self_exe, &cmd[0], NULL, NULL, TRUE,
-                                 EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_SUSPENDED,
-                                 worker_env, NULL, &si.StartupInfo, &pi);
+        created = CreateProcessAsUserW(primary, self_exe.c_str(), &cmd_buf[0], NULL, NULL, TRUE,
+                                       EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT |
+                                           DETACHED_PROCESS | CREATE_SUSPENDED,
+                                       &worker_env[0], NULL, &si.StartupInfo, &pi);
         if (created) {
             if (!AssignProcessToJobObject(outer_job, pi.hProcess) ||
                 ResumeThread(pi.hThread) == static_cast<DWORD>(-1)) {
@@ -699,6 +705,9 @@ int workerlet_is_worker_cli(int argc, char** argv) {
         const char* arg = argv[i];
         if (arg == nullptr) {
             continue;
+        }
+        if (std::strcmp(arg, "--") == 0) {
+            break;
         }
         if (std::strcmp(arg, "--ipc-fd") == 0 || std::strncmp(arg, "--ipc-fd=", 9) == 0 ||
             std::strcmp(arg, "--compile-module") == 0) {

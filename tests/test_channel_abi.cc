@@ -6,19 +6,28 @@
 // events on the pump, exact wire bytes for every host operation (the
 // peer logs each received frame), and the negative controls (bad
 // READY caps, short tail, closure violation; default v4 callers gated).
+#include "common/win32_compat.h"
+
 #include "workerlet/runtime.h"
 
-#include <string.h>
-#include <time.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+#ifndef WORKERLET_FAKE_PEER_PATH
+#define WORKERLET_FAKE_PEER_PATH ""
+#endif
 
 namespace {
 
@@ -35,14 +44,67 @@ std::string peer_path;
 std::string fixture_directory;
 std::vector<std::string> fixture_files;
 
-std::string fixture_log_path(const char* path) {
-    const std::string original(path);
-    return fixture_directory + "/" + original.substr(original.find_last_of('/') + 1);
+void record_fixture_file(const std::string& path) {
+    for (size_t i = 0; i < fixture_files.size(); ++i) {
+        if (fixture_files[i] == path) {
+            return;
+        }
+    }
+    fixture_files.push_back(path);
 }
 
+std::string fixture_log_path(const char* path) {
+    const std::string original(path);
+    const size_t sep = original.find_last_of("/\\");
+    const std::string base = (sep == std::string::npos) ? original : original.substr(sep + 1);
+#if defined(_WIN32)
+    return fixture_directory + "\\" + base;
+#else
+    return fixture_directory + "/" + base;
+#endif
+}
+
+bool remove_fixture_file(const std::string& path) {
+#if defined(_WIN32)
+    std::wstring wpath;
+    if (!workerlet::win32::utf8_to_wide(path, &wpath) || wpath.empty()) {
+        return false;
+    }
+    for (int attempt = 0; attempt < 40; ++attempt) {
+        if (DeleteFileW(wpath.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND) {
+            return true;
+        }
+        Sleep(25);
+    }
+    return false;
+#else
+    return unlink(path.c_str()) == 0 || errno == ENOENT;
+#endif
+}
+
+bool remove_fixture_directory(const std::string& path) {
+#if defined(_WIN32)
+    std::wstring wpath;
+    if (!workerlet::win32::utf8_to_wide(path, &wpath) || wpath.empty()) {
+        return false;
+    }
+    for (int attempt = 0; attempt < 40; ++attempt) {
+        if (RemoveDirectoryW(wpath.c_str())) {
+            return true;
+        }
+        Sleep(25);
+    }
+    return false;
+#else
+    return rmdir(path.c_str()) == 0;
+#endif
+}
+
+#if !defined(_WIN32)
 std::string shell_quote(const std::string& value) {
     std::string quoted = "'";
-    for (char c : value) {
+    for (size_t i = 0; i < value.size(); ++i) {
+        const char c = value[i];
         if (c == '\'')
             quoted += "'\\''";
         else
@@ -50,28 +112,124 @@ std::string shell_quote(const std::string& value) {
     }
     return quoted + "'";
 }
+#endif
 
 std::string peer_launcher(const char* scenario, const char* log_path) {
+    const std::string log = fixture_log_path(log_path);
+#if defined(_WIN32)
+    const std::string exe_path =
+        fixture_directory + "\\peer-" + std::to_string(fixture_files.size()) + ".exe";
+    const std::string cfg_path = exe_path + ".cfg";
+    std::wstring wpeer;
+    std::wstring wexe;
+    std::wstring wcfg;
+    const bool paths_ok = workerlet::win32::utf8_to_wide(peer_path, &wpeer) && !wpeer.empty() &&
+                          workerlet::win32::utf8_to_wide(exe_path, &wexe) && !wexe.empty() &&
+                          workerlet::win32::utf8_to_wide(cfg_path, &wcfg) && !wcfg.empty();
+    bool linked = false;
+    if (paths_ok) {
+        linked = CreateHardLinkW(wexe.c_str(), wpeer.c_str(), NULL) != FALSE ||
+                 CopyFileW(wpeer.c_str(), wexe.c_str(), FALSE) != FALSE;
+    }
+    bool cfg_written = false;
+    if (linked) {
+        FILE* cfg = _wfopen(wcfg.c_str(), L"wb");
+        if (cfg != nullptr) {
+            const std::string payload = std::string(scenario) + "\n" + log + "\n";
+            cfg_written = std::fwrite(payload.data(), 1, payload.size(), cfg) == payload.size();
+            if (std::fclose(cfg) != 0) {
+                cfg_written = false;
+            }
+        }
+    }
+    require(paths_ok && linked && cfg_written, "create explicit peer launcher");
+    record_fixture_file(exe_path);
+    record_fixture_file(cfg_path);
+    record_fixture_file(log);
+    return exe_path;
+#else
     const std::string path =
         fixture_directory + "/peer-" + std::to_string(fixture_files.size()) + ".sh";
-    const std::string log = fixture_log_path(log_path);
-    std::ofstream file(path);
+    std::ofstream file(path.c_str());
     file << "#!/bin/sh\nexec " << shell_quote(peer_path) << " --test-scenario "
          << shell_quote(scenario) << " --test-log " << shell_quote(log) << " \"$@\"\n";
     file.close();
     require(static_cast<bool>(file) && chmod(path.c_str(), 0700) == 0,
             "create explicit peer launcher");
-    fixture_files.push_back(path);
-    fixture_files.push_back(log);
+    record_fixture_file(path);
+    record_fixture_file(log);
     return path;
+#endif
 }
 
 std::string read_log(const char* path) {
-    std::ifstream in(fixture_log_path(path));
+    const std::string full_path = fixture_log_path(path);
+#if defined(_WIN32)
+    std::wstring wpath;
+    if (!workerlet::win32::utf8_to_wide(full_path, &wpath) || wpath.empty()) {
+        require(false, "peer wire log path converts to UTF-16");
+        return std::string();
+    }
+    FILE* in = _wfopen(wpath.c_str(), L"rb");
+    require(in != nullptr, "peer wire log exists for this run");
+    if (in == nullptr) {
+        return std::string();
+    }
+    std::string contents;
+    char buf[1024];
+    for (;;) {
+        const size_t n = std::fread(buf, 1, sizeof(buf), in);
+        if (n > 0) {
+            contents.append(buf, n);
+        }
+        if (n < sizeof(buf)) {
+            break;
+        }
+    }
+    std::fclose(in);
+    return contents;
+#else
+    std::ifstream in(full_path.c_str());
     require(static_cast<bool>(in), "peer wire log exists for this run");
     std::stringstream buffer;
     buffer << in.rdbuf();
     return buffer.str();
+#endif
+}
+
+bool create_fixture_directory(std::string* out) {
+#if defined(_WIN32)
+    const DWORD needed = GetTempPathW(0, NULL);
+    if (needed == 0) {
+        return false;
+    }
+    std::vector<wchar_t> temp_buf(static_cast<size_t>(needed) + 1U, L'\0');
+    const DWORD len = GetTempPathW(static_cast<DWORD>(temp_buf.size()), &temp_buf[0]);
+    if (len == 0 || len >= temp_buf.size()) {
+        return false;
+    }
+    std::wstring base(&temp_buf[0], static_cast<size_t>(len));
+    if (!base.empty() && base[base.size() - 1] != L'\\' && base[base.size() - 1] != L'/') {
+        base.push_back(L'\\');
+    }
+    const DWORD pid = GetCurrentProcessId();
+    const ULONGLONG tick = GetTickCount64();
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+        std::wstring candidate = base + L"workerlet-channel-abi-" + std::to_wstring(pid) + L"-" +
+                                 std::to_wstring(tick) + L"-" + std::to_wstring(attempt);
+        if (CreateDirectoryW(candidate.c_str(), NULL)) {
+            return workerlet::win32::wide_to_utf8(candidate, out);
+        }
+    }
+    return false;
+#else
+    char directory[] = "/tmp/workerlet-channel-abi-XXXXXX";
+    if (!mkdtemp(directory)) {
+        return false;
+    }
+    *out = directory;
+    return true;
+#endif
 }
 
 workerlet_worker_config base_config(const char* worker_path) {
@@ -110,24 +268,22 @@ workerlet_worker* spawn_peer(const char* scenario, const char* log_path,
 
 workerlet_result wait_event(workerlet_worker* worker, workerlet_event* event) {
     for (int i = 0; i < 400; ++i) {
-        const auto result = workerlet_worker_next_event(worker, event);
+        const workerlet_result result = workerlet_worker_next_event(worker, event);
         if (result != WORKERLET_WOULD_BLOCK)
             return result;
-        struct timespec pause = {0, 5 * 1000 * 1000};
-        nanosleep(&pause, nullptr);
+        workerlet::win32::usleep(5000);
     }
     return WORKERLET_WOULD_BLOCK;
 }
 
 void flush_all(workerlet_worker* worker) {
     for (int i = 0; i < 400; ++i) {
-        const auto result = workerlet_worker_flush(worker);
+        const workerlet_result result = workerlet_worker_flush(worker);
         if (result == WORKERLET_OK)
             return;
         if (result != WORKERLET_WOULD_BLOCK)
             break;
-        struct timespec pause = {0, 5 * 1000 * 1000};
-        nanosleep(&pause, nullptr);
+        workerlet::win32::usleep(5000);
     }
     require(false, "flush completes before its deadline");
 }
@@ -173,13 +329,15 @@ void test_queue_refusal_is_transactional() {
     workerlet_channel_event decoded;
     require(workerlet_channel_event_decode(&event, &decoded, sizeof(decoded)) == WORKERLET_OK &&
                 decoded.message.size == message.size() &&
-                memcmp(decoded.message.data, message.data(), message.size()) == 0,
+                std::memcmp(decoded.message.data, message.data(), message.size()) == 0,
             "retried data is byte-exact");
     workerlet_worker_destroy(worker);
 }
 
 void test_real_upgrade_head_and_lifetime() {
-    for (const char* scenario : {"upgrade-flow", "upgrade-reject"}) {
+    const char* const scenarios[] = {"upgrade-flow", "upgrade-reject"};
+    for (size_t si = 0; si < sizeof(scenarios) / sizeof(scenarios[0]); ++si) {
+        const char* scenario = scenarios[si];
         workerlet_worker* worker = spawn_peer(scenario, "/tmp/workerlet-fake-peer-upgrade.log");
         require(worker != nullptr, "upgrade peer spawns");
         if (!worker)
@@ -207,13 +365,13 @@ void test_real_upgrade_head_and_lifetime() {
         size_t count = 0;
         require(workerlet_response_header_count(&event, &count) == WORKERLET_OK && count == 1,
                 "ordinary header helpers exclude the upgrade tail");
-        const bool accepted = strcmp(scenario, "upgrade-flow") == 0;
+        const bool accepted = std::strcmp(scenario, "upgrade-flow") == 0;
         require(event.status == (accepted ? 101u : 403u), "upgrade response status");
         const uint8_t byte = 'x';
-        const auto sent = workerlet_worker_channel_send(worker, 2, &byte, 1,
-                                                        WORKERLET_CHANNEL_FLAG_START |
-                                                            WORKERLET_CHANNEL_FLAG_END |
-                                                            WORKERLET_CHANNEL_FLAG_TEXT);
+        const workerlet_result sent = workerlet_worker_channel_send(
+            worker, 2, &byte, 1,
+            WORKERLET_CHANNEL_FLAG_START | WORKERLET_CHANNEL_FLAG_END |
+                WORKERLET_CHANNEL_FLAG_TEXT);
         require(sent == (accepted ? WORKERLET_OK : WORKERLET_PROTOCOL_ERROR),
                 "101 commits independent channel; non-101 releases reservation");
         if (accepted) {
@@ -253,7 +411,7 @@ void test_real_upgrade_head_and_lifetime() {
 // Typed decoder units on fabricated events (no process needed).
 void test_typed_decoder_units() {
     workerlet_event event;
-    memset(&event, 0, sizeof(event));
+    std::memset(&event, 0, sizeof(event));
     event.struct_size = sizeof(event);
     event.type = WORKERLET_EVENT_CHANNEL_CREDIT;
     // payload: channel 7, credit 4096 (A2 layout, LE)
@@ -264,9 +422,10 @@ void test_typed_decoder_units() {
 
     workerlet_channel_event decoded;
     workerlet_channel_event_init(&decoded);
-    require(decoded.struct_size == (uint32_t)sizeof(decoded),
+    require(decoded.struct_size == static_cast<uint32_t>(sizeof(decoded)),
             "channel event init stamps caller size");
-    require(workerlet_channel_event_decode(&event, &decoded, sizeof(decoded)) == WORKERLET_OK,
+    require(workerlet_channel_event_decode(&event, &decoded,
+                                           static_cast<uint32_t>(sizeof(decoded))) == WORKERLET_OK,
             "credit event decodes");
     require(decoded.kind == WORKERLET_EVENT_CHANNEL_CREDIT && decoded.channel_id == 7 &&
                 decoded.credit == 4096,
@@ -274,24 +433,27 @@ void test_typed_decoder_units() {
 
     // wrong event kind is rejected
     workerlet_event plain;
-    memset(&plain, 0, sizeof(plain));
+    std::memset(&plain, 0, sizeof(plain));
     plain.struct_size = sizeof(plain);
     plain.type = WORKERLET_EVENT_LOG;
-    require(workerlet_channel_event_decode(&plain, &decoded, sizeof(decoded)) ==
-                WORKERLET_INVALID_ARGUMENT,
-            "non-channel event rejected by the decoder");
+    require(
+        workerlet_channel_event_decode(&plain, &decoded, static_cast<uint32_t>(sizeof(decoded))) ==
+            WORKERLET_INVALID_ARGUMENT,
+        "non-channel event rejected by the decoder");
 
     // undersized caller buffer is rejected (two-way negotiation)
     workerlet_channel_event small;
-    require(
-        workerlet_channel_event_decode(&event, &small, offsetof(workerlet_channel_event, kind)) ==
-            WORKERLET_INVALID_ARGUMENT,
-        "caller_size below the fixed prefix rejected");
+    require(workerlet_channel_event_decode(
+                &event, &small, static_cast<uint32_t>(offsetof(workerlet_channel_event, kind))) ==
+                WORKERLET_INVALID_ARGUMENT,
+            "caller_size below the fixed prefix rejected");
 
     // Each supported prefix must leave all following bytes untouched.
-    for (uint32_t prefix = offsetof(workerlet_channel_event, kind) + 4; prefix < sizeof(decoded);
-         ++prefix) {
-        memset(&decoded, 0xA5, sizeof(decoded));
+    const uint32_t first_prefix =
+        static_cast<uint32_t>(offsetof(workerlet_channel_event, kind)) + 4U;
+    const uint32_t full_decoded_size = static_cast<uint32_t>(sizeof(decoded));
+    for (uint32_t prefix = first_prefix; prefix < full_decoded_size; ++prefix) {
+        std::memset(&decoded, 0xA5, sizeof(decoded));
         require(workerlet_channel_event_decode(&event, &decoded, prefix) == WORKERLET_OK,
                 "credit decodes into prefix");
         const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&decoded);
@@ -305,17 +467,18 @@ void test_typed_decoder_units() {
     close_event.type = WORKERLET_EVENT_CHANNEL_CLOSE;
     close_event.payload.data = close_payload;
     close_event.payload.size = sizeof(close_payload);
-    require(workerlet_channel_event_decode(&close_event, &decoded, sizeof(decoded)) == WORKERLET_OK,
+    require(workerlet_channel_event_decode(&close_event, &decoded, full_decoded_size) ==
+                WORKERLET_OK,
             "close decodes");
     require(decoded.diagnostic.data == close_payload + 10 && decoded.diagnostic.size == 4,
             "close reason borrows original payload");
     close_payload[4] = 3;
-    require(workerlet_channel_event_decode(&close_event, &decoded, sizeof(decoded)) ==
+    require(workerlet_channel_event_decode(&close_event, &decoded, full_decoded_size) ==
                     WORKERLET_OK &&
                 decoded.close_kind == 3 && decoded.code == 1000 && decoded.diagnostic.size == 4,
             "typed final Close keeps its explicit kind and accepted code/reason");
     close_payload[4] = 4;
-    require(workerlet_channel_event_decode(&close_event, &decoded, sizeof(decoded)) ==
+    require(workerlet_channel_event_decode(&close_event, &decoded, full_decoded_size) ==
                 WORKERLET_PROTOCOL_ERROR,
             "typed decoder still rejects an unknown Close kind");
 
@@ -325,7 +488,8 @@ void test_typed_decoder_units() {
     cancelled.payload.data = cancel_payload;
     cancelled.payload.size = sizeof(cancel_payload);
     uint32_t terminal_reason = 99;
-    require(workerlet_channel_event_decode(&cancelled, &decoded, sizeof(decoded)) == WORKERLET_OK &&
+    require(workerlet_channel_event_decode(&cancelled, &decoded, full_decoded_size) ==
+                    WORKERLET_OK &&
                 decoded.channel_id == 7,
             "assigned channel cancellation decodes its id");
     require(workerlet_channel_cancel_reason(&cancelled, &terminal_reason) == WORKERLET_OK &&
@@ -335,7 +499,8 @@ void test_typed_decoder_units() {
     const uint8_t pending_payload[] = {0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0};
     cancelled.payload.data = pending_payload;
     cancelled.payload.size = sizeof(pending_payload);
-    require(workerlet_channel_event_decode(&cancelled, &decoded, sizeof(decoded)) == WORKERLET_OK &&
+    require(workerlet_channel_event_decode(&cancelled, &decoded, full_decoded_size) ==
+                    WORKERLET_OK &&
                 decoded.channel_id == 0 && decoded.dial_id == 4294967303ULL,
             "pending cancellation keeps full u64 dial identity");
     const uint8_t ack_payload[] = {7, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
@@ -343,16 +508,15 @@ void test_typed_decoder_units() {
     acknowledged.type = WORKERLET_EVENT_CHANNEL_ACK;
     acknowledged.payload.data = ack_payload;
     acknowledged.payload.size = sizeof(ack_payload);
-    require(workerlet_channel_event_decode(&acknowledged, &decoded, sizeof(decoded)) ==
+    require(workerlet_channel_event_decode(&acknowledged, &decoded, full_decoded_size) ==
                     WORKERLET_OK &&
                 decoded.channel_id == 7 && decoded.dial_id == 4294967303ULL,
             "confirmation typed view uses existing id fields without layout growth");
-    for (uint32_t prefix = offsetof(workerlet_channel_event, kind) + 4; prefix < sizeof(decoded);
-         ++prefix) {
-        memset(&decoded, 0xA5, sizeof(decoded));
+    for (uint32_t prefix = first_prefix; prefix < full_decoded_size; ++prefix) {
+        std::memset(&decoded, 0xA5, sizeof(decoded));
         require(workerlet_channel_event_decode(&acknowledged, &decoded, prefix) == WORKERLET_OK,
                 "ACK decodes into caller prefix");
-        const auto* bytes = reinterpret_cast<const uint8_t*>(&decoded);
+        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&decoded);
         for (size_t i = prefix; i < sizeof(decoded); ++i)
             require(bytes[i] == 0xA5, "ACK preserves every caller-size canary");
     }
@@ -364,13 +528,13 @@ void test_typed_decoder_units() {
 
     // malformed payload is a protocol error, not a crash
     workerlet_event broken;
-    memset(&broken, 0, sizeof(broken));
+    std::memset(&broken, 0, sizeof(broken));
     broken.struct_size = sizeof(broken);
     broken.type = WORKERLET_EVENT_CHANNEL_CREDIT;
     const uint8_t junk[] = {0x01};
     broken.payload.data = junk;
     broken.payload.size = sizeof(junk);
-    require(workerlet_channel_event_decode(&broken, &decoded, sizeof(decoded)) ==
+    require(workerlet_channel_event_decode(&broken, &decoded, full_decoded_size) ==
                 WORKERLET_PROTOCOL_ERROR,
             "truncated credit payload rejected");
 }
@@ -383,17 +547,16 @@ void test_default_caller_gated() {
     if (worker == nullptr) {
         return;
     }
-    require(workerlet_worker_flush(worker) == WORKERLET_OK, "flush the default v4 HELLO");
+    flush_all(worker);
     workerlet_event event;
-    memset(&event, 0, sizeof(event));
+    std::memset(&event, 0, sizeof(event));
     event.struct_size = sizeof(event);
     {
         workerlet_result pumped = WORKERLET_WOULD_BLOCK;
         for (int attempt = 0; attempt < 400 && pumped == WORKERLET_WOULD_BLOCK; ++attempt) {
             pumped = workerlet_worker_next_event(worker, &event);
             if (pumped == WORKERLET_WOULD_BLOCK) {
-                struct timespec pause = {0, 5 * 1000 * 1000};
-                nanosleep(&pause, NULL);
+                workerlet::win32::usleep(5000);
             }
         }
         require(pumped == WORKERLET_OK && event.type == WORKERLET_EVENT_READY,
@@ -424,15 +587,18 @@ bool logged_find(const std::string& haystack, const char* prefix, const std::str
 
 void test_negotiation_and_dial_flow() {
     const char* log = "/tmp/workerlet-fake-peer-dial.log";
-    std::remove(fixture_log_path(log).c_str());
+    (void)remove_fixture_file(fixture_log_path(log));
     workerlet_worker* worker = spawn_peer("dial-flow", log);
     require(worker != nullptr, "spawn_ex with channel caps");
+    if (worker == nullptr) {
+        return;
+    }
     // the HELLO is queued at spawn: flush drives it onto the socket
-    require(workerlet_worker_flush(worker) == WORKERLET_OK, "flush HELLO");
+    flush_all(worker);
 
     // READY arrives with the worker's full bitset
     workerlet_event event;
-    memset(&event, 0, sizeof(event));
+    std::memset(&event, 0, sizeof(event));
     event.struct_size = sizeof(event);
     {
         // the pump is non-blocking: retry on WOULD_BLOCK with a
@@ -442,8 +608,7 @@ void test_negotiation_and_dial_flow() {
         for (int attempt = 0; attempt < 400 && pumped == WORKERLET_WOULD_BLOCK; ++attempt) {
             pumped = workerlet_worker_next_event(worker, &event);
             if (pumped == WORKERLET_WOULD_BLOCK) {
-                struct timespec pause = {0, 5 * 1000 * 1000};
-                nanosleep(&pause, NULL);
+                workerlet::win32::usleep(5000);
             }
         }
         require(pumped == WORKERLET_OK && event.type == WORKERLET_EVENT_READY,
@@ -463,8 +628,7 @@ void test_negotiation_and_dial_flow() {
         for (int attempt = 0; attempt < 400 && pumped == WORKERLET_WOULD_BLOCK; ++attempt) {
             pumped = workerlet_worker_next_event(worker, &event);
             if (pumped == WORKERLET_WOULD_BLOCK) {
-                struct timespec pause = {0, 5 * 1000 * 1000};
-                nanosleep(&pause, NULL);
+                workerlet::win32::usleep(5000);
             }
         }
         require(pumped == WORKERLET_OK && event.type == WORKERLET_EVENT_CHANNEL_DIAL,
@@ -472,7 +636,8 @@ void test_negotiation_and_dial_flow() {
     }
     workerlet_channel_event dial;
     workerlet_channel_event_init(&dial);
-    require(workerlet_channel_event_decode(&event, &dial, sizeof(dial)) == WORKERLET_OK,
+    require(workerlet_channel_event_decode(&event, &dial, static_cast<uint32_t>(sizeof(dial))) ==
+                WORKERLET_OK,
             "DIAL decodes");
     require(dial.dial_id == 41 && dial.url.size == 20 &&
                 std::string(reinterpret_cast<const char*>(dial.url.data), dial.url.size) ==
@@ -490,14 +655,13 @@ void test_negotiation_and_dial_flow() {
                 WORKERLET_CHANNEL_FLAG_START | WORKERLET_CHANNEL_FLAG_END |
                     WORKERLET_CHANNEL_FLAG_TEXT) == WORKERLET_OK,
             "channel send queues");
-    require(workerlet_worker_flush(worker) == WORKERLET_OK, "flush after send");
+    flush_all(worker);
     {
         workerlet_result pumped = WORKERLET_WOULD_BLOCK;
         for (int attempt = 0; attempt < 400 && pumped == WORKERLET_WOULD_BLOCK; ++attempt) {
             pumped = workerlet_worker_next_event(worker, &event);
             if (pumped == WORKERLET_WOULD_BLOCK) {
-                struct timespec pause = {0, 5 * 1000 * 1000};
-                nanosleep(&pause, NULL);
+                workerlet::win32::usleep(5000);
             }
         }
         require(pumped == WORKERLET_OK && event.type == WORKERLET_EVENT_CHANNEL_DATA,
@@ -505,7 +669,8 @@ void test_negotiation_and_dial_flow() {
     }
     workerlet_channel_event data_event;
     workerlet_channel_event_init(&data_event);
-    require(workerlet_channel_event_decode(&event, &data_event, sizeof(data_event)) == WORKERLET_OK,
+    require(workerlet_channel_event_decode(
+                &event, &data_event, static_cast<uint32_t>(sizeof(data_event))) == WORKERLET_OK,
             "DATA decodes");
     require(data_event.channel_id == 7 && data_event.message.size == std::string(message).size() &&
                 std::string(reinterpret_cast<const char*>(data_event.message.data),
@@ -517,7 +682,7 @@ void test_negotiation_and_dial_flow() {
     require(workerlet_worker_channel_grant(worker, 7, 4096) == WORKERLET_OK, "grant queues");
     require(workerlet_worker_channel_close(worker, 7, 1000, "done") == WORKERLET_OK,
             "close queues");
-    require(workerlet_worker_flush(worker) == WORKERLET_OK, "flush after grant+close");
+    flush_all(worker);
     // the peer echoes nothing for close (scenario only echoes DATA);
     // a second close from the host is a sequencing violation
     require(workerlet_worker_channel_close(worker, 7, 1000, "again") == WORKERLET_PROTOCOL_ERROR,
@@ -571,17 +736,15 @@ void test_negative_controls() {
         if (worker == nullptr) {
             continue;
         }
-        require(workerlet_worker_flush(worker) == WORKERLET_OK,
-                std::string("flush: ") + cases[i].label);
+        flush_all(worker);
         workerlet_event event;
-        memset(&event, 0, sizeof(event));
+        std::memset(&event, 0, sizeof(event));
         event.struct_size = sizeof(event);
         workerlet_result result = WORKERLET_WOULD_BLOCK;
         for (int attempt = 0; attempt < 400 && result == WORKERLET_WOULD_BLOCK; ++attempt) {
             result = workerlet_worker_next_event(worker, &event);
             if (result == WORKERLET_WOULD_BLOCK) {
-                struct timespec pause = {0, 5 * 1000 * 1000};
-                nanosleep(&pause, NULL);
+                workerlet::win32::usleep(5000);
             }
         }
         require(result == WORKERLET_PROTOCOL_ERROR,
@@ -591,7 +754,9 @@ void test_negative_controls() {
 }
 
 void test_confirmation_races_on_real_ipc() {
-    for (const char* scenario : {"confirm-pending", "confirm-crossed"}) {
+    const char* const scenarios[] = {"confirm-pending", "confirm-crossed"};
+    for (size_t si = 0; si < sizeof(scenarios) / sizeof(scenarios[0]); ++si) {
+        const char* scenario = scenarios[si];
         workerlet_worker* worker =
             spawn_peer(scenario, "/tmp/workerlet-fake-peer-confirm.log", 65560, true);
         require(worker != nullptr, "confirmation peer spawns");
@@ -610,7 +775,7 @@ void test_confirmation_races_on_real_ipc() {
         require(workerlet_worker_channel_send(worker, 1, nullptr, 0, 3) == WORKERLET_PROTOCOL_ERROR,
                 "ABI prevents DATA before result confirmation");
         flush_all(worker);
-        const bool pending = strcmp(scenario, "confirm-pending") == 0;
+        const bool pending = std::strcmp(scenario, "confirm-pending") == 0;
         if (!pending) {
             require(wait_event(worker, &event) == WORKERLET_OK &&
                         event.type == WORKERLET_EVENT_CHANNEL_ACK,
@@ -628,7 +793,8 @@ void test_confirmation_races_on_real_ipc() {
                 "pump suppresses crossed DATA but preserves peer CANCEL");
         workerlet_channel_event decoded;
         workerlet_channel_event_init(&decoded);
-        require(workerlet_channel_event_decode(&event, &decoded, sizeof(decoded)) == WORKERLET_OK &&
+        require(workerlet_channel_event_decode(
+                    &event, &decoded, static_cast<uint32_t>(sizeof(decoded))) == WORKERLET_OK &&
                     decoded.channel_id == (pending ? 0u : 1u) &&
                     decoded.dial_id == (pending ? 41u : 0u),
                 "typed CANCEL distinguishes pending dial from assigned channel");
@@ -676,6 +842,17 @@ void test_confirmation_races_on_real_ipc() {
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    workerlet::win32::set_binary_file_defaults();
+    (void)workerlet::win32::ensure_winsock();
+    std::vector<std::string> utf8_argv_storage;
+    std::vector<char*> utf8_argv_ptrs;
+    if (!workerlet::win32::parse_wide_command_line_utf8(&utf8_argv_storage, &utf8_argv_ptrs)) {
+        return 2;
+    }
+    argc = static_cast<int>(utf8_argv_storage.size());
+    argv = &utf8_argv_ptrs[0];
+#endif
     if (argc > 1) {
         peer_path = argv[1];
     } else {
@@ -685,16 +862,14 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "fake peer path missing\n");
         return 2;
     }
-    char directory[] = "/tmp/workerlet-channel-abi-XXXXXX";
-    if (!mkdtemp(directory)) {
+    if (!create_fixture_directory(&fixture_directory)) {
         std::perror("fixture directory");
         return 2;
     }
-    fixture_directory = directory;
     // These ambient values must neither select the peer mode nor its log.
     // The production spawn's empty environment remains part of the test.
-    setenv("WORKERLET_FAKE_PEER_SCENARIO", "ambient-must-not-control-fixture", 1);
-    setenv("WORKERLET_FAKE_PEER_LOG", "/ambient-must-not-be-written", 1);
+    workerlet::win32::setenv("WORKERLET_FAKE_PEER_SCENARIO", "ambient-must-not-control-fixture", 1);
+    workerlet::win32::setenv("WORKERLET_FAKE_PEER_LOG", "/ambient-must-not-be-written", 1);
     require(workerlet_worker_channel_send(nullptr, 1, nullptr, 0, 0) == WORKERLET_INVALID_ARGUMENT,
             "null worker is an argument error");
     test_typed_decoder_units();
@@ -709,9 +884,10 @@ int main(int argc, char** argv) {
                      fixture_directory.c_str());
         return 1;
     }
-    for (const auto& path : fixture_files)
-        unlink(path.c_str());
-    require(rmdir(fixture_directory.c_str()) == 0, "fixture cleanup");
+    for (size_t i = 0; i < fixture_files.size(); ++i) {
+        require(remove_fixture_file(fixture_files[i]), "fixture file cleanup");
+    }
+    require(remove_fixture_directory(fixture_directory), "fixture cleanup");
     if (failures)
         return 1;
     std::printf("channel ABI: typed events + fake-peer negotiation "

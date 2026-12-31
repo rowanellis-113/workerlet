@@ -199,6 +199,233 @@ assert.ok(
   `expected exact line :16: in stack, got ${JSON.stringify(autoSingle.stackLoc)}`,
 );
 
+// Cross-platform trusted bytecode key rotation & revoked-key rejection E2E:
+//   1) When host.json trusts both key-v1 and key-v2, bytecode signed by either key loads cleanly;
+//   2) Once key-v1 is removed/revoked from trustedBytecodeKeys, key-v1 bytecode is rejected
+//      fail-closed (never falling back to source on untrusted provenance), while key-v2 continues
+//      serving trusted bytecode.
+{
+  const compileExe = process.platform === 'win32' ? 'workerlet-compile.exe' : 'workerlet-compile';
+  const compileBin = path.join(path.dirname(workerBin), compileExe);
+  assert.ok(fs.existsSync(compileBin), `expected sibling ${compileExe} next to ${workerBin}`);
+
+  const rotRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-key-rotation-e2e-'));
+  try {
+    const keysDir = path.join(rotRoot, 'keys');
+    fs.mkdirSync(keysDir, { mode: 0o700 });
+    if (process.platform === 'win32') {
+      const whoamiCsv = execFileSync('whoami', ['/user', '/fo', 'csv', '/nh'], {
+        encoding: 'utf8',
+      }).trim();
+      const sidMatch = whoamiCsv.match(/"(S-1-[^"]+)"/);
+      assert.ok(sidMatch, `unable to parse current user SID from whoami: ${whoamiCsv}`);
+      execFileSync(
+        'icacls',
+        [
+          keysDir,
+          '/inheritance:r',
+          '/grant:r',
+          `*${sidMatch[1]}:(OI)(CI)F`,
+          '*S-1-5-18:(OI)(CI)F',
+          '*S-1-5-32-544:(OI)(CI)F',
+        ],
+        { stdio: 'ignore' },
+      );
+    } else {
+      fs.chmodSync(keysDir, 0o700);
+    }
+
+    const writeEd25519TrustedKey = (filename) => {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+      const spki = publicKey.export({ type: 'spki', format: 'der' });
+      assert.equal(spki.length, 44, 'Ed25519 SPKI DER length');
+      const keyPath = path.join(keysDir, filename);
+      fs.writeFileSync(keyPath, spki.subarray(12), { mode: 0o600 });
+      if (process.platform !== 'win32') {
+        fs.chmodSync(keyPath, 0o600);
+      }
+      return { keyPath, privateKey };
+    };
+
+    const keyV1 = writeEd25519TrustedKey('key-v1.pub');
+    const keyV2 = writeEd25519TrustedKey('key-v2.pub');
+
+    const buildSignedApp = (subdir, keyId, privateKey) => {
+      const appDir = path.join(rotRoot, subdir);
+      fs.mkdirSync(appDir, { mode: 0o700 });
+      const entryFile = path.join(appDir, 'index.mjs');
+      fs.writeFileSync(entryFile, APP_SOURCE, 'utf8');
+      fs.writeFileSync(
+        path.join(appDir, 'workerlet.json'),
+        JSON.stringify({ apiVersion: 'workerlet/app-v4', entry: 'index.mjs' }),
+        'utf8',
+      );
+      const msgFile = path.join(appDir, 'signing.msg');
+      execFileSync(
+        compileBin,
+        [
+          '--source',
+          entryFile,
+          '--source-name',
+          'file://local/local/bundle.qjsb',
+          '--application',
+          'local',
+          '--version',
+          'local',
+          '--key-id',
+          keyId,
+          '--bytecode-out',
+          path.join(appDir, 'bundle.qjsb'),
+          '--attestation-out',
+          path.join(appDir, 'bundle.qjsb.attestation.json'),
+          '--signing-message-out',
+          msgFile,
+        ],
+        { stdio: 'pipe' },
+      );
+      const sig = crypto.sign(null, fs.readFileSync(msgFile), privateKey);
+      assert.equal(sig.length, 64);
+      fs.writeFileSync(path.join(appDir, 'bundle.qjsb.sig'), sig);
+      fs.unlinkSync(msgFile);
+      return appDir;
+    };
+
+    const appV1Dir = buildSignedApp('app-v1', 'key-v1', keyV1.privateKey);
+    const appV2Dir = buildSignedApp('app-v2', 'key-v2', keyV2.privateKey);
+
+    const dummyListeners = [
+      {
+        name: 'public',
+        tcp: '127.0.0.1:8080',
+        routing: { mode: 'path' },
+      },
+    ];
+    const hostCfgOverlap = path.join(rotRoot, 'host-overlap.json');
+    fs.writeFileSync(
+      hostCfgOverlap,
+      JSON.stringify({
+        apiVersion: 'workerlet/host-v3',
+        trustedBytecodeKeys: {
+          'key-v1': keyV1.keyPath,
+          'key-v2': keyV2.keyPath,
+        },
+        listeners: dummyListeners,
+      }),
+      'utf8',
+    );
+    const hostCfgRotated = path.join(rotRoot, 'host-rotated.json');
+    fs.writeFileSync(
+      hostCfgRotated,
+      JSON.stringify({
+        apiVersion: 'workerlet/host-v3',
+        trustedBytecodeKeys: {
+          'key-v2': keyV2.keyPath,
+        },
+        listeners: dummyListeners,
+      }),
+      'utf8',
+    );
+
+    const serveSignedApp = async (appDir, hostCfg, artifactMode) => {
+      const port = await getFreePort();
+      const stderrRef = { text: '' };
+      const proc = spawn(
+        hostBin,
+        [
+          '--worker',
+          workerBin,
+          '--app-dir',
+          appDir,
+          '--host-config',
+          hostCfg,
+          '--artifact-mode',
+          artifactMode,
+          '--strict-sandbox',
+          'off',
+          '--listen',
+          `127.0.0.1:${port}`,
+        ],
+        { stdio: ['ignore', 'ignore', 'pipe'] },
+      );
+      proc.stderr.on('data', (chunk) => {
+        stderrRef.text += chunk.toString('utf8');
+      });
+      try {
+        return await waitForJson(`http://127.0.0.1:${port}/@workerlet/local/`, proc, stderrRef);
+      } finally {
+        if (proc.exitCode === null && proc.signalCode === null) {
+          proc.kill('SIGTERM');
+          await new Promise((resolve) => proc.once('exit', resolve));
+        }
+      }
+    };
+
+    const expectRejectedSignedApp = async (appDir, hostCfg, artifactMode) => {
+      const port = await getFreePort();
+      let stderrText = '';
+      const proc = spawn(
+        hostBin,
+        [
+          '--worker',
+          workerBin,
+          '--app-dir',
+          appDir,
+          '--host-config',
+          hostCfg,
+          '--artifact-mode',
+          artifactMode,
+          '--strict-sandbox',
+          'off',
+          '--listen',
+          `127.0.0.1:${port}`,
+        ],
+        { stdio: ['ignore', 'ignore', 'pipe'] },
+      );
+      proc.stderr.on('data', (chunk) => {
+        stderrText += chunk.toString('utf8');
+      });
+      const code = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          proc.kill('SIGKILL');
+          reject(new Error(`revoked-key host unexpectedly stayed alive: ${stderrText}`));
+        }, 10000);
+        proc.once('exit', (exitCode) => {
+          clearTimeout(timer);
+          resolve(exitCode);
+        });
+      });
+      assert.notEqual(code, 0, `revoked signing key must fail closed: ${stderrText}`);
+      assert.match(stderrText, /unknown signing key/);
+    };
+
+    const assertServedTrustedBytecode = (served, label) => {
+      assert.deepEqual(served.stackLoc, raw.stackLoc, `${label}: stackLoc mismatch`);
+      assert.match(served.regular, /\[native code\]/, `${label}: expected stripped bytecode`);
+    };
+
+    // Overlap window: both key-v1 and key-v2 are trusted.
+    assertServedTrustedBytecode(
+      await serveSignedApp(appV1Dir, hostCfgOverlap, 'bytecode'),
+      'key-v1 signed bytecode during key-rotation overlap',
+    );
+    assertServedTrustedBytecode(
+      await serveSignedApp(appV2Dir, hostCfgOverlap, 'bytecode'),
+      'key-v2 signed bytecode during key-rotation overlap',
+    );
+
+    // Post-rotation: key-v1 is revoked, so key-v1 fails closed in both bytecode and auto modes,
+    // while key-v2 continues serving trusted bytecode.
+    await expectRejectedSignedApp(appV1Dir, hostCfgRotated, 'bytecode');
+    await expectRejectedSignedApp(appV1Dir, hostCfgRotated, 'auto');
+    assertServedTrustedBytecode(
+      await serveSignedApp(appV2Dir, hostCfgRotated, 'bytecode'),
+      'key-v2 signed bytecode after key-v1 revocation',
+    );
+  } finally {
+    fs.rmSync(rotRoot, { recursive: true, force: true });
+  }
+}
+
 if (process.platform === 'linux') {
   for (const sandbox of [null, 'on', 'off']) {
     const response = await runHostCase([], 2, false, { sandbox });

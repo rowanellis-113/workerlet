@@ -377,18 +377,12 @@ bool matches_denied_path(const std::string& resource, const std::string& scope) 
     }
     const std::string prefix = resource.substr(0, resource.find('/', end));
 #if defined(_WIN32)
-    auto wide = [](const std::string& text) {
-        std::wstring value(text.size(), L'\0');
-        const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
-                                          static_cast<int>(text.size()), &value[0],
-                                          static_cast<int>(value.size()));
-        value.resize(n);
-        return value;
-    };
-    const auto a = wide(prefix);
-    const auto b = wide(scope);
-    if (a.empty() || b.empty())
+    std::wstring a;
+    std::wstring b;
+    if (!workerlet::win32::utf8_to_wide(prefix, &a) || !workerlet::win32::utf8_to_wide(scope, &b) ||
+        a.empty() || b.empty()) {
         return true;
+    }
     const int comparison = CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE);
     return comparison == 0 || comparison == CSTR_EQUAL;
 #else

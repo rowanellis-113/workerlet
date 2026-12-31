@@ -252,6 +252,44 @@ void test_from_stat_change_detection(const fs::path& dir) {
                 out.size() == 11 && std::memcmp(out.data(), "utf8-win-ok", 11) == 0,
             "read non-ASCII UTF-8 regular file opened via open_regular_file_no_reparse");
     close_fd(win_fd);
+
+    // Non-regular descriptor (_pipe) on Windows must return kNotRegular.
+    int pipe_fds[2] = {-1, -1};
+    require(_pipe(pipe_fds, 4096, _O_BINARY) == 0, "create Win32 pipe");
+    require(workerlet::host::read_regular_fd_bounded(pipe_fds[0], 64, &out) ==
+                ReadFdStatus::kNotRegular,
+            "Win32 pipe read end returns kNotRegular");
+    close_fd(pipe_fds[0]);
+    close_fd(pipe_fds[1]);
+
+    // Sub-second (+1 100ns) ChangeTime mutation within the same second between
+    // fstat_identity and read_regular_fd_bounded_from_stat -> kChangedDuringRead.
+    const fs::path ctime_path = dir / "win-ctime-100ns.bin";
+    write_bytes(ctime_path, "sub-second-ctime");
+    win_fd = _wopen(ctime_path.c_str(), _O_RDWR | _O_BINARY);
+    require(win_fd >= 0, "open Win32 ctime test file");
+    require(workerlet::host::fstat_identity(win_fd, &initial, &is_regular) && is_regular,
+            "initial Win32 ctime fstat");
+    const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(win_fd));
+    require(h != INVALID_HANDLE_VALUE, "Win32 osfhandle valid");
+    FILE_BASIC_INFO basic = {};
+    require(GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic)) != 0,
+            "query Win32 FileBasicInfo");
+    if ((basic.ChangeTime.QuadPart % 10000000LL) == 9999999LL) {
+        basic.ChangeTime.QuadPart -= 1;
+    } else {
+        basic.ChangeTime.QuadPart += 1;
+    }
+    require(SetFileInformationByHandle(h, FileBasicInfo, &basic, sizeof(basic)) != 0,
+            "mutate Win32 ChangeTime by 100ns within same second");
+    FileStatIdentity after;
+    require(workerlet::host::fstat_identity(win_fd, &after, &is_regular) && is_regular &&
+                after.ctime_sec == initial.ctime_sec && after.ctime_nsec != initial.ctime_nsec,
+            "100ns ChangeTime mutation reflected in ctime_nsec");
+    require(workerlet::host::read_regular_fd_bounded_from_stat(win_fd, initial, 64, &out) ==
+                ReadFdStatus::kChangedDuringRead,
+            "same-second 100ns ChangeTime mutation returns kChangedDuringRead");
+    close_fd(win_fd);
 #endif
 }
 

@@ -33,7 +33,6 @@
 
 #include "workerlet/runtime.h"
 #include "runtime/client_inspector.h"
-#include "runtime/client_ipc_metrics.h"
 #include "host/request_normalization.h"
 #include "host/worker_cgroup.h"
 #include "host/worker_event_source.h"
@@ -657,11 +656,6 @@ class WorkerExecutor {
     Metrics& metrics();
     // Set before start()/adopt() by the owner (which owns the env parsing).
     void set_metrics_enabled(bool enabled);
-    // Read-and-zero client deltas under the same lock that unpublishes
-    // the handle before destruction. After that point this consumes the
-    // retained final bank, so teardown cannot lose the last interval.
-    // False means no enabled client metrics were available, or null output.
-    bool snapshot_client_metrics(workerlet::ClientIpcMetrics* metrics);
     // Borrowed handle for callers already synchronized with the reaper.
     // The returned pointer does not pin the C object after this call;
     // concurrent process observation must use process_id() instead.
@@ -700,10 +694,6 @@ class WorkerExecutor {
     // command path while a concurrent pool stop may be mid-start (TSan gate
     // PR-06: submit() vs set_metrics_enabled() race).
     std::atomic<bool> metrics_enabled_ = false;
-    // Protected by mutex_; captured after the final IPC operation and
-    // before the abortive destroy, which performs no further IPC I/O.
-    workerlet::ClientIpcMetrics final_client_metrics_;
-    bool final_client_metrics_valid_ = false;
     EventNotifier notifier_;
     // Exactly-once lifecycle gates.
     std::atomic<bool> started_ = false;
@@ -731,9 +721,7 @@ class WorkerExecutor {
     std::set<std::uint32_t> live_channel_ids_;
     std::set<std::uint32_t> outbound_channel_ids_;
     std::set<std::uint64_t> outbound_dial_ids_;
-#ifdef WORKERLET_HOST_NETWORKING
     std::unique_ptr<WebSocketDialer> outbound_;
-#endif
     std::set<std::uint32_t> quarantined_channel_ids_;
     std::atomic<std::uint64_t> channels_{0};
     std::atomic<std::uint64_t> retained_contexts_{0};

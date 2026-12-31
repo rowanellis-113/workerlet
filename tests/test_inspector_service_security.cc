@@ -5,7 +5,6 @@
 #include "host/bytecode_attestation.h"
 #include "host/inspector_service.h"
 
-#ifdef WORKERLET_HOST_NETWORKING
 #include <boost/asio/connect.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -13,7 +12,6 @@
 #include <boost/asio/write.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/websocket.hpp>
-#endif
 
 #include <atomic>
 #include <cerrno>
@@ -525,7 +523,6 @@ void test_ws_outbound_write_queue_lifetime_and_close_paths() {
     }
 }
 
-#ifdef WORKERLET_HOST_NETWORKING
 void test_inspector_service_stop_retires_pending_discovery_http_and_ws() {
     namespace net = boost::asio;
     namespace beast = boost::beast;
@@ -1440,7 +1437,6 @@ void test_inspector_service_invalid_json_and_idless_commands_no_quota_leak() {
     ws.close(websocket::close_code::normal, close_ec);
     svc.stop();
 }
-#endif
 
 } // namespace
 
@@ -1452,7 +1448,6 @@ int main() {
     test_pause_gate_tracker_dual_bool_and_no_belated_reemission();
     test_shared_attested_source_name();
     test_ws_outbound_write_queue_lifetime_and_close_paths();
-#ifdef WORKERLET_HOST_NETWORKING
     test_inspector_service_stop_retires_pending_discovery_http_and_ws();
     test_inspector_service_slow_client_1013_and_bounded_stop();
     test_inspector_service_reassembly_reset_on_target_disconnect();
@@ -1460,7 +1455,6 @@ int main() {
     test_inspector_service_accept_resiliency_http_timeout_and_conn_cap();
     test_inspector_service_reassembly_cap_1009();
     test_inspector_service_invalid_json_and_idless_commands_no_quota_leak();
-#endif
     std::cout << "PASS: inspector_service_security\n";
     return 0;
 }

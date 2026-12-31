@@ -1,5 +1,6 @@
 #include "host/inspector_service.h"
 
+#include "host/json_codec.h"
 #include "host/safe_fd_read.h"
 #include "common/json_escape.h"
 #include "host/net_target.h"
@@ -7,7 +8,6 @@
 
 #include <jansson.h>
 
-#ifdef WORKERLET_HOST_NETWORKING
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -16,7 +16,6 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
-#endif
 
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -191,20 +190,17 @@ bool is_inspector_unblock_method(std::string_view method) {
 InboundCommandInspection PauseGateTracker::on_inbound_command(std::string_view utf8_json) {
     InboundCommandInspection res;
     json_error_t jerr = {};
-    json_t* root = json_loadb(utf8_json.data(), utf8_json.size(), 0, &jerr);
-    if (!root || !json_is_object(root)) {
-        if (root) {
-            json_decref(root);
-        }
+    UniqueJson root(json_loadb(utf8_json.data(), utf8_json.size(), 0, &jerr));
+    if (!root || !json_is_object(root.get())) {
         return res;
     }
     res.valid_json = true;
-    json_t* id_val = json_object_get(root, "id");
+    json_t* id_val = json_object_get(root.get(), "id");
     if (id_val) {
         res.id_key = json_id_key(id_val);
         res.has_id = !res.id_key.empty();
     }
-    json_t* method_val = json_object_get(root, "method");
+    json_t* method_val = json_object_get(root.get(), "method");
     if (json_is_string(method_val)) {
         res.method = json_string_value(method_val);
         res.is_unblock = is_inspector_unblock_method(res.method);
@@ -213,7 +209,6 @@ InboundCommandInspection PauseGateTracker::on_inbound_command(std::string_view u
     // InspectorService and never forwarded to the Worker; do not mutate gate
     // state or emit fast control interrupts for them.
     if (!res.has_id) {
-        json_decref(root);
         return res;
     }
     if (res.method == "Debugger.enable") {
@@ -223,7 +218,7 @@ InboundCommandInspection PauseGateTracker::on_inbound_command(std::string_view u
         debugger_enabled_ = false;
         pending_gate_cmd_ids_.insert(res.id_key);
     } else if (res.method == "Debugger.setSkipAllPauses") {
-        json_t* params = json_object_get(root, "params");
+        json_t* params = json_object_get(root.get(), "params");
         json_t* skip_val = json_is_object(params) ? json_object_get(params, "skip") : nullptr;
         if (json_is_boolean(skip_val)) {
             user_skip_all_pauses_ = json_is_true(skip_val);
@@ -238,21 +233,17 @@ InboundCommandInspection PauseGateTracker::on_inbound_command(std::string_view u
     } else if (res.method == "Runtime.terminateExecution") {
         res.emit_terminate = true;
     }
-    json_decref(root);
     return res;
 }
 
 bool PauseGateTracker::on_outbound_message(std::string_view utf8_json,
                                            std::string* out_reply_id_key) {
     json_error_t jerr = {};
-    json_t* root = json_loadb(utf8_json.data(), utf8_json.size(), 0, &jerr);
-    if (!root || !json_is_object(root)) {
-        if (root) {
-            json_decref(root);
-        }
+    UniqueJson root(json_loadb(utf8_json.data(), utf8_json.size(), 0, &jerr));
+    if (!root || !json_is_object(root.get())) {
         return false;
     }
-    json_t* id_val = json_object_get(root, "id");
+    json_t* id_val = json_object_get(root.get(), "id");
     bool is_reply = false;
     if (id_val) {
         const std::string key = json_id_key(id_val);
@@ -264,7 +255,6 @@ bool PauseGateTracker::on_outbound_message(std::string_view utf8_json,
             }
         }
     }
-    json_decref(root);
     return is_reply;
 }
 
@@ -406,8 +396,6 @@ WsOutboundWriteQueue::CompletionAction WsOutboundWriteQueue::on_write_complete(b
     }
     return act;
 }
-
-#ifdef WORKERLET_HOST_NETWORKING
 
 namespace beast = boost::beast;
 namespace http = beast::http;
@@ -1363,27 +1351,5 @@ std::vector<InspectorTargetInfo> InspectorService::targets_snapshot() const {
 InspectorServiceDiagnostics InspectorService::diagnostics_snapshot() const {
     return impl_ ? impl_->diagnostics_snapshot() : InspectorServiceDiagnostics{};
 }
-
-#else
-
-class InspectorServiceImpl {};
-
-InspectorService::InspectorService(InspectorServiceOptions, InspectorTransportSink) {}
-InspectorService::~InspectorService() = default;
-bool InspectorService::start(std::string* error) {
-    if (error) {
-        *error = "inspector service requires Boost networking support";
-    }
-    return false;
-}
-void InspectorService::stop() {}
-void InspectorService::on_worker_event(const workerlet::inspector::Event&) {}
-std::uint16_t InspectorService::bound_port() const { return 0; }
-std::string InspectorService::bound_authority() const { return {}; }
-std::string InspectorService::http_base_url() const { return {}; }
-std::vector<InspectorTargetInfo> InspectorService::targets_snapshot() const { return {}; }
-InspectorServiceDiagnostics InspectorService::diagnostics_snapshot() const { return {}; }
-
-#endif // WORKERLET_HOST_NETWORKING
 
 } // namespace workerlet::host

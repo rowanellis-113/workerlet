@@ -2,28 +2,43 @@
 //
 // Spawned through workerlet_worker_spawn_ex with worker_path pointing at
 // this binary: the client treats it as a worker process. The peer
-// speaks the worker side of FetchRPC v4 from fd argv[1], drives a
-// scenario from explicit test-only argv, and appends one hex line per
-// received frame (type, flags, request_id, payload) to the file named
-// by --test-log so the test can assert exact wire bytes. No ambient settings
-// are inherited across the production spawn boundary.
+// speaks the worker side of FetchRPC v4 from --ipc-fd, drives a
+// scenario from explicit test-only argv (or a Windows .exe.cfg sidecar),
+// and appends one hex line per received frame (type, flags, request_id,
+// payload) to the file named by --test-log so the test can assert exact
+// wire bytes. No ambient settings are inherited across the production
+// spawn boundary.
+#include "common/win32_compat.h"
+
 #include "build_identity.h"
 #include "common/protocol.h"
 
-#include <fcntl.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
 int ipc_fd = -1;
 std::string log_path;
 FILE* log_file = nullptr;
+
+void wait_until_killed() {
+#if defined(_WIN32)
+    Sleep(60000);
+#else
+    pause();
+#endif
+}
 
 void log_frame(const workerlet::protocol::Frame& frame) {
     if (log_file == nullptr) {
@@ -52,7 +67,11 @@ void send_frame(uint16_t type, uint32_t flags, uint64_t request_id,
     }
     size_t written = 0;
     while (written < wire.size()) {
-        const ssize_t n = write(ipc_fd, wire.data() + written, wire.size() - written);
+        const ssize_t n =
+            workerlet::win32::send_fd(ipc_fd, wire.data() + written, wire.size() - written, 0);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
         if (n <= 0) {
             _exit(4);
         }
@@ -73,7 +92,10 @@ bool read_exact(size_t count, std::vector<uint8_t>* out) {
     out->resize(count);
     size_t got = 0;
     while (got < count) {
-        const ssize_t n = read(ipc_fd, out->data() + got, count - got);
+        const ssize_t n = workerlet::win32::recv_fd(ipc_fd, out->data() + got, count - got, 0);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
         if (n <= 0) {
             return false;
         }
@@ -95,9 +117,9 @@ bool read_frame(workerlet::protocol::Frame* frame) {
     }
     frame->type = workerlet::protocol::load_u16_at(header.data() + 6);
     frame->flags = workerlet::protocol::load_u32_at(header.data() + 8);
-    frame->request_id = workerlet::protocol::load_u32_at(header.data() + 12) |
-                        static_cast<uint64_t>(workerlet::protocol::load_u32_at(header.data() + 16))
-                            << 32;
+    frame->request_id =
+        workerlet::protocol::load_u32_at(header.data() + 12) |
+        (static_cast<uint64_t>(workerlet::protocol::load_u32_at(header.data() + 16)) << 32);
     frame->version = workerlet::protocol::load_u16_at(header.data() + 4);
     frame->payload = payload;
     return true;
@@ -119,25 +141,111 @@ void send_dial(uint64_t dial_id, const char* url) {
     send_frame(workerlet::protocol::kChannelOpen, 0, 0, payload);
 }
 
+#if defined(_WIN32)
+bool load_win32_sidecar_config(std::string* out_scenario, std::string* out_log) {
+    std::wstring self_path;
+    if (!workerlet::win32::current_module_path_w(&self_path)) {
+        return false;
+    }
+    const std::wstring cfg_path = self_path + L".cfg";
+    FILE* f = _wfopen(cfg_path.c_str(), L"rb");
+    if (!f) {
+        return false;
+    }
+    std::string contents;
+    char buf[512];
+    for (;;) {
+        const size_t n = std::fread(buf, 1, sizeof(buf), f);
+        if (n > 0) {
+            contents.append(buf, n);
+        }
+        if (n < sizeof(buf)) {
+            break;
+        }
+    }
+    std::fclose(f);
+    const size_t nl = contents.find('\n');
+    if (nl == std::string::npos) {
+        return false;
+    }
+    std::string line1 = contents.substr(0, nl);
+    std::string line2 = contents.substr(nl + 1);
+    const size_t nl2 = line2.find('\n');
+    if (nl2 != std::string::npos) {
+        line2.resize(nl2);
+    }
+    if (!line1.empty() && line1[line1.size() - 1] == '\r') {
+        line1.pop_back();
+    }
+    if (!line2.empty() && line2[line2.size() - 1] == '\r') {
+        line2.pop_back();
+    }
+    if (line1.empty() || line2.empty()) {
+        return false;
+    }
+    *out_scenario = line1;
+    *out_log = line2;
+    return true;
+}
+#endif
+
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    workerlet::win32::set_binary_file_defaults();
+    (void)workerlet::win32::ensure_winsock();
+    std::vector<std::string> utf8_argv_storage;
+    std::vector<char*> utf8_argv_ptrs;
+    if (!workerlet::win32::parse_wide_command_line_utf8(&utf8_argv_storage, &utf8_argv_ptrs)) {
+        return 2;
+    }
+    argc = static_cast<int>(utf8_argv_storage.size());
+    argv = &utf8_argv_ptrs[0];
+#endif
     // The test's private launcher supplies fixture configuration explicitly.
     // The real spawn still supplies --ipc-fd and clears the parent environment.
     std::string early_mode;
     for (int i = 1; i + 1 < argc; ++i) {
-        if (strcmp(argv[i], "--ipc-fd") == 0)
-            ipc_fd = std::atoi(argv[++i]);
-        else if (strcmp(argv[i], "--test-scenario") == 0)
+        if (std::strcmp(argv[i], "--ipc-fd") == 0) {
+            const char* raw = argv[++i];
+#if defined(_WIN32)
+            char* end = nullptr;
+            errno = 0;
+            const unsigned long long h = std::strtoull(raw, &end, 10);
+            if (errno == 0 && end != raw && *end == '\0' && h != 0) {
+                ipc_fd = _open_osfhandle(static_cast<intptr_t>(static_cast<uintptr_t>(h)),
+                                         _O_RDWR | _O_BINARY);
+            }
+#else
+            ipc_fd = std::atoi(raw);
+#endif
+        } else if (std::strcmp(argv[i], "--test-scenario") == 0) {
             early_mode = argv[++i];
-        else if (strcmp(argv[i], "--test-log") == 0)
+        } else if (std::strcmp(argv[i], "--test-log") == 0) {
             log_path = argv[++i];
+        }
     }
+#if defined(_WIN32)
+    if (early_mode.empty() || log_path.empty()) {
+        (void)load_win32_sidecar_config(&early_mode, &log_path);
+    }
+#endif
     if (ipc_fd < 0 || early_mode.empty() || log_path.empty())
         return 2;
     if (std::getenv("WORKERLET_FAKE_PEER_SCENARIO") || std::getenv("WORKERLET_FAKE_PEER_LOG"))
         return 3;
+#if defined(_WIN32)
+    {
+        std::wstring wlog;
+        if (!workerlet::win32::utf8_to_wide(log_path, &wlog) || wlog.empty()) {
+            return 4;
+        }
+        log_file = _wfopen(wlog.c_str(), L"wb");
+    }
+#else
     log_file = std::fopen(log_path.c_str(), "w");
+#endif
     if (!log_file)
         return 4;
 
@@ -156,19 +264,19 @@ int main(int argc, char** argv) {
     const std::string mode = early_mode;
     if (mode == "ready-bad-caps") {
         send_ready(1u << 13); // unknown bit -> client protocol error
-        pause();
+        wait_until_killed();
         return 0;
     }
     if (mode == "ready-short") {
         std::vector<uint8_t> payload(5, 0);
         send_frame(workerlet::protocol::kReady, 0, 0, payload);
-        pause();
+        wait_until_killed();
         return 0;
     }
     if (mode == "ready-a2-without-duplex") {
         // closure violation on the READY tail
         send_ready(workerlet::protocol::kCapChannelLayoutA2);
-        pause();
+        wait_until_killed();
         return 0;
     }
 
@@ -247,13 +355,14 @@ int main(int argc, char** argv) {
             if (!workerlet::protocol::decode_upgrade_head(frame, &tail, &error))
                 _exit(10);
             std::vector<uint8_t> response;
-            workerlet::protocol::append_u16(&response, mode == "upgrade-flow" ? 101 : 403);
+            workerlet::protocol::append_u16(
+                &response, static_cast<uint16_t>(mode == "upgrade-flow" ? 101 : 403));
             workerlet::protocol::append_u16(&response, 0); // statusText length
             workerlet::protocol::append_u16(&response, 1);
             const std::string name = "sec-websocket-protocol", value = "chat";
-            workerlet::protocol::append_u16(&response, name.size());
+            workerlet::protocol::append_u16(&response, static_cast<uint16_t>(name.size()));
             response.insert(response.end(), name.begin(), name.end());
-            workerlet::protocol::append_u32(&response, value.size());
+            workerlet::protocol::append_u32(&response, static_cast<uint32_t>(value.size()));
             response.insert(response.end(), value.begin(), value.end());
             if (mode == "upgrade-flow")
                 workerlet::protocol::encode_upgrade_tail(tail, &response);
@@ -261,7 +370,8 @@ int main(int argc, char** argv) {
                        mode == "upgrade-flow" ? workerlet::protocol::kFlagResponseUpgrade : 0,
                        frame.request_id, response);
             if (mode == "upgrade-reject")
-                send_frame(workerlet::protocol::kResponseEnd, 0, frame.request_id, {});
+                send_frame(workerlet::protocol::kResponseEnd, 0, frame.request_id,
+                           std::vector<uint8_t>());
         }
         if (mode == "upgrade-flow" && frame.type == workerlet::protocol::kChannelData) {
             send_frame(workerlet::protocol::kChannelData, frame.flags, 0, frame.payload);

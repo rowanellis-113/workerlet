@@ -129,6 +129,9 @@ bool install_node_crypto_asymmetric_natives(JSContext* ctx, uv_loop_t* loop, JSV
                                             const std::shared_ptr<NodeCryptoQuotaState>& quota);
 void shutdown_node_crypto_keygen(JSContext* ctx,
                                  const std::shared_ptr<NodeCryptoQuotaState>& quota);
+void cancel_node_crypto_keygen_context(JSContext* ctx,
+                                       const std::shared_ptr<NodeCryptoQuotaState>& quota,
+                                       bool (*matches)(void* ctx_data, void* opaque), void* opaque);
 
 } // namespace worker
 } // namespace workerlet

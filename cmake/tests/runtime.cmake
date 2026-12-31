@@ -20,22 +20,21 @@ workerlet_register_test(fetch_upgrade_abi TIMEOUT 30 LABELS "protocol;fetch;webs
     test-fetch-upgrade-abi)
 workerlet_add_cc_test(test-fetchrpc-v4 SOURCES tests/test_fetchrpc_v4.cc LIBS workerlet_runtime
     workerlet_jansson DEFS FETCHRPC_V4_SURFACE)
-workerlet_add_cc_test(test-ws-codec SOURCES tests/test_ws_codec.cc src/host/ws_codec.cc INCLUDES src/host)
-workerlet_register_test(ws_codec COMMAND test-ws-codec)
 workerlet_register_test(fetchrpc_v4_boundary COMMAND test-fetchrpc-v4
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/fetchrpc-v4/vectors.json")
 workerlet_add_cc_test(c11-channel-probe SOURCES examples/c11-embed/channel_probe.c LIBS workerlet_runtime)
 if(TARGET workerlet-core)
     workerlet_register_test(c11_channel_probe COMMAND c11-channel-probe "$<TARGET_FILE:workerlet-core>")
 endif()
-if(NOT WIN32)
-    # Spawned across workerlet_worker_spawn_ex under production seccomp, where ASan init would trip seccomp.
-    workerlet_add_cc_test(fake-worker-peer UNINSTRUMENTED SOURCES tests/fake_worker_peer.cc
-        src/common/protocol.cc)
-    workerlet_add_cc_test(test-channel-abi SOURCES tests/test_channel_abi.cc LIBS workerlet_runtime DEFS
-        WORKERLET_FAKE_PEER_PATH="${CMAKE_CURRENT_BINARY_DIR}/fake-worker-peer" DEPENDS fake-worker-peer)
-    workerlet_register_test(channel_abi TIMEOUT 60 COMMAND test-channel-abi)
+# Spawned across workerlet_worker_spawn_ex under production seccomp, where ASan init would trip seccomp.
+workerlet_add_cc_test(fake-worker-peer UNINSTRUMENTED SOURCES tests/fake_worker_peer.cc
+    src/common/protocol.cc)
+if(WIN32)
+    target_link_libraries(fake-worker-peer PRIVATE ws2_32 shell32)
 endif()
+workerlet_add_cc_test(test-channel-abi SOURCES tests/test_channel_abi.cc LIBS workerlet_runtime
+    DEPENDS fake-worker-peer)
+workerlet_register_test(channel_abi TIMEOUT 60 COMMAND test-channel-abi "$<TARGET_FILE:fake-worker-peer>")
 workerlet_add_cc_test(test-channel-registry CXX_STD 14 SOURCES tests/test_channel_registry.cc LIBS
     workerlet_runtime workerlet_jansson)
 workerlet_register_test(channel_registry COMMAND test-channel-registry
@@ -76,6 +75,18 @@ workerlet_add_cc_test(test-public-header SOURCES tests/test_public_header.c LIBS
 workerlet_register_test(public_header COMMAND test-public-header)
 workerlet_add_cc_test(test-cpp-header SOURCES tests/test_cpp_header.cc LIBS workerlet_runtime)
 workerlet_register_test(cpp_header COMMAND test-cpp-header)
+if(TARGET workerlet-core)
+    set(_workerlet_cpp_wrapper_std 11)
+    if(MSVC)
+        set(_workerlet_cpp_wrapper_std 17)
+    endif()
+    workerlet_add_cc_test(test-cpp-runtime-wrapper CXX_STD ${_workerlet_cpp_wrapper_std} SOURCES
+        tests/test_cpp_runtime_wrapper.cc LIBS workerlet::runtime workerlet::worker_core
+        DEPENDS workerlet-core)
+    workerlet_register_test(cpp_runtime_wrapper TIMEOUT 30 LABELS "abi;cpp;runtime" COMMAND
+        test-cpp-runtime-wrapper "$<TARGET_FILE:workerlet-core>")
+    unset(_workerlet_cpp_wrapper_std)
+endif()
 if(NOT WORKERLET_ENABLE_TSAN)
     workerlet_add_cc_test(test-abi-guard SOURCES tests/test_abi_guard.cc LIBS workerlet_runtime)
     if(WORKERLET_BUILD_HOST)
@@ -135,12 +146,13 @@ if(WORKERLET_BUILD_FUZZERS)
         src/common/protocol.cc)
     workerlet_add_fuzzer(fuzz-channel-registry tests/fuzz/fuzz_channel_registry.cc channel_registry
         src/common/channel_registry.cc src/common/protocol.cc)
+    find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
     workerlet_add_fuzzer(fuzz-websocket-frames tests/fuzz/fuzz_websocket_frames.cc websocket_frames
         src/host/ws_codec.cc src/host/ws_stream.cc src/common/protocol.cc)
+    target_link_libraries(fuzz-websocket-frames PRIVATE OpenSSL::Crypto)
     target_compile_options(fuzz-websocket-frames PRIVATE -O2)
     set_tests_properties(fuzz-websocket-frames_smoke PROPERTIES TIMEOUT 120)
     find_package(Boost 1.74 REQUIRED)
-    find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
     workerlet_add_fuzzer(fuzz-websocket-handshake tests/fuzz/fuzz_websocket_handshake.cc
         websocket_handshake src/host/ws_codec.cc src/host/request_normalization.cc
         src/host/net_target.cc src/host/websocket_session.cc src/host/ws_stream.cc
@@ -202,6 +214,9 @@ if(TARGET workerlet-core AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$
     foreach(rollback_target IN ITEMS test-worker-spawn-rollback-client test-worker-spawn-rollback)
         set_target_properties(${rollback_target} PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON
             CXX_EXTENSIONS OFF)
+        if(WORKERLET_ENABLE_ASAN)
+            target_compile_definitions(${rollback_target} PRIVATE WORKERLET_ASAN_BUILD=1)
+        endif()
         target_link_libraries(${rollback_target} PRIVATE workerlet_warnings
             workerlet_warnings_no_maybe_uninit)
     endforeach()

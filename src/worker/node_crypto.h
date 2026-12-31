@@ -55,6 +55,12 @@ bool install_node_crypto_natives(JSContext* ctx, uv_loop_t* loop, JSValue native
 // jobs, and detaches RequestToken & JSValue references held by in-flight jobs.
 void shutdown_node_crypto(JSContext* ctx, const std::shared_ptr<NodeCryptoQuotaState>& quota);
 
+// Cancels queued uv_work_t KDF/keygen jobs and detaches RequestToken & JSValue
+// ownership for a specific cancelled/timed-out request or closed I/O origin so
+// terminal tokens release cleanly without triggering continuation-leak poison.
+void cancel_node_crypto_context(JSContext* ctx, const std::shared_ptr<NodeCryptoQuotaState>& quota,
+                                bool (*matches)(void* ctx_data, void* opaque), void* opaque);
+
 } // namespace worker
 } // namespace workerlet
 

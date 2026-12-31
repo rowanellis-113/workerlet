@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdlib>
 #if !defined(_WIN32)
 #include <sys/stat.h>
 #include <unistd.h>
@@ -13,16 +14,28 @@ namespace workerlet::host {
 
 namespace {
 
-#if defined(__APPLE__)
+#if defined(_WIN32)
+void win32_invalid_param_noop(const wchar_t*, const wchar_t*, const wchar_t*, unsigned int,
+                              std::uintptr_t) {}
+
+void split_win32_ticks_100ns(std::int64_t ticks, std::int64_t* out_sec,
+                             std::int64_t* out_nsec) noexcept {
+    constexpr std::int64_t kTicksPerSecond = 10000000LL;
+    constexpr std::int64_t kUnixEpochSeconds = 11644473600LL;
+    std::int64_t sec = ticks / kTicksPerSecond;
+    std::int64_t rem = ticks % kTicksPerSecond;
+    if (rem < 0) {
+        --sec;
+        rem += kTicksPerSecond;
+    }
+    *out_sec = sec - kUnixEpochSeconds;
+    *out_nsec = rem * 100LL;
+}
+#elif defined(__APPLE__)
 #define WORKERLET_SAFE_FD_MTIME_SEC(st) ((st).st_mtimespec.tv_sec)
 #define WORKERLET_SAFE_FD_MTIME_NSEC(st) ((st).st_mtimespec.tv_nsec)
 #define WORKERLET_SAFE_FD_CTIME_SEC(st) ((st).st_ctimespec.tv_sec)
 #define WORKERLET_SAFE_FD_CTIME_NSEC(st) ((st).st_ctimespec.tv_nsec)
-#elif defined(_WIN32)
-#define WORKERLET_SAFE_FD_MTIME_SEC(st) ((st).st_mtime)
-#define WORKERLET_SAFE_FD_MTIME_NSEC(st) 0
-#define WORKERLET_SAFE_FD_CTIME_SEC(st) ((st).st_ctime)
-#define WORKERLET_SAFE_FD_CTIME_NSEC(st) 0
 #else
 #define WORKERLET_SAFE_FD_MTIME_SEC(st) ((st).st_mtim.tv_sec)
 #define WORKERLET_SAFE_FD_MTIME_NSEC(st) ((st).st_mtim.tv_nsec)
@@ -37,13 +50,48 @@ bool fstat_identity(int fd, FileStatIdentity* out, bool* is_regular) {
         return false;
     }
 #if defined(_WIN32)
-    struct _stat64 st = {};
-    if (_fstat64(fd, &st) != 0) {
+    const _invalid_parameter_handler prev_handler =
+        _set_thread_local_invalid_parameter_handler(&win32_invalid_param_noop);
+    const intptr_t osf = _get_osfhandle(fd);
+    _set_thread_local_invalid_parameter_handler(prev_handler);
+    if (osf == -1) {
         return false;
     }
-    if (is_regular != nullptr) {
-        *is_regular = (st.st_mode & _S_IFREG) != 0;
+    const HANDLE handle = reinterpret_cast<HANDLE>(osf);
+    SetLastError(NO_ERROR);
+    const DWORD file_type = GetFileType(handle);
+    if (file_type != FILE_TYPE_DISK) {
+        if (file_type == FILE_TYPE_UNKNOWN && GetLastError() != NO_ERROR) {
+            return false;
+        }
+        *out = FileStatIdentity{};
+        if (is_regular != nullptr) {
+            *is_regular = false;
+        }
+        return true;
     }
+    BY_HANDLE_FILE_INFORMATION info = {};
+    if (!GetFileInformationByHandle(handle, &info)) {
+        return false;
+    }
+    FILE_BASIC_INFO basic_info = {};
+    if (!GetFileInformationByHandleEx(handle, FileBasicInfo, &basic_info, sizeof(basic_info))) {
+        return false;
+    }
+    const bool regular =
+        (info.dwFileAttributes &
+         (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
+    if (is_regular != nullptr) {
+        *is_regular = regular;
+    }
+    out->dev = static_cast<std::uint64_t>(info.dwVolumeSerialNumber);
+    out->inode = (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) |
+                 static_cast<std::uint64_t>(info.nFileIndexLow);
+    out->size = (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) |
+                static_cast<std::uint64_t>(info.nFileSizeLow);
+    split_win32_ticks_100ns(basic_info.LastWriteTime.QuadPart, &out->mtime_sec, &out->mtime_nsec);
+    split_win32_ticks_100ns(basic_info.ChangeTime.QuadPart, &out->ctime_sec, &out->ctime_nsec);
+    return true;
 #else
     struct stat st = {};
     if (fstat(fd, &st) != 0) {
@@ -52,7 +100,6 @@ bool fstat_identity(int fd, FileStatIdentity* out, bool* is_regular) {
     if (is_regular != nullptr) {
         *is_regular = S_ISREG(st.st_mode);
     }
-#endif
     if (st.st_size < 0) {
         return false;
     }
@@ -63,11 +110,10 @@ bool fstat_identity(int fd, FileStatIdentity* out, bool* is_regular) {
     out->mtime_nsec = static_cast<std::int64_t>(WORKERLET_SAFE_FD_MTIME_NSEC(st));
     out->ctime_sec = static_cast<std::int64_t>(WORKERLET_SAFE_FD_CTIME_SEC(st));
     out->ctime_nsec = static_cast<std::int64_t>(WORKERLET_SAFE_FD_CTIME_NSEC(st));
-#if !defined(_WIN32)
     out->uid = static_cast<std::uint32_t>(st.st_uid);
     out->mode = static_cast<std::uint32_t>(st.st_mode);
-#endif
     return true;
+#endif
 }
 
 bool same_file_identity(const FileStatIdentity& a, const FileStatIdentity& b) noexcept {
@@ -189,25 +235,7 @@ bool write_all_fd(int fd, std::string_view data) {
 
 #if defined(_WIN32)
 bool utf8_to_wide(std::string_view utf8, std::wstring* out) {
-    if (out == nullptr) {
-        return false;
-    }
-    out->clear();
-    if (utf8.empty()) {
-        return true;
-    }
-    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-                                           static_cast<int>(utf8.size()), nullptr, 0);
-    if (needed <= 0) {
-        return false;
-    }
-    out->assign(static_cast<std::size_t>(needed), L'\0');
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-                            static_cast<int>(utf8.size()), &(*out)[0], needed) <= 0) {
-        out->clear();
-        return false;
-    }
-    return true;
+    return workerlet::win32::utf8_to_wide(utf8.data(), utf8.size(), out);
 }
 
 Win32OpenStatus open_regular_file_no_reparse(const std::string& path, bool allow_shared_write,

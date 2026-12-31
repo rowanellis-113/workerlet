@@ -123,11 +123,21 @@ pid_t spawn_compiler(char* const argv[], int input, int output, int diagnostic) 
         return -1;
     }
     pid_t pid = -1;
-    if (posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT) != 0 ||
-        posix_spawn_file_actions_adddup2(&actions, input, STDIN_FILENO) != 0 ||
-        posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO) != 0 ||
-        posix_spawn_file_actions_adddup2(&actions, diagnostic, STDERR_FILENO) != 0 ||
-        posix_spawn(&pid, argv[0], &actions, &attr, argv, envp) != 0) {
+    int spawn_rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    if (spawn_rc == 0) {
+        spawn_rc = posix_spawn_file_actions_adddup2(&actions, input, STDIN_FILENO);
+    }
+    if (spawn_rc == 0) {
+        spawn_rc = posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO);
+    }
+    if (spawn_rc == 0) {
+        spawn_rc = posix_spawn_file_actions_adddup2(&actions, diagnostic, STDERR_FILENO);
+    }
+    if (spawn_rc == 0) {
+        spawn_rc = posix_spawn(&pid, argv[0], &actions, &attr, argv, envp);
+    }
+    if (spawn_rc != 0) {
+        errno = spawn_rc;
         pid = -1;
     }
     posix_spawn_file_actions_destroy(&actions);
@@ -274,7 +284,13 @@ void workerlet_compile_result_free(workerlet_compile_result* result) {
 
 workerlet_result workerlet_immutable_source_create(const uint8_t* source, size_t source_size,
                                                    int64_t* out_handle) {
+    workerlet::abi::clear_error();
     if (!source || !out_handle || source_size == 0 || source_size > kMaxSandboxedSourceBytes) {
+        if (source_size > kMaxSandboxedSourceBytes) {
+            workerlet::abi::set_error("immutable source exceeds 16 MiB limit");
+        } else {
+            workerlet::abi::set_error("invalid immutable source arguments");
+        }
         return WORKERLET_INVALID_ARGUMENT;
     }
     *out_handle = -1;
@@ -284,13 +300,22 @@ workerlet_result workerlet_immutable_source_create(const uint8_t* source, size_t
             static_cast<DWORD>((static_cast<uint64_t>(source_size) >> 32) & 0xffffffffULL);
         const DWORD size_lo = static_cast<DWORD>(source_size & 0xffffffffULL);
         HANDLE rw_map =
-            CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, size_hi, size_lo, NULL);
+            CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, size_hi, size_lo, NULL);
         if (rw_map == NULL) {
+            char msg[128];
+            std::snprintf(msg, sizeof(msg), "CreateFileMappingW failed (win32=%lu)",
+                          static_cast<unsigned long>(GetLastError()));
+            workerlet::abi::set_error(msg);
             return WORKERLET_SYSTEM_ERROR;
         }
         void* view = MapViewOfFile(rw_map, FILE_MAP_WRITE, 0, 0, source_size);
         if (view == NULL) {
+            const DWORD err = GetLastError();
             CloseHandle(rw_map);
+            char msg[128];
+            std::snprintf(msg, sizeof(msg), "MapViewOfFile failed (win32=%lu)",
+                          static_cast<unsigned long>(err));
+            workerlet::abi::set_error(msg);
             return WORKERLET_SYSTEM_ERROR;
         }
         std::memcpy(view, source, source_size);
@@ -298,8 +323,13 @@ workerlet_result workerlet_immutable_source_create(const uint8_t* source, size_t
         HANDLE ro_map = NULL;
         const BOOL dup_ok = DuplicateHandle(GetCurrentProcess(), rw_map, GetCurrentProcess(),
                                             &ro_map, FILE_MAP_READ, FALSE, 0);
+        const DWORD dup_err = dup_ok ? 0 : GetLastError();
         CloseHandle(rw_map);
         if (!dup_ok || ro_map == NULL) {
+            char msg[128];
+            std::snprintf(msg, sizeof(msg), "DuplicateHandle(FILE_MAP_READ) failed (win32=%lu)",
+                          static_cast<unsigned long>(dup_err));
+            workerlet::abi::set_error(msg);
             return WORKERLET_SYSTEM_ERROR;
         }
         *out_handle = static_cast<int64_t>(reinterpret_cast<uintptr_t>(ro_map));
@@ -330,17 +360,23 @@ workerlet_result workerlet_immutable_source_create(const uint8_t* source, size_t
             close(rw_fd);
         }
 #endif
-        return create_unlinked_ro_temp_file(source, source_size, out_handle)
-                   ? WORKERLET_OK
-                   : WORKERLET_SYSTEM_ERROR;
+        if (!create_unlinked_ro_temp_file(source, source_size, out_handle)) {
+            workerlet::abi::set_error("cannot create read-only immutable source descriptor");
+            return WORKERLET_SYSTEM_ERROR;
+        }
+        return WORKERLET_OK;
 #else
-        return create_unlinked_ro_temp_file(source, source_size, out_handle)
-                   ? WORKERLET_OK
-                   : WORKERLET_SYSTEM_ERROR;
+        if (!create_unlinked_ro_temp_file(source, source_size, out_handle)) {
+            workerlet::abi::set_error("cannot create read-only immutable source descriptor");
+            return WORKERLET_SYSTEM_ERROR;
+        }
+        return WORKERLET_OK;
 #endif
     } catch (const std::bad_alloc&) {
+        workerlet::abi::set_error("workerlet_immutable_source_create: out of memory");
         return WORKERLET_OUT_OF_MEMORY;
     } catch (...) {
+        workerlet::abi::set_error("workerlet_immutable_source_create: internal error");
         return WORKERLET_INTERNAL_ERROR;
     }
 }
@@ -376,6 +412,11 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
     workerlet::abi::clear_error();
     if (!options || !out_result || !source || source_size == 0 ||
         source_size > kMaxSandboxedSourceBytes) {
+        if (source_size > kMaxSandboxedSourceBytes) {
+            workerlet::abi::set_error("compile source exceeds 16 MiB limit");
+        } else {
+            workerlet::abi::set_error("invalid compile-module arguments");
+        }
         return WORKERLET_INVALID_ARGUMENT;
     }
     out_result->data = NULL;
@@ -384,6 +425,7 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
         options->version != WORKERLET_COMPILE_OPTIONS_VERSION || options->reserved != 0 ||
         !options->source_name || options->source_name[0] == '\0' ||
         std::strlen(options->source_name) > kMaxSourceNameBytes || options->strict_sandbox > 1u) {
+        workerlet::abi::set_error("invalid workerlet_compile_options descriptor");
         return WORKERLET_INVALID_ARGUMENT;
     }
     try {
@@ -400,6 +442,19 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
         std::vector<uint8_t> compiled;
 
 #if defined(_WIN32)
+        std::wstring wide_worker_path;
+        if (!workerlet::win32::utf8_to_wide(worker_path, &wide_worker_path) ||
+            wide_worker_path.empty()) {
+            workerlet::abi::set_error("invalid UTF-8 worker_path");
+            return WORKERLET_INVALID_ARGUMENT;
+        }
+        std::wstring wide_source_name;
+        if (!workerlet::win32::utf8_to_wide(source_name, &wide_source_name) ||
+            wide_source_name.empty()) {
+            workerlet::abi::set_error("invalid UTF-8 source_name");
+            return WORKERLET_INVALID_ARGUMENT;
+        }
+
         SECURITY_ATTRIBUTES sa;
         std::memset(&sa, 0, sizeof(sa));
         sa.nLength = sizeof(sa);
@@ -427,29 +482,35 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
             !SetHandleInformation(stdin_write, HANDLE_FLAG_INHERIT, 0) ||
             !SetHandleInformation(stdout_read, HANDLE_FLAG_INHERIT, 0) ||
             !SetHandleInformation(stderr_read, HANDLE_FLAG_INHERIT, 0)) {
+            const DWORD pipe_err = GetLastError();
             cleanup_pipes();
+            char msg[128];
+            std::snprintf(msg, sizeof(msg), "cannot create compile-module pipes (win32=%lu)",
+                          static_cast<unsigned long>(pipe_err));
+            workerlet::abi::set_error(msg);
             return WORKERLET_SYSTEM_ERROR;
         }
-        std::string cmd;
-        workerlet::win32::append_windows_quoted_arg(&cmd, worker_path);
-        cmd += " --compile-module --source-name ";
-        workerlet::win32::append_windows_quoted_arg(&cmd, source_name);
+        std::wstring cmd;
+        workerlet::win32::append_windows_quoted_arg_w(&cmd, wide_worker_path);
+        cmd += L" --compile-module --source-name ";
+        workerlet::win32::append_windows_quoted_arg_w(&cmd, wide_source_name);
         if (strict_sandbox) {
-            cmd += " --strict-sandbox";
+            cmd += L" --strict-sandbox";
 #if !defined(WORKERLET_ASAN_BUILD) && !defined(WORKERLET_SANITIZER_SANDBOX)
-            cmd += " --compile-trampolined";
+            cmd += L" --compile-trampolined";
 #endif
         }
-        static const size_t system_root_prefix = sizeof("SystemRoot=") - 1;
-        char worker_env[MAX_PATH + sizeof("SystemRoot=") + 1] = "SystemRoot=";
-        const UINT sr_len = GetWindowsDirectoryA(worker_env + system_root_prefix, MAX_PATH + 1);
-        if (sr_len == 0 || sr_len > MAX_PATH) {
+        std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
+        cmd_buf.push_back(L'\0');
+
+        std::vector<wchar_t> worker_env;
+        if (!workerlet::win32::build_system_root_env_block_w(&worker_env)) {
             cleanup_pipes();
+            workerlet::abi::set_error("cannot resolve Windows system directory");
             return WORKERLET_SYSTEM_ERROR;
         }
-        worker_env[system_root_prefix + sr_len + 1] = '\0';
 
-        STARTUPINFOEXA si;
+        STARTUPINFOEXW si;
         std::memset(&si, 0, sizeof(si));
         si.StartupInfo.cb = sizeof(si);
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -465,17 +526,25 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
             !InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attr_size) ||
             !UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
                                        inherited, sizeof(inherited), NULL, NULL)) {
+            const DWORD attr_err = GetLastError();
             if (si.lpAttributeList != NULL) {
                 DeleteProcThreadAttributeList(si.lpAttributeList);
                 HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
             }
             cleanup_pipes();
+            char msg[128];
+            std::snprintf(msg, sizeof(msg),
+                          "cannot initialize proc-thread attribute list (win32=%lu)",
+                          static_cast<unsigned long>(attr_err));
+            workerlet::abi::set_error(msg);
             return WORKERLET_SYSTEM_ERROR;
         }
         PROCESS_INFORMATION pi;
         std::memset(&pi, 0, sizeof(pi));
         HANDLE compile_job = NULL;
         BOOL created = FALSE;
+        DWORD spawn_err = 0;
+        const char* spawn_stage = "CreateProcessW";
 #if !defined(WORKERLET_ASAN_BUILD) && !defined(WORKERLET_SANITIZER_SANDBOX)
         if (strict_sandbox) {
             workerlet::win32_sandbox::StrictTokenOptions tok_opts;
@@ -493,16 +562,35 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
                 DeleteProcThreadAttributeList(si.lpAttributeList);
                 HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
                 cleanup_pipes();
+                workerlet::abi::set_error(tok_err.empty()
+                                              ? "cannot initialize strict Windows compile sandbox"
+                                              : tok_err.c_str());
                 return WORKERLET_SYSTEM_ERROR;
             }
-            created = CreateProcessAsUserA(primary, worker_path.c_str(), &cmd[0], NULL, NULL, TRUE,
-                                           EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS |
-                                               CREATE_SUSPENDED,
-                                           worker_env, NULL, &si.StartupInfo, &pi);
+            spawn_stage = "CreateProcessAsUserW";
+            created = CreateProcessAsUserW(
+                primary, wide_worker_path.c_str(), &cmd_buf[0], NULL, NULL, TRUE,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS |
+                    CREATE_SUSPENDED,
+                &worker_env[0], NULL, &si.StartupInfo, &pi);
+            if (!created) {
+                spawn_err = GetLastError();
+            }
             CloseHandle(primary);
             if (created) {
-                if (!AssignProcessToJobObject(compile_job, pi.hProcess) ||
-                    ResumeThread(pi.hThread) == static_cast<DWORD>(-1)) {
+                if (!AssignProcessToJobObject(compile_job, pi.hProcess)) {
+                    spawn_err = GetLastError();
+                    spawn_stage = "AssignProcessToJobObject";
+                    TerminateProcess(pi.hProcess, 1);
+                    WaitForSingleObject(pi.hProcess, 5000);
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                    CloseHandle(compile_job);
+                    compile_job = NULL;
+                    created = FALSE;
+                } else if (ResumeThread(pi.hThread) == static_cast<DWORD>(-1)) {
+                    spawn_err = GetLastError();
+                    spawn_stage = "ResumeThread";
                     TerminateProcess(pi.hProcess, 1);
                     WaitForSingleObject(pi.hProcess, 5000);
                     CloseHandle(pi.hThread);
@@ -516,14 +604,22 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
                 compile_job = NULL;
             }
         } else {
-            created = CreateProcessA(worker_path.c_str(), &cmd[0], NULL, NULL, TRUE,
-                                     EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, worker_env,
-                                     NULL, &si.StartupInfo, &pi);
+            created = CreateProcessW(wide_worker_path.c_str(), &cmd_buf[0], NULL, NULL, TRUE,
+                                     EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT |
+                                         CREATE_NO_WINDOW,
+                                     &worker_env[0], NULL, &si.StartupInfo, &pi);
+            if (!created) {
+                spawn_err = GetLastError();
+            }
         }
 #else
-        created = CreateProcessA(worker_path.c_str(), &cmd[0], NULL, NULL, TRUE,
-                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, worker_env, NULL,
-                                 &si.StartupInfo, &pi);
+        created = CreateProcessW(wide_worker_path.c_str(), &cmd_buf[0], NULL, NULL, TRUE,
+                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT |
+                                     CREATE_NO_WINDOW,
+                                 &worker_env[0], NULL, &si.StartupInfo, &pi);
+        if (!created) {
+            spawn_err = GetLastError();
+        }
 #endif
         DeleteProcThreadAttributeList(si.lpAttributeList);
         HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
@@ -537,6 +633,10 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
             if (compile_job)
                 CloseHandle(compile_job);
             cleanup_pipes();
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), "%s failed for compile-module subprocess (win32=%lu)",
+                          spawn_stage, static_cast<unsigned long>(spawn_err));
+            workerlet::abi::set_error(msg);
             return WORKERLET_CHILD_ERROR;
         }
         CloseHandle(pi.hThread);
@@ -649,12 +749,17 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
             !create_compile_pipe(stderr_pipe) || fcntl(stdin_pipe[1], F_SETFL, O_NONBLOCK) < 0 ||
             fcntl(stdout_pipe[0], F_SETFL, O_NONBLOCK) < 0 ||
             fcntl(stderr_pipe[0], F_SETFL, O_NONBLOCK) < 0) {
+            const int saved_errno = errno;
             close_fd(&stdin_pipe[0]);
             close_fd(&stdin_pipe[1]);
             close_fd(&stdout_pipe[0]);
             close_fd(&stdout_pipe[1]);
             close_fd(&stderr_pipe[0]);
             close_fd(&stderr_pipe[1]);
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), "cannot create compile-module pipes (errno=%d)",
+                          saved_errno);
+            workerlet::abi::set_error(msg);
             return WORKERLET_SYSTEM_ERROR;
         }
         // When the parent has closed stdio, move child pipe ends above 2
@@ -672,12 +777,17 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
         };
         if (!lift_above_stdio(&stdin_pipe[0]) || !lift_above_stdio(&stdout_pipe[1]) ||
             !lift_above_stdio(&stderr_pipe[1])) {
+            const int saved_errno = errno;
             close_fd(&stdin_pipe[0]);
             close_fd(&stdin_pipe[1]);
             close_fd(&stdout_pipe[0]);
             close_fd(&stdout_pipe[1]);
             close_fd(&stderr_pipe[0]);
             close_fd(&stderr_pipe[1]);
+            char msg[160];
+            std::snprintf(msg, sizeof(msg),
+                          "cannot duplicate compile-module stdio pipes (errno=%d)", saved_errno);
+            workerlet::abi::set_error(msg);
             return WORKERLET_SYSTEM_ERROR;
         }
         char* argv[] = {const_cast<char*>(worker_path.c_str()),
@@ -687,6 +797,7 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
                         strict_sandbox ? const_cast<char*>("--strict-sandbox") : NULL,
                         NULL};
         const pid_t child_pid = spawn_compiler(argv, stdin_pipe[0], stdout_pipe[1], stderr_pipe[1]);
+        const int spawn_errno = child_pid <= 0 ? errno : 0;
         close_fd(&stdin_pipe[0]);
         close_fd(&stdout_pipe[1]);
         close_fd(&stderr_pipe[1]);
@@ -694,7 +805,10 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
             close_fd(&stdin_pipe[1]);
             close_fd(&stdout_pipe[0]);
             close_fd(&stderr_pipe[0]);
-            workerlet::abi::set_error("failed to start compile-module subprocess");
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), "failed to start compile-module subprocess (errno=%d)",
+                          spawn_errno);
+            workerlet::abi::set_error(msg);
             return WORKERLET_CHILD_ERROR;
         }
 
@@ -841,6 +955,7 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
 
         uint8_t* out_buf = static_cast<uint8_t*>(std::malloc(compiled.size()));
         if (!out_buf) {
+            workerlet::abi::set_error("workerlet_compile_module_bytecode: out of memory");
             return WORKERLET_OUT_OF_MEMORY;
         }
         std::memcpy(out_buf, &compiled[0], compiled.size());
@@ -848,8 +963,10 @@ workerlet_result workerlet::compile_module_bytecode(const workerlet_compile_opti
         out_result->size = compiled.size();
         return WORKERLET_OK;
     } catch (const std::bad_alloc&) {
+        workerlet::abi::set_error("workerlet_compile_module_bytecode: out of memory");
         return WORKERLET_OUT_OF_MEMORY;
     } catch (...) {
+        workerlet::abi::set_error("workerlet_compile_module_bytecode: internal error");
         return WORKERLET_INTERNAL_ERROR;
     }
 }

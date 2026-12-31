@@ -74,10 +74,9 @@ void ChannelIO::discard_channel(uint32_t id) {
 ChannelRegistry::ApplyResult ChannelIO::receive(const protocol::Frame& frame,
                                                 bool quarantine_on_pressure) {
     namespace p = protocol;
-    ChannelRegistry next = registry_;
     const ChannelSide remote =
         options_.local_side == ChannelSide::Host ? ChannelSide::Worker : ChannelSide::Host;
-    auto result = next.apply(remote, frame);
+    auto result = registry_.validate(remote, frame);
     if (!result.accepted)
         return result;
     const uint32_t data_id =
@@ -85,7 +84,7 @@ ChannelRegistry::ApplyResult ChannelIO::receive(const protocol::Frame& frame,
     if (data_id && quarantined_.count(data_id))
         result.discard = true;
     if (frame.type == p::kChannelData && !result.discard) {
-        const uint32_t id = p::load_u32_at(frame.payload.data());
+        const uint32_t id = data_id;
         const size_t size = frame.payload.size() - 4;
         const bool start = (frame.flags & p::kFlagStart) != 0;
         const bool end = (frame.flags & p::kFlagEnd) != 0;
@@ -99,7 +98,7 @@ ChannelRegistry::ApplyResult ChannelIO::receive(const protocol::Frame& frame,
                 // are drained without allocating or dispatching an event.
                 quarantined_.insert(id);
                 discard_channel(id);
-                registry_ = std::move(next);
+                (void)registry_.apply(remote, frame);
                 result.discard = true;
                 result.resource_exhausted = true;
                 return result;
@@ -115,50 +114,61 @@ ChannelRegistry::ApplyResult ChannelIO::receive(const protocol::Frame& frame,
         std::shared_ptr<ChannelMessage> message;
         if (start) {
             message = std::make_shared<ChannelMessage>();
-            next.find(id, &message->entry_);
             message->text_ = (frame.flags & p::kFlagChanText) != 0;
         } else {
             message = assembly_.at(id);
         }
-        // Allocate the completion queue node before mutating an existing
-        // assembly. If the chunk-node allocation throws, roll it back.
-        if (end)
+        // Stage completion/assembly nodes and chunk node BEFORE applying to
+        // registry_ so any std::bad_alloc unwinds cleanly without mutating
+        // wire credit or existing assembly state.
+        std::map<uint32_t, std::shared_ptr<ChannelMessage>>::iterator staged_assembly;
+        bool inserted_assembly = false;
+        if (end) {
             ready_.push_back(message);
+        } else if (start) {
+            staged_assembly = assembly_.emplace(id, message).first;
+            inserted_assembly = true;
+        }
         try {
             message->chunks_.push_back(std::move(chunk));
         } catch (...) {
             if (end)
                 ready_.pop_back();
+            else if (inserted_assembly)
+                assembly_.erase(staged_assembly);
             throw;
         }
+        (void)registry_.apply(remote, frame);
+        if (start)
+            registry_.find(id, &message->entry_);
         message->size_ += size;
-        if (end)
+        if (end && !start)
             assembly_.erase(id);
-        else if (start)
-            assembly_.emplace(id, message);
+        return result;
     }
+    result = registry_.apply(remote, frame);
+    if (data_id && quarantined_.count(data_id))
+        result.discard = true;
     if ((frame.type == p::kChannelClose || frame.type == p::kChannelCancel ||
          frame.type == p::kChannelAck) &&
         frame.payload.size() >= 4) {
-        uint32_t id = p::load_u32_at(frame.payload.data());
+        const uint32_t id = p::load_u32_at(frame.payload.data());
         if (id) {
             ChannelEntry entry;
-            if (!next.find(id, &entry) || entry.phase == ChannelPhase::Cancelling)
+            if (!registry_.find(id, &entry) || entry.phase == ChannelPhase::Cancelling)
                 discard_channel(id);
             else if (frame.type == p::kChannelClose)
                 assembly_.erase(id);
-            if (!next.find(id, nullptr))
+            if (!registry_.find(id, nullptr))
                 quarantined_.erase(id);
         }
     }
-    registry_ = std::move(next);
     return result;
 }
 
 bool ChannelIO::transmit(const protocol::Frame& frame, Writer writer, void* opaque,
                          std::string* error) {
-    ChannelRegistry next = registry_;
-    const auto result = next.apply(options_.local_side, frame);
+    const auto result = registry_.validate(options_.local_side, frame);
     if (!result.accepted) {
         if (error)
             *error = result.error;
@@ -166,7 +176,7 @@ bool ChannelIO::transmit(const protocol::Frame& frame, Writer writer, void* opaq
     }
     if (!writer || !writer(frame, opaque))
         return false;
-    registry_ = std::move(next);
+    (void)registry_.apply(options_.local_side, frame);
     if ((frame.type == protocol::kChannelClose || frame.type == protocol::kChannelCancel ||
          frame.type == protocol::kChannelHalfClose) &&
         frame.payload.size() >= 4) {
@@ -190,8 +200,7 @@ bool ChannelIO::transmit_fragment(Writer writer, void* opaque, std::string* erro
     protocol::Frame frame;
     if (!next_fragment(&frame, payload_capacity))
         return false;
-    ChannelRegistry next = registry_;
-    const auto result = next.apply(options_.local_side, frame);
+    const auto result = registry_.validate(options_.local_side, frame);
     if (!result.accepted) {
         if (error)
             *error = result.error;
@@ -199,7 +208,7 @@ bool ChannelIO::transmit_fragment(Writer writer, void* opaque, std::string* erro
     }
     if (!writer || !writer(frame, opaque))
         return false;
-    registry_ = std::move(next);
+    (void)registry_.apply(options_.local_side, frame);
     const uint32_t id = protocol::load_u32_at(frame.payload.data());
     auto it = sending_.find(id);
     Send& send = it->second.front();
@@ -214,10 +223,7 @@ bool ChannelIO::transmit_fragment(Writer writer, void* opaque, std::string* erro
 }
 
 ChannelRegistry::ApplyResult ChannelIO::commit_local(const protocol::Frame& frame) {
-    ChannelRegistry next = registry_;
-    auto result = next.apply(options_.local_side, frame);
-    if (result.accepted)
-        registry_ = std::move(next);
+    auto result = registry_.apply(options_.local_side, frame);
     if (result.accepted &&
         (frame.type == protocol::kChannelClose || frame.type == protocol::kChannelCancel) &&
         frame.payload.size() >= 4) {
@@ -378,34 +384,6 @@ bool ChannelIO::next_fragment(protocol::Frame* frame, size_t payload_capacity) {
         ++it;
     }
     return false;
-}
-
-bool ChannelIO::commit_fragment(const protocol::Frame& frame, std::string* error) {
-    protocol::Frame expected;
-    if (!next_fragment(&expected) || frame.type != expected.type || frame.flags != expected.flags ||
-        frame.request_id != 0 || frame.version != expected.version ||
-        frame.payload != expected.payload) {
-        if (error)
-            *error = "channel sequence";
-        return false;
-    }
-    const auto result = registry_.apply(options_.local_side, frame);
-    if (!result.accepted) {
-        if (error)
-            *error = result.error;
-        return false;
-    }
-    const uint32_t id = protocol::load_u32_at(frame.payload.data());
-    auto it = sending_.find(id);
-    Send& send = it->second.front();
-    send.offset += frame.payload.size() - 4;
-    if (send.offset == send.size) {
-        it->second.pop_front();
-        if (it->second.empty())
-            sending_.erase(it);
-    }
-    cursor_ = id;
-    return true;
 }
 
 std::shared_ptr<const ChannelMessage> ChannelIO::take_message() {

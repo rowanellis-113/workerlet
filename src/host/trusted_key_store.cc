@@ -182,6 +182,16 @@ bool TrustedKeyStore::load_verified_key_fd(int fd,
         set_key_error(error, "trusted key file is not 32 bytes");
         return false;
     }
+#if defined(_WIN32)
+    // NTFS ChangeTime advances on a coarse clock quantum, so a same-tick
+    // SetSecurityInfo mutation between authorization and read might not alter
+    // FileStatIdentity. Re-validate the handle's owner and DACL post-read.
+    if (!validate_win32_no_non_owner_write_dacl(reinterpret_cast<HANDLE>(os_handle),
+                                                "trusted key file", &dacl_error)) {
+        set_key_error(error, "trusted key file changed during verification");
+        return false;
+    }
+#endif
     std::copy(raw_bytes.begin(), raw_bytes.end(), out->begin());
     return true;
 }

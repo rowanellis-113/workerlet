@@ -10,6 +10,7 @@
 // custom class instances are rejected by prototype/class checks.
 
 #include "worker/binding_rpc.h"
+#include "worker/qjs_raii.h"
 
 #include "quickjs.h"
 #include "quickjs-turbo.h"
@@ -208,20 +209,14 @@ bool capture_error_pair(JSContext* ctx, JSValueConst global, const char* name, J
     return true;
 }
 
-// A fresh plain object reaches the runtime's intrinsic Object.prototype
-// directly via JS_NewObject without consulting any global constructor or
-// evaluating synthetic probe scripts (which would pollute CDP Sources and
-// intercept Debugger.stepInto).
+// Reaches the runtime's intrinsic Object.prototype directly via
+// JS_GetClassProto without allocating a throwaway JS object or consulting
+// any mutable global constructor.
 bool learn_class_ids(JSContext* ctx, CloneContext* context) {
-    JSValue plain = JS_NewObject(ctx);
-    if (JS_IsException(plain)) {
-        JS_FreeValue(ctx, plain);
-        return false;
-    }
-    context->object_proto = JS_GetPrototype(ctx, plain);
-    JS_FreeValue(ctx, plain);
-    if (JS_IsException(context->object_proto)) {
+    context->object_proto = JS_GetClassProto(ctx, workerlet::qjs::kJsClassObject);
+    if (JS_IsException(context->object_proto) || !JS_IsObject(context->object_proto)) {
         JS_FreeValue(ctx, context->object_proto);
+        context->object_proto = JS_UNDEFINED;
         return false;
     }
     return true;

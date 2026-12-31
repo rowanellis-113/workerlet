@@ -25,6 +25,7 @@
 //   - existing outputs are never overwritten;
 //   - identical inputs produce identical bytecode, attestation and message.
 
+#include "common/bytecode_attestation_format.h"
 #include "common/node_builtin_modules.h"
 
 #include <jansson.h>
@@ -56,8 +57,8 @@
 
 namespace {
 
-constexpr std::size_t kMaxSourceBytes = 16U * 1024U * 1024U;
-constexpr const char* kAttestationSchema = "workerlet-bytecode-v1";
+using workerlet::bytecode_format::kAttestationSchema;
+using workerlet::bytecode_format::kMaxBundleOrBytecodeBytes;
 
 void print_usage(std::FILE* out) {
     std::fputs(
@@ -75,7 +76,16 @@ void print_usage(std::FILE* out) {
 void fail_usage() { print_usage(stderr); }
 
 bool read_source(const char* path, std::vector<std::uint8_t>* out) {
+#if defined(_WIN32)
+    std::wstring wpath;
+    std::FILE* handle =
+        (path != nullptr && workerlet::win32::utf8_to_wide(path, std::strlen(path), &wpath) &&
+         !wpath.empty())
+            ? _wfopen(wpath.c_str(), L"rb")
+            : nullptr;
+#else
     std::FILE* handle = std::fopen(path, "rb");
+#endif
     if (handle == nullptr) {
         std::fprintf(stderr, "workerlet-compile: cannot open source: %s\n", path);
         return false;
@@ -94,9 +104,10 @@ bool read_source(const char* path, std::vector<std::uint8_t>* out) {
             break;
         }
         total += read_size;
-        if (total > kMaxSourceBytes) {
+        if (total > kMaxBundleOrBytecodeBytes) {
             std::fclose(handle);
-            std::fprintf(stderr, "workerlet-compile: source exceeds %zu bytes\n", kMaxSourceBytes);
+            std::fprintf(stderr, "workerlet-compile: source exceeds %zu bytes\n",
+                         kMaxBundleOrBytecodeBytes);
             return false;
         }
         out->insert(out->end(), buffer, buffer + read_size);
@@ -251,27 +262,9 @@ bool build_signing_message(const std::string& application, const std::string& ve
                            const std::string& source_name, const std::string& source_sha256,
                            const std::string& bytecode_sha256, const std::string& key_id,
                            std::vector<std::uint8_t>* out) {
-    static constexpr char kDomain[] = "workerlet-bytecode-attestation-v1\0";
-    out->assign(reinterpret_cast<const std::uint8_t*>(kDomain),
-                reinterpret_cast<const std::uint8_t*>(kDomain) + sizeof(kDomain) - 1);
-    const std::string fields[] = {
-        kAttestationSchema,
-        application,
-        version,
-        source_name,
-        "sha256:" + source_sha256,
-        "sha256:" + bytecode_sha256,
-        WORKERLET_BUILD_COMPATIBILITY_ID,
-        key_id,
-    };
-    for (const std::string& field : fields) {
-        const std::uint32_t size = static_cast<std::uint32_t>(field.size());
-        out->push_back(static_cast<std::uint8_t>(size >> 24));
-        out->push_back(static_cast<std::uint8_t>(size >> 16));
-        out->push_back(static_cast<std::uint8_t>(size >> 8));
-        out->push_back(static_cast<std::uint8_t>(size));
-        out->insert(out->end(), field.begin(), field.end());
-    }
+    workerlet::bytecode_format::build_attestation_signing_message(
+        kAttestationSchema, application, version, source_name, "sha256:" + source_sha256,
+        "sha256:" + bytecode_sha256, WORKERLET_BUILD_COMPATIBILITY_ID, key_id, out);
     return true;
 }
 
@@ -318,25 +311,18 @@ std::string output_error(const char* operation, DWORD code) {
 // fsync; MoveFileEx without MOVEFILE_REPLACE_EXISTING is the
 // rename-without-replace contract (ERROR_ALREADY_EXISTS on a present
 // final name); DeleteFileW is unlink.
-std::wstring widen_output_path(const std::string& value) {
-    const int wide_size = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
-    if (wide_size <= 0) {
-        return std::wstring();
-    }
-    std::wstring wide(static_cast<std::size_t>(wide_size - 1), L'\0');
-    if (MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, &wide[0], wide_size) <= 0) {
-        return std::wstring();
-    }
-    return wide;
-}
-
-std::wstring output_path(const OutputTarget& target, const std::string& name) {
-    return widen_output_path(target.dir + (target.dir.empty() ? "" : "\\") + name);
+bool output_path(const OutputTarget& target, const std::string& name, std::wstring* out) {
+    const std::string combined = target.dir + (target.dir.empty() ? "" : "\\") + name;
+    return workerlet::win32::utf8_to_wide(combined, out) && !out->empty();
 }
 
 bool write_temp_file(const OutputTarget& target, std::string* error, bool* created) {
     *created = false;
-    const std::wstring temp_path = output_path(target, target.temp);
+    std::wstring temp_path;
+    if (!output_path(target, target.temp, &temp_path)) {
+        *error = output_error("invalid UTF-8 temporary output path", ERROR_INVALID_NAME);
+        return false;
+    }
     const HANDLE handle =
         CreateFileW(temp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -382,8 +368,13 @@ bool write_temp_file(const OutputTarget& target, std::string* error, bool* creat
 // name (MOVEFILE_REPLACE_EXISTING is intentionally absent).
 bool publish_no_replace(const OutputTarget& target, std::string* error, bool* created) {
     *created = false;
-    const std::wstring temp_path = output_path(target, target.temp);
-    const std::wstring final_path = output_path(target, target.name);
+    std::wstring temp_path;
+    std::wstring final_path;
+    if (!output_path(target, target.temp, &temp_path) ||
+        !output_path(target, target.name, &final_path)) {
+        *error = output_error("invalid UTF-8 output path", ERROR_INVALID_NAME);
+        return false;
+    }
     if (MoveFileExW(temp_path.c_str(), final_path.c_str(), MOVEFILE_WRITE_THROUGH)) {
         *created = true;
         return true;
@@ -398,7 +389,11 @@ bool publish_no_replace(const OutputTarget& target, std::string* error, bool* cr
 }
 
 bool remove_output_file(const OutputTarget& target, const std::string& name, std::string* error) {
-    const std::wstring path = output_path(target, name);
+    std::wstring path;
+    if (!output_path(target, name, &path)) {
+        *error = output_error("invalid UTF-8 cleanup path", ERROR_INVALID_NAME);
+        return false;
+    }
     if (DeleteFileW(path.c_str()))
         return true;
     const DWORD code = GetLastError();
@@ -618,6 +613,16 @@ bool is_value_flag(const std::string& flag) {
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    std::vector<std::string> utf8_argv_storage;
+    std::vector<char*> utf8_argv_ptrs;
+    if (!workerlet::win32::parse_wide_command_line_utf8(&utf8_argv_storage, &utf8_argv_ptrs)) {
+        std::fputs("workerlet-compile: invalid UTF-16 command line\n", stderr);
+        return 2;
+    }
+    argc = static_cast<int>(utf8_argv_storage.size());
+    argv = &utf8_argv_ptrs[0];
+#endif
     for (int index = 1; index < argc; ++index) {
         if (std::strcmp(argv[index], "--help") == 0 || std::strcmp(argv[index], "-h") == 0) {
             print_usage(stdout);

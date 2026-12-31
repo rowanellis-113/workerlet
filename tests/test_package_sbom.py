@@ -322,6 +322,24 @@ class PackageSbomUnitTests(unittest.TestCase):
             with self.assertRaisesRegex(package_sbom.PackageMetadataError, "(size|checksum)"):
                 self._validate(prefix)
 
+    def test_validate_rejects_symlink_package_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / self.basename
+            self._stage_minimal_package(prefix)
+            self._generate(prefix)
+            root_link = Path(tmp) / f"{self.basename}-link"
+            if not self._try_symlink(prefix, root_link, target_is_directory=True):
+                with mock.patch("package_sbom.os.path.islink", return_value=True):
+                    with self.assertRaisesRegex(
+                        package_sbom.PackageMetadataError, "package root must not be a symlink"
+                    ):
+                        self._validate(prefix)
+                return
+            with self.assertRaisesRegex(
+                package_sbom.PackageMetadataError, "package root must not be a symlink"
+            ):
+                self._validate(root_link)
+
 
 if __name__ == "__main__":
     unittest.main()

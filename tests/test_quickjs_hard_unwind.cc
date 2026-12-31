@@ -391,6 +391,51 @@ void test_microtask_hard_unwind_and_cancel_jobs() {
     require(st.unwind_calls == 2, "on_hard_unwind count must be 2");
     require(st.last_unwind_job_ctx == tok_stop, "stop job_ctx mismatch");
 
+    // Case 3d (R-02 regression): queueMicrotask + JS_SetMicrotaskExceptionHook must NOT
+    // call JS_GetException during an active hard unwind (which would clear hard_unwind_active
+    // and skip JS_SetJobHardUnwindHook), while still reporting catchable exceptions normally.
+    int microtask_hook_calls = 0;
+    JS_SetMicrotaskExceptionHook(
+        rt,
+        [](JSContext*, JSValueConst, void* opaque) -> bool {
+            (*static_cast<int*>(opaque))++;
+            return true;
+        },
+        &microtask_hook_calls);
+    void* tok_qmt = reinterpret_cast<void*>(static_cast<uintptr_t>(0x205));
+    st.active_job_ctx = tok_qmt;
+    JSValue qmt_res = JS_Eval(ctx,
+                              "queueMicrotask(() => { throw new TypeError('catchable-qmt'); });\n"
+                              "queueMicrotask(() => { while (true) {} });\n",
+                              103, "qmt-r02.js", JS_EVAL_TYPE_GLOBAL);
+    require(!JS_IsException(qmt_res), "queueMicrotask setup eval must succeed");
+    JS_FreeValue(ctx, qmt_res);
+    st.active_job_ctx = nullptr;
+
+    // Catchable exception inside queueMicrotask invokes microtask_exception_hook and returns 1.
+    rc = JS_ExecutePendingJob(rt, &pctx);
+    require(rc == 1, "handled catchable queueMicrotask exception must return 1");
+    require(microtask_hook_calls == 1, "catchable queueMicrotask exception must invoke hook once");
+    require(st.unwind_calls == 2, "catchable queueMicrotask must not invoke hard unwind hook");
+
+    // CPU interrupt hard unwind inside queueMicrotask must bypass microtask_exception_hook
+    // and fire JS_SetJobHardUnwindHook -> JS_JOB_TERMINAL_STOP (-2).
+    st.unwind_return_action = JS_JOB_UNWIND_STOP;
+    ic.remaining = 2;
+    ic.fired = 0;
+    rc = JS_ExecutePendingJob(rt, &pctx);
+    require(rc == JS_JOB_TERMINAL_STOP,
+            "hard unwind inside queueMicrotask with microtask_exception_hook must return "
+            "JS_JOB_TERMINAL_STOP (-2), got " +
+                std::to_string(rc));
+    require(microtask_hook_calls == 1,
+            "hard unwind inside queueMicrotask must NOT invoke microtask_exception_hook");
+    require(st.unwind_calls == 3, "hard unwind inside queueMicrotask must invoke on_hard_unwind");
+    require(st.last_unwind_job_ctx == tok_qmt, "queueMicrotask hard unwind job_ctx mismatch");
+    require(st.last_has_frame == 1 && st.last_filename == "qmt-r02.js",
+            "queueMicrotask hard unwind diag mismatch: " + st.last_filename);
+    JS_SetMicrotaskExceptionHook(rt, nullptr, nullptr);
+
     // Case 4: JS_CancelJobsMatching on both job_ctx AND subscriber_origin (with job_ctx == NULL).
     void* tok_A = reinterpret_cast<void*>(static_cast<uintptr_t>(0x301));
     void* tok_B = reinterpret_cast<void*>(static_cast<uintptr_t>(0x302));

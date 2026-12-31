@@ -1302,21 +1302,22 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0 (node24)
         with:
           path: |
-            ${{ runner.temp }}/workerlet-win-providers/prefix
+            C:/opt/workerlet-providers
             ${{ runner.temp }}/vcpkg-archives
-          key: win-x64-providers-v3-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
+          key: win-x64-providers-v4-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
 
       - name: Build trimmed static OpenSSL 3.5.10, c-ares 1.34.9, and Boost headers for Windows
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $work = Join-Path $env:RUNNER_TEMP 'workerlet-win-providers'
-          $prefix = Join-Path $work 'prefix'
+          $prefix = 'C:\opt\workerlet-providers'
           $share = Join-Path $prefix 'share'
           $opensslReport = Join-Path $share 'workerlet-provider-openssl.json'
           $caresReport = Join-Path $share 'workerlet-provider-cares.json'
 
           if (-not ((Test-Path -LiteralPath $opensslReport) -and (Test-Path -LiteralPath $caresReport))) {
+            New-Item -ItemType Directory -Force -Path $work | Out-Null
             New-Item -ItemType Directory -Force -Path $share | Out-Null
             $systemTar = Join-Path $env:SystemRoot 'System32\tar.exe'
 
@@ -1348,51 +1349,62 @@ jobs:
               --provider cares --source $caresSrc | Set-Content -Encoding utf8NoBOM -Path $caresPrep
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-            cmake -S $caresSrc -B (Join-Path $work 'cares-build') -G Ninja `
-              -DCMAKE_C_COMPILER=cl `
-              -DCMAKE_BUILD_TYPE=Release `
-              -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
-              -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
-              -DCMAKE_INSTALL_PREFIX="$prefix" `
-              -DCARES_STATIC=ON -DCARES_SHARED=OFF `
-              -DCARES_BUILD_TESTS=OFF -DCARES_BUILD_TOOLS=OFF
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cmake --build (Join-Path $work 'cares-build') --parallel 2
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cmake --install (Join-Path $work 'cares-build')
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            python "$env:GITHUB_WORKSPACE/tools/record-native-provider-install.py" `
-              --provider cares --preparation-report $caresPrep --prefix $prefix --output $caresReport
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-            $strawberryBin = 'C:\Strawberry\perl\bin'
-            $strawberryPerl = Join-Path $strawberryBin 'perl.exe'
-            if (-not (Test-Path -LiteralPath $strawberryPerl)) {
-              throw "Native Strawberry Perl is required at $strawberryPerl"
-            }
-            $env:PATH = "$strawberryBin;$env:PATH"
-            Push-Location $opensslSrc
+            $workSlash = $work -replace '\\', '/'
+            $prevCL = $env:CL
+            $env:CL = "/d1trimfile:$work /d1trimfile:$workSlash"
             try {
-              & $strawberryPerl Configure VC-WIN64A `
-                "--prefix=$prefix" `
-                "--openssldir=C:\Program Files\Common Files\SSL" `
-                no-shared no-tests no-apps no-docs no-asm `
-                no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 `
-                no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 `
-                no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-siphash `
-                no-whirlpool no-cms no-ts no-srp no-ocsp no-comp no-gost no-nextprotoneg `
-                no-psk no-ssl3 no-tls1 no-tls1_1
+              cmake -S $caresSrc -B (Join-Path $work 'cares-build') -G Ninja `
+                -DCMAKE_C_COMPILER=cl `
+                -DCMAKE_BUILD_TYPE=Release `
+                -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+                -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+                -DCMAKE_INSTALL_PREFIX="$prefix" `
+                -DCARES_STATIC=ON -DCARES_SHARED=OFF `
+                -DCARES_BUILD_TESTS=OFF -DCARES_BUILD_TOOLS=OFF
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              nmake /NOLOGO /S build_libs
+              cmake --build (Join-Path $work 'cares-build') --parallel 2
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              nmake /NOLOGO /S install_dev
+              cmake --install (Join-Path $work 'cares-build')
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              python "$env:GITHUB_WORKSPACE/tools/record-native-provider-install.py" `
+                --provider cares --preparation-report $caresPrep --prefix $prefix --output $caresReport
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+              $strawberryBin = 'C:\Strawberry\perl\bin'
+              $strawberryPerl = Join-Path $strawberryBin 'perl.exe'
+              if (-not (Test-Path -LiteralPath $strawberryPerl)) {
+                throw "Native Strawberry Perl is required at $strawberryPerl"
+              }
+              $env:PATH = "$strawberryBin;$env:PATH"
+              Push-Location $opensslSrc
+              try {
+                & $strawberryPerl Configure VC-WIN64A `
+                  "--prefix=$prefix" `
+                  "--openssldir=C:\Program Files\Common Files\SSL" `
+                  no-shared no-tests no-apps no-docs no-asm `
+                  no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 `
+                  no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 `
+                  no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-siphash `
+                  no-whirlpool no-cms no-ts no-srp no-ocsp no-comp no-gost no-nextprotoneg `
+                  no-psk no-ssl3 no-tls1 no-tls1_1
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                nmake /NOLOGO /S build_libs
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                nmake /NOLOGO /S install_dev
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              } finally {
+                Pop-Location
+              }
+              python "$env:GITHUB_WORKSPACE/tools/record-native-provider-install.py" `
+                --provider openssl --preparation-report $opensslPrep --prefix $prefix --output $opensslReport
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             } finally {
-              Pop-Location
+              if ($null -eq $prevCL) {
+                Remove-Item Env:CL -ErrorAction SilentlyContinue
+              } else {
+                $env:CL = $prevCL
+              }
             }
-            python "$env:GITHUB_WORKSPACE/tools/record-native-provider-install.py" `
-              --provider openssl --preparation-report $opensslPrep --prefix $prefix --output $opensslReport
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
           $vcpkgCache = Join-Path $env:RUNNER_TEMP 'vcpkg-archives'
@@ -1405,7 +1417,7 @@ jobs:
       - name: Configure Windows host library and worker contracts
         shell: pwsh
         run: |
-          $prefix = (Join-Path $env:RUNNER_TEMP 'workerlet-win-providers\prefix') -replace '\\', '/'
+          $prefix = 'C:/opt/workerlet-providers'
           $vcpkgInstalled = (Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed\x64-windows-static') -replace '\\', '/'
           $wptRoot = (Join-Path $env:RUNNER_TEMP 'wpt') -replace '\\', '/'
           cmake -S . -B build-windows `
@@ -1528,7 +1540,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $prefix = (Join-Path $env:RUNNER_TEMP 'workerlet-win-providers\prefix') -replace '\\', '/'
+          $prefix = 'C:/opt/workerlet-providers'
           $vcpkgInstalled = (Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed\x64-windows-static') -replace '\\', '/'
           $debuggerBuild = Join-Path $env:RUNNER_TEMP 'build-windows-debugger'
           if (Test-Path -LiteralPath $debuggerBuild) {

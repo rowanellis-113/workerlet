@@ -8,7 +8,7 @@
 > measured-source data; do not restart old campaigns from this record.
 <!-- /capsid-historical-context-20261117 -->
 
-This plan is used to complete the FetchRPC v4 and WebSocket milestones, and to fix the ABI, process recycling, buffering, and performance issues identified by the review. The implementation sequence is as follows: [GLM Execution Plan](delivery-plan.md) The scope is as follows: [ROADMAP](../../../ROADMAP.md#v030-fetchrpc-v4-and-websocket-foundation) For qualification purposes.
+This plan is used to complete the FetchRPC v4 and WebSocket milestones, and to fix the ABI, process recycling, buffering, and performance issues identified by the review. The implementation sequence is as follows: [GLM Execution Plan](delivery-plan.md) The scope is as follows: [ROADMAP](../../../ROADMAP.md#what-works-in-v07) For qualification purposes.
 
 The newly added interfaces, A2 protocol layout, and resource default values are the design inputs for this implementation. The GLM must first complete the corresponding contract testing, and write the final byte layout and error table. [FetchRPC Contract](../../reference/protocol/fetchrpc-v4.md) Implement the channel runtime. They have not yet become implemented capabilities. The existing v3 line format, released ABI v7 layout, and sandbox guarantees continue to be subject to regression testing.
 
@@ -193,7 +193,7 @@ To increase the message limit, it is necessary to satisfy both the host, worker,
 2026-10-14 Handoff Implementation: The service instance has a `ServiceChannelBudget`, which is static pool
 shard, Managed active/draining/replacement are shared; inbound listeners use the service-based approach
 The sub-budget of the parent. See the operator's three `capacity` fields and two listener fields.
-[Configuration reference](../../reference/host-configuration.md#websocket-aggregate-limits-and-metrics) All values are positive.
+[Configuration reference](../../reference/host-configuration.md#hostjson) All values are positive.
 Default service: 1024 channels / 128 pending dials / 16MiB network write buffer, listeners
 128 channels / 16MiB. The budget object remains on Host, with existing Worker channel limits continuing
 Affecting generation identity, service aggregate ceilings do not enter wire/ABI.

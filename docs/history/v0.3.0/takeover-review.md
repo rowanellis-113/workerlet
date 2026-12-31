@@ -1254,7 +1254,7 @@ The ancestor byte quota is returned only when the lease ends and the last owner 
 
 Added three service fields and two listener fields to the configuration. Both the CLI and `host.json` are now properly configured.
 Invalid, zero value, overflow failure closure; see finite default values and their semantics
-[Refer to host configuration](../../reference/host-configuration.md#websocket-aggregate-limits-and-metrics) The budget only limits
+[Refer to host configuration](../../reference/host-configuration.md#hostjson) The budget only limits
 WebSocket network write buffer and metadata/in-flight bytes, IPC, reorganization, Worker/JS heap
 Both the entire process and memory have their own independent limits. The Host aggregate quota does not go into the wire/ABI, nor does it change.
 There is a generation identity with per-Worker protocol limits.

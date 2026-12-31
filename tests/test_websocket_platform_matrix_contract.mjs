@@ -20,7 +20,7 @@ const writeDeadlines = [
 ];
 
 for (const family of ['websocket_fetch_boundaries', 'websocket_fetch_transitions'])
-  for (const system of ['Linux', 'Windows'])
+  for (const system of ['Linux', 'Windows', 'Darwin'])
     for (const mode of [
       'reference',
       'single-worker',
@@ -140,7 +140,7 @@ function sample(system) {
         properties: [{ name: 'TIMEOUT', value: 120 }],
       });
   }
-  if (system === 'Linux' || system === 'Windows')
+  if (['Linux', 'Darwin', 'Windows'].includes(system))
     for (const [name, script, valuedFlag] of [
       ['workerd_ws_reference', 'test_workerd_ws_fixtures.mjs', false],
       ['websocket_outbound_reference', 'test_websocket_outbound.mjs', false],
@@ -378,10 +378,7 @@ for (const system of ['Linux', 'Windows', 'Darwin']) {
     const inventory = sample(system),
       original = structuredClone(inventory);
     const result = validatePlatformMatrix(inventory, system, process.execPath);
-    assert.equal(
-      result.required.length,
-      system === 'Linux' ? 132 : system === 'Windows' ? 111 : 96,
-    );
+    assert.equal(result.required.length, system === 'Linux' ? 132 : 111);
     assert.deepEqual(inventory, original);
   });
   test(`${system}: removing a required candidate fails`, () => {
@@ -408,7 +405,7 @@ for (const system of ['Linux', 'Windows', 'Darwin']) {
     });
   }
 }
-for (const system of ['Linux', 'Windows'])
+for (const system of ['Linux', 'Windows', 'Darwin'])
   for (const mode of system === 'Linux'
     ? ['single-worker', 'static-pool', 'managed']
     : ['single-worker', 'static-pool']) {
@@ -422,7 +419,7 @@ for (const system of ['Linux', 'Windows'])
       );
     });
   }
-for (const system of ['Linux', 'Windows'])
+for (const system of ['Linux', 'Windows', 'Darwin'])
   for (const name of [
     'workerd_ws_reference',
     'websocket_outbound_reference',
@@ -632,7 +629,7 @@ for (const [name, mutate, pattern] of [
     );
     assert.throws(() => validatePlatformMatrix(inventory, 'Windows', process.execPath), pattern);
   });
-for (const system of ['Linux', 'Windows'])
+for (const system of ['Linux', 'Windows', 'Darwin'])
   test(`${system}: native async reference cannot disappear`, () => {
     const inventory = sample(system);
     inventory.tests = inventory.tests.filter(

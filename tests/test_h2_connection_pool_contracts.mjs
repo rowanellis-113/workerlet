@@ -220,7 +220,7 @@ async function main() {
   assert.equal(hasDualStack, true, 'Stage 4 test requires dual-stack loopback (127.0.0.1 + ::1)');
 
   const serversToClose = [];
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-v050-s4-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-h2-pool-contracts-'));
 
   try {
     // Phase 1: Dual-key authorized IP isolation + reuse (sequential + queued handoff)
@@ -570,9 +570,7 @@ run().catch((e) => {
       'two distinct runtime scopes must open 2 separate TCP/TLS H2 connections',
     );
 
-    console.log(
-      `PASS: v0.5.0 Stage 4 H2 pool, Tier-1 cap, scope isolation & SID-1/RST_STREAM contracts verified (dualStack=${hasDualStack})`,
-    );
+    console.log(`PASS: h2_connection_pool_contracts (dualStack=${hasDualStack})`);
   } finally {
     for (const s of serversToClose) {
       s.close();

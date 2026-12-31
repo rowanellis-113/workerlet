@@ -696,7 +696,10 @@ void test_response_header_decoder() {
     }
 
     payload.push_back(0);
-    std::memset(&header, 0x5a, sizeof(header));
+    header.name = reinterpret_cast<const uint8_t*>("x");
+    header.name_size = 1;
+    header.value = reinterpret_cast<const uint8_t*>("y");
+    header.value_size = 1;
     require(!workerlet::decode_response_headers(&payload[0], payload.size(), 0, &count, &header),
             "response header trailing byte was accepted");
     require(header.name == NULL && header.value == NULL && header.name_size == 0 &&

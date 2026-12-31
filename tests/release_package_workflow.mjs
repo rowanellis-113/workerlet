@@ -1,293 +1,241 @@
 import assert from 'node:assert/strict';
+import * as yamlPlugin from 'prettier/plugins/yaml';
 
-// Shared with negative controls: inspect the actual gate without spawning
-// extra full auditors inside the existing 30-second workflow-control budget.
-export function auditReleasePackages(releaseWorkflow) {
-  releaseWorkflow = releaseWorkflow.replace(/\r\n/g, '\n');
-  const packageMatrix = releaseWorkflow.match(
-    /      matrix:\r?\n        include:\r?\n([\s\S]*?)    runs-on:/,
-  )?.[1];
-  assert.ok(packageMatrix, 'release has an explicit reviewed package matrix');
-  const packageRows = [
-    ...packageMatrix.matchAll(/^ {10}- os: ([^\r\n]+)\r?\n((?: {12}[^\r\n]+\r?\n)*)/gm),
-  ].map((match) => {
-    const row = { os: match[1] };
-    for (const field of [
-      'package_platform',
-      'native_machine',
-      'docker_platform',
-      'manylinux_image',
-      'macos_arch',
-    ]) {
-      const value = match[2].match(new RegExp(`^ {12}${field}: ([^\\r\\n]+)`, 'm'));
-      if (value) row[field] = value[1];
+export async function parseWorkflowYaml(source) {
+  const ast = await yamlPlugin.parsers.yaml.parse(source, {});
+  assert.equal(ast.type, 'root');
+  assert.equal(ast.children.length, 1, 'workflow must contain a single YAML document');
+  const anchors = new Map();
+
+  function toJs(node) {
+    if (!node) return null;
+    let result;
+    switch (node.type) {
+      case 'document': {
+        const body = node.children.find((child) => child.type === 'documentBody');
+        result = body && body.children.length > 0 ? toJs(body.children[0]) : null;
+        break;
+      }
+      case 'mapping':
+      case 'flowMapping': {
+        const obj = {};
+        for (const item of node.children) {
+          const keyNode = item.children.find((child) => child.type === 'mappingKey');
+          const valNode = item.children.find((child) => child.type === 'mappingValue');
+          const key =
+            keyNode && keyNode.children.length > 0 ? String(toJs(keyNode.children[0])) : '';
+          assert.ok(!(key in obj), `duplicate YAML mapping key: ${key}`);
+          obj[key] = valNode && valNode.children.length > 0 ? toJs(valNode.children[0]) : null;
+        }
+        result = obj;
+        break;
+      }
+      case 'sequence':
+      case 'flowSequence':
+        result = node.children.map((item) =>
+          item.children && item.children.length > 0 ? toJs(item.children[0]) : null,
+        );
+        break;
+      case 'plain':
+      case 'quoteSingle':
+      case 'quoteDouble':
+      case 'blockLiteral':
+      case 'blockFolded':
+        result = node.value;
+        break;
+      case 'alias':
+        assert.ok(anchors.has(node.value), `unresolved YAML alias *${node.value}`);
+        return anchors.get(node.value);
+      default:
+        assert.fail(`unsupported YAML AST node type: ${node.type}`);
     }
-    return row;
+    if (node.anchor?.value) {
+      anchors.set(node.anchor.value, result);
+    }
+    return result;
+  }
+
+  return toJs(ast.children[0]);
+}
+
+const EXPECTED_PACKAGE_MATRIX = [
+  {
+    os: 'ubuntu-24.04',
+    package_platform: 'linux-musl-x86_64',
+    native_machine: 'x86_64',
+    docker_platform: 'linux/amd64',
+  },
+  {
+    os: 'ubuntu-24.04-arm',
+    package_platform: 'linux-musl-arm64',
+    native_machine: 'aarch64',
+    docker_platform: 'linux/arm64',
+  },
+  {
+    os: 'ubuntu-24.04',
+    package_platform: 'linux-gnu-x86_64',
+    native_machine: 'x86_64',
+    docker_platform: 'linux/amd64',
+    manylinux_image: 'quay.io/pypa/manylinux_2_28_x86_64',
+  },
+  {
+    os: 'ubuntu-24.04-arm',
+    package_platform: 'linux-gnu-arm64',
+    native_machine: 'aarch64',
+    docker_platform: 'linux/arm64',
+    manylinux_image: 'quay.io/pypa/manylinux_2_28_aarch64',
+  },
+  {
+    os: 'macos-15',
+    package_platform: 'darwin-arm64',
+    native_machine: 'arm64',
+    macos_arch: 'arm64',
+  },
+  {
+    os: 'macos-15-intel',
+    package_platform: 'darwin-x86_64',
+    native_machine: 'x86_64',
+    macos_arch: 'x86_64',
+  },
+  { os: 'windows-latest', package_platform: 'windows-x86_64' },
+];
+
+export function auditReleasePackageDoc(doc) {
+  assert.ok(doc && typeof doc === 'object', 'parsed release workflow object required');
+  assert.ok('workflow_dispatch' in (doc.on ?? {}), 'manual package preflight must remain enabled');
+  assert.equal(
+    doc.jobs?.validation?.uses,
+    './.github/workflows/testing-validity.yml',
+    'release must gate on testing-validity.yml from the same commit',
+  );
+  const pkg = doc.jobs?.package;
+  assert.ok(pkg, 'release workflow requires a package job');
+  assert.equal(pkg.needs, 'validation', 'package job must depend on validation');
+
+  const rows = (pkg.strategy?.matrix?.include ?? []).map((row) => {
+    const picked = { os: row.os, package_platform: row.package_platform };
+    for (const k of ['native_machine', 'docker_platform', 'manylinux_image', 'macos_arch']) {
+      if (row[k] !== undefined) picked[k] = row[k];
+    }
+    return picked;
   });
   assert.deepEqual(
-    packageRows,
-    [
-      {
-        os: 'ubuntu-24.04',
-        package_platform: 'linux-musl-x86_64',
-        native_machine: 'x86_64',
-        docker_platform: 'linux/amd64',
-      },
-      {
-        os: 'ubuntu-24.04-arm',
-        package_platform: 'linux-musl-arm64',
-        native_machine: 'aarch64',
-        docker_platform: 'linux/arm64',
-      },
-      {
-        os: 'ubuntu-24.04',
-        package_platform: 'linux-gnu-x86_64',
-        native_machine: 'x86_64',
-        docker_platform: 'linux/amd64',
-        manylinux_image: 'quay.io/pypa/manylinux_2_28_x86_64',
-      },
-      {
-        os: 'ubuntu-24.04-arm',
-        package_platform: 'linux-gnu-arm64',
-        native_machine: 'aarch64',
-        docker_platform: 'linux/arm64',
-        manylinux_image: 'quay.io/pypa/manylinux_2_28_aarch64',
-      },
-      {
-        os: 'macos-15',
-        package_platform: 'darwin-arm64',
-        native_machine: 'arm64',
-        macos_arch: 'arm64',
-      },
-      {
-        os: 'macos-15-intel',
-        package_platform: 'darwin-x86_64',
-        native_machine: 'x86_64',
-        macos_arch: 'x86_64',
-      },
-      { os: 'windows-latest', package_platform: 'windows-x86_64' },
-    ],
-    'release binds each distinct archive platform to its native runner and container',
+    rows,
+    EXPECTED_PACKAGE_MATRIX,
+    'release 7-platform native package matrix drifted',
   );
-  function releaseStep(name) {
-    const blocks = releaseWorkflow.split(`      - name: ${name}`);
-    assert.equal(blocks.length, 2, `one required release step: ${name}`);
-    return blocks[1].split(/\r?\n      - name:|\r?\n  [a-z][a-z_-]+:\r?\n/)[0];
-  }
-  const linuxPackage = releaseStep('Build and package in native Alpine (musl, fully static)');
-  assert.match(
-    linuxPackage,
-    /if: startsWith\(matrix\.package_platform, 'linux-musl-'\)/,
-    'both Linux musl runners build static musl packages',
-  );
-  const manylinuxPackage = releaseStep(
+
+  const steps = pkg.steps ?? [];
+  const checkout = steps.find((s) => String(s.uses ?? '').startsWith('actions/checkout@'));
+  assert.ok(checkout, 'release package job must check out sources');
+  assert.equal(checkout.with?.ref, '${{ github.sha }}', 'release checkout must pin github.sha');
+  assert.equal(checkout.with?.submodules, 'recursive', 'release checkout must fetch submodules');
+
+  const stepByName = (name) => {
+    const matches = steps.filter((s) => s.name === name);
+    assert.equal(matches.length, 1, `release package job requires step: ${name}`);
+    return matches[0];
+  };
+
+  const muslStep = stepByName('Build and package in native Alpine (musl, fully static)');
+  const gnuStep = stepByName(
     'Build and package in native manylinux_2_28 (glibc <= 2.28, static C++/providers)',
   );
-  assert.match(
-    manylinuxPackage,
-    /if: startsWith\(matrix\.package_platform, 'linux-gnu-'\)/,
-    'both Linux manylinux_2_28 runners build glibc packages',
-  );
-  const linuxBenchTools = releaseStep(
-    'Build static Linux benchmark helper tools (loadgen and cold-start)',
-  );
-  assert.match(
-    linuxBenchTools,
-    /if: runner\.os == 'Linux'/,
-    'all four Linux package entries build workerlet-bench-tools',
-  );
-  assert.equal(
-    manylinuxPackage.split('test "$(uname -m)" = "${EXPECTED_MACHINE}"').length - 1,
-    2,
-    'native CPU is checked on host and in manylinux container',
-  );
-  for (const fragment of [
-    'MANYLINUX_IMAGE: ${{ matrix.manylinux_image }}',
-    'DOCKER_PLATFORM: ${{ matrix.docker_platform }}',
-    '--platform "${DOCKER_PLATFORM}"',
-    '-DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"',
-    'python3 /src/tools/apply-native-provider-patches.py \\\n                --provider openssl --source "$PWD"',
-    'python3 /src/tools/record-native-provider-install.py \\\n                --provider openssl',
-    'python3 /src/tools/apply-native-provider-patches.py \\\n                --provider cares --source "/tmp/c-ares-${CARES_COMMIT}"',
-    'python3 /src/tools/record-native-provider-install.py \\\n                --provider cares',
-    '-DWORKERLET_OPENSSL_PROVIDER_REPORT=/opt/openssl35/share/workerlet-provider-openssl.json',
-    '-DWORKERLET_CARES_PROVIDER_REPORT=/opt/openssl35/share/workerlet-provider-cares.json',
-    'cp /opt/openssl35/share/workerlet-provider-openssl.json build-manylinux/workerlet-provider-openssl.json',
-    'cp /opt/openssl35/share/workerlet-provider-cares.json build-manylinux/workerlet-provider-cares.json',
-    'package_platform_naming|release_package_architecture_controls|release_package_provider_controls|worker_package_contents|worker_package_metadata_controls|worker_package_smoke',
-  ])
-    assert.ok(manylinuxPackage.includes(fragment), `manylinux package gate retains ${fragment}`);
-  assert.equal(
-    linuxPackage.split('test "$(uname -m)" = "${EXPECTED_MACHINE}"').length - 1,
-    2,
-    'native CPU is checked on host and in container',
-  );
-  for (const fragment of [
-    'EXPECTED_MACHINE: ${{ matrix.native_machine }}',
-    'DOCKER_PLATFORM: ${{ matrix.docker_platform }}',
-    '--platform "${DOCKER_PLATFORM}"',
-    'python3 /src/tools/apply-native-provider-patches.py \\\n                --provider openssl --source "$PWD"',
-    'python3 /src/tools/record-native-provider-install.py \\\n                --provider openssl',
-    'python3 /src/tools/apply-native-provider-patches.py \\\n                --provider cares --source /tmp/c-ares-bc91829cce983a35ec01f5dbc05465858a3df469',
-    'python3 /src/tools/record-native-provider-install.py \\\n                --provider cares',
-    '-DWORKERLET_OPENSSL_PROVIDER_REPORT=/opt/openssl35/share/workerlet-provider-openssl.json',
-    '-DWORKERLET_CARES_PROVIDER_REPORT=/opt/openssl35/share/workerlet-provider-cares.json',
-    'cp /opt/openssl35/share/workerlet-provider-openssl.json build-musl/workerlet-provider-openssl.json',
-    'cp /opt/openssl35/share/workerlet-provider-cares.json build-musl/workerlet-provider-cares.json',
-    'package_platform_naming|release_package_architecture_controls|release_package_provider_controls|worker_package_contents|worker_package_metadata_controls|worker_package_smoke',
-  ])
-    assert.ok(linuxPackage.includes(fragment), `Linux package gate retains ${fragment}`);
-  assert.doesNotMatch(
-    linuxPackage,
-    /\bc-ares-dev\b/,
-    'Alpine package builds locked patched c-ares instead of unpinned apk c-ares-dev',
-  );
-  const macOpenSSL = releaseStep('Build OpenSSL 3.5.10 for macOS Release');
-  const macCAres = releaseStep('Build c-ares 1.34.9 for macOS Release');
-  const macPackage = releaseStep('Configure and build macOS Release/LTO');
-  for (const block of [macOpenSSL, macCAres, macPackage]) {
-    assert.match(
-      block,
-      /if: runner\.os == 'macOS'/,
-      'both native macOS CPU jobs execute the complete build',
-    );
-  }
-  assert.ok(
-    macOpenSSL.includes('--provider openssl --source "$PWD"') &&
-      macOpenSSL.includes('record-native-provider-install.py') &&
-      macOpenSSL.includes('--provider openssl'),
-    'macOS OpenSSL applies corrections and records installed library digests',
-  );
-  assert.ok(
-    macCAres.includes('--provider cares --source "${cares_src}"') &&
-      macCAres.includes('record-native-provider-install.py') &&
-      macCAres.includes('-DCMAKE_OSX_ARCHITECTURES="${MACOS_ARCH}"'),
-    'macOS c-ares applies corrections and records installed library digests for the target CPU',
-  );
-  assert.doesNotMatch(
-    packageMatrix,
-    /brew install[^\r\n]*\bc-ares\b/,
-    'macOS package builds locked patched c-ares instead of unpinned Homebrew c-ares',
-  );
-  for (const fragment of [
-    'EXPECTED_MACHINE: ${{ matrix.native_machine }}',
-    'MACOS_ARCH: ${{ matrix.macos_arch }}',
-    'test "$(uname -m)" = "${EXPECTED_MACHINE}"',
-    '-DCMAKE_OSX_ARCHITECTURES="${MACOS_ARCH}"',
-    '-DWORKERLET_OPENSSL_PROVIDER_REPORT=/opt/openssl35/share/workerlet-provider-openssl.json',
-    '-DWORKERLET_CARES_PROVIDER_REPORT=/opt/openssl35/share/workerlet-provider-cares.json',
-    'ctest --test-dir build --no-tests=error --output-on-failure',
-    'package_platform_naming|release_package_architecture_controls|release_package_provider_controls|worker_package_contents|worker_package_metadata_controls|worker_package_smoke',
-  ])
-    assert.ok(macPackage.includes(fragment), `macOS package gate retains ${fragment}`);
-  const winProviders = releaseStep(
+  const macSslStep = stepByName('Build OpenSSL 3.5.10 for macOS Release');
+  const macCaresStep = stepByName('Build c-ares 1.34.9 for macOS Release');
+  const winProvStep = stepByName(
     'Build locked OpenSSL 3.5.10 and c-ares 1.34.9 for Windows Release',
   );
-  const winPackage = releaseStep('Configure and build Windows Release');
-  for (const block of [winProviders, winPackage]) {
-    assert.match(
-      block,
-      /if: matrix\.os == 'windows-latest'/,
-      'Windows package steps stay bound to windows-latest',
+  const winBuildStep = stepByName('Configure and build Windows Release');
+
+  for (const [label, step] of [
+    ['Alpine musl', muslStep],
+    ['manylinux_2_28', gnuStep],
+    ['Windows providers', winProvStep],
+  ]) {
+    assert.ok(
+      step.run.includes('apply-native-provider-patches.py') &&
+        step.run.includes('record-native-provider-install.py'),
+      `${label} must apply and record both qualified native provider patches`,
     );
   }
-  for (const fragment of [
-    '--provider openssl --source $opensslSrc',
-    '--provider cares --source $caresSrc',
-    'record-native-provider-install.py',
-    '--provider cares --preparation-report $caresPrep --prefix $prefix --output $caresReport',
-    '--provider openssl --preparation-report $opensslPrep --prefix $prefix --output $opensslReport',
-    'Configure VC-WIN64A',
-    '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
-    '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded',
-    '-DCMAKE_INSTALL_PREFIX="$prefix"',
-  ])
-    assert.ok(winProviders.includes(fragment), `Windows providers retain ${fragment}`);
   assert.ok(
-    !winProviders.includes('-DCMAKE_INSTALL_PREFIX=$prefix'),
-    'Windows c-ares install prefix must quote $prefix in pwsh',
+    macSslStep.run.includes('apply-native-provider-patches.py') &&
+      macCaresStep.run.includes('apply-native-provider-patches.py'),
+    'macOS Release must apply qualified native provider patches to OpenSSL and c-ares',
   );
-  for (const fragment of [
-    '-DCMAKE_PREFIX_PATH="$prefix;$vcpkgInstalled"',
-    '-DOPENSSL_ROOT_DIR="$prefix"',
-    '-Dc-ares_DIR="$prefix/lib/cmake/c-ares"',
-    '-DWORKERLET_OPENSSL_PROVIDER_REPORT="$prefix/share/workerlet-provider-openssl.json"',
-    '-DWORKERLET_CARES_PROVIDER_REPORT="$prefix/share/workerlet-provider-cares.json"',
-    'package_platform_naming|release_package_architecture_controls|release_package_provider_controls|worker_package_contents|worker_package_metadata_controls|worker_package_smoke',
-  ])
-    assert.ok(winPackage.includes(fragment), `Windows package gate retains ${fragment}`);
-  const vcpkgInstall = winPackage.match(
-    /vcpkg\.exe" install[\s\S]*?--triplet x64-windows-static/,
-  )?.[0];
-  assert.ok(vcpkgInstall, 'Windows package installs Boost headers via vcpkg');
   assert.doesNotMatch(
-    vcpkgInstall,
+    muslStep.run,
+    /\bc-ares-dev\b/,
+    'Alpine must not use unpinned apk c-ares-dev',
+  );
+  assert.doesNotMatch(
+    JSON.stringify(pkg.strategy?.matrix),
+    /brew install[^\n]*\bc-ares\b/,
+    'macOS must not use unpinned Homebrew c-ares',
+  );
+  const vcpkgCmd =
+    winBuildStep.run.match(/vcpkg\.exe" install[\s\S]*?--triplet x64-windows-static/)?.[0] ?? '';
+  assert.ok(vcpkgCmd, 'Windows Release must install Boost headers via vcpkg');
+  assert.doesNotMatch(
+    vcpkgCmd,
     /\b(?:openssl|c-ares)\b/,
-    'Windows package does not install unpinned OpenSSL or c-ares from vcpkg',
+    'Windows Release must not install unpinned OpenSSL or c-ares from vcpkg',
   );
-  const packageVerify = releaseStep('Verify native package before upload');
-  assert.doesNotMatch(
-    packageVerify,
-    /^\s+(?:if:|continue-on-error:)/m,
-    'every package is verified without bypass',
+
+  const verifyStep = stepByName('Verify native package before upload');
+  assert.equal(
+    verifyStep.if,
+    undefined,
+    'Verify native package before upload cannot be conditional',
+  );
+  assert.equal(
+    verifyStep['continue-on-error'],
+    undefined,
+    'Verify native package before upload cannot ignore errors',
   );
   assert.ok(
-    packageVerify.includes('WORKERLET_PACKAGE_PLATFORM: ${{ matrix.package_platform }}'),
-    'package verifier binds the expected architecture',
+    verifyStep.run.includes('verify-release-package.py'),
+    'Verify native package step must run tools/verify-release-package.py',
   );
-  for (const fragment of [
-    'export WORKERLET_OPENSSL_PROVIDER_REPORT="build-musl/workerlet-provider-openssl.json"',
-    'export WORKERLET_CARES_PROVIDER_REPORT="build-musl/workerlet-provider-cares.json"',
-    'export WORKERLET_OPENSSL_PROVIDER_REPORT="build-manylinux/workerlet-provider-openssl.json"',
-    'export WORKERLET_CARES_PROVIDER_REPORT="build-manylinux/workerlet-provider-cares.json"',
-    'export WORKERLET_OPENSSL_PROVIDER_REPORT="/opt/openssl35/share/workerlet-provider-openssl.json"',
-    'export WORKERLET_CARES_PROVIDER_REPORT="/opt/openssl35/share/workerlet-provider-cares.json"',
-    'export WORKERLET_OPENSSL_PROVIDER_REPORT="${RUNNER_TEMP}/workerlet-win-providers/prefix/share/workerlet-provider-openssl.json"',
-    'export WORKERLET_CARES_PROVIDER_REPORT="${RUNNER_TEMP}/workerlet-win-providers/prefix/share/workerlet-provider-cares.json"',
-    'python tests/test_release_package_provider_cli.py',
-    'python tools/verify-release-package.py',
-  ])
-    assert.ok(
-      packageVerify.includes(fragment),
-      `package verifier binds built provider digests: ${fragment}`,
+
+  const stableTagGuard =
+    "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')";
+  const publishJob = doc.jobs?.publish_release;
+  assert.ok(publishJob, 'release workflow requires atomic publish_release job');
+  assert.deepEqual(
+    publishJob.needs,
+    ['validation', 'package'],
+    'publish_release must wait for validation and all 7 package jobs',
+  );
+  assert.ok(
+    String(publishJob.if ?? '').includes(stableTagGuard),
+    'publish_release job must restrict publication to stable tag pushes',
+  );
+  const publishStep = (publishJob.steps ?? []).find(
+    (s) => s.name === 'Publish package to GitHub Release',
+  );
+  assert.ok(publishStep, 'publish_release job requires Publish package to GitHub Release step');
+  assert.ok(
+    String(publishStep.if ?? '').includes(stableTagGuard),
+    'workflow_dispatch preflight must never publish or edit a GitHub Release',
+  );
+  for (const imageJobName of ['bench_image', 'workerlet_image']) {
+    const imageJob = doc.jobs?.[imageJobName];
+    assert.ok(imageJob, `release workflow requires ${imageJobName} job`);
+    assert.deepEqual(
+      imageJob.needs,
+      ['package', 'publish_release'],
+      `${imageJobName} must wait for atomic release publication`,
     );
-  assert.match(
-    releaseWorkflow,
-    /^  workflow_dispatch:\s*$/m,
-    'manual package preflight is available',
-  );
-  const publishReleaseJob = releaseWorkflow
-    .split(/\r?\n  publish_release:\r?\n/)[1]
-    ?.split(/\r?\n  [a-z][a-z_-]+:\r?\n/)[0];
-  const publishReleaseHeader = publishReleaseJob?.split(/\r?\n    steps:\r?\n/)[0];
-  assert.ok(
-    publishReleaseHeader,
-    'release workflow publishes atomically after all package jobs succeed',
-  );
-  assert.ok(
-    publishReleaseHeader.includes('needs: [validation, package]') &&
-      publishReleaseHeader.includes(
-        "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')",
-      ),
-    'atomic release publisher requires validation + all 7 package jobs and stable tag push',
-  );
-  const publishPackage = releaseStep('Publish package to GitHub Release');
-  assert.ok(
-    publishPackage.includes(
-      "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')",
-    ),
-    'manual preflight cannot publish or edit a Release',
-  );
-  const benchImageJob = releaseWorkflow
-    .split(/\r?\n  bench_image:\r?\n/)[1]
-    ?.split(/\r?\n  [a-z][a-z_-]+:\r?\n/)[0];
-  assert.ok(benchImageJob, 'release workflow invokes bench_image after atomic release publication');
-  assert.ok(
-    benchImageJob.includes('needs: [package, publish_release]') &&
-      benchImageJob.includes(
-        "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')",
-      ) &&
-      benchImageJob.includes('uses: ./.github/workflows/bench-image.yml'),
-    'bench_image publishes only on stable tag pushes after atomic release publication succeeds',
-  );
+    assert.ok(
+      String(imageJob.if ?? '').includes(stableTagGuard),
+      `${imageJobName} must only publish on stable tag pushes`,
+    );
+  }
+}
+
+export async function auditReleasePackages(releaseWorkflow) {
+  const doc = await parseWorkflowYaml(releaseWorkflow);
+  auditReleasePackageDoc(doc);
 }

@@ -25,99 +25,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
-
-function parseArgs(argv) {
-  const out = { host: '', worker: '' };
-  for (let i = 2; i + 1 < argv.length; i += 2) {
-    const k = argv[i];
-    const v = argv[i + 1];
-    if (k === '--host') out.host = v;
-    else if (k === '--worker') out.worker = v;
-    else throw new Error(`Unknown flag: ${k}`);
-  }
-  if (!out.host || !out.worker) throw new Error('--host and --worker are required');
-  return out;
-}
-
-function httpGet(port, reqPath) {
-  return new Promise((resolve, reject) => {
-    http
-      .get({ host: '127.0.0.1', port, path: reqPath, agent: false }, (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => {
-          resolve({
-            status: res.statusCode,
-            headers: res.headers,
-            body: Buffer.concat(chunks).toString('utf8'),
-          });
-        });
-      })
-      .on('error', reject);
-  });
-}
-
-function startHost(hostBin, workerBin, appDir, extraArgs = []) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      hostBin,
-      [
-        '--app-dir',
-        appDir,
-        '--worker',
-        workerBin,
-        '--listen',
-        '127.0.0.1:0',
-        '--ready-fd',
-        '1',
-        ...extraArgs,
-      ],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-    let stderr = '';
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(new Error(`host timeout: ${stderr}`));
-    }, 15000);
-    let out = '';
-    child.stdout.on('data', (d) => {
-      out += d.toString('utf8');
-      for (const line of out.split('\n')) {
-        try {
-          const obj = JSON.parse(line.trim());
-          if (obj.port) {
-            clearTimeout(timer);
-            resolve({ child, port: obj.port, getStderr: () => stderr });
-          }
-        } catch {}
-      }
-    });
-    child.stderr.on('data', (d) => {
-      stderr += d.toString('utf8');
-    });
-    child.on('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`host exited early (${code}): ${stderr}`));
-    });
-  });
-}
-
-async function stopHost(child) {
-  if (child.exitCode !== null) return;
-  await new Promise((resolve) => {
-    const killTimer = setTimeout(() => {
-      try {
-        child.kill('SIGKILL');
-      } catch {}
-    }, 5000);
-    child.once('exit', () => {
-      clearTimeout(killTimer);
-      resolve();
-    });
-    child.kill('SIGTERM');
-  });
-}
+import { httpGet, parseArgs, startHost, stopHost } from './helpers/host_harness.mjs';
 
 function listenServer(handler) {
   return new Promise((resolve, reject) => {
@@ -131,7 +39,7 @@ function listenServer(handler) {
 
 async function main() {
   const { host: hostBin, worker: workerBin } = parseArgs(process.argv);
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-v060-w3-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-body-bytes-formdata-console-'));
 
   let unauthorizedHits = 0;
   const unauthorizedUpstream = await listenServer((_req, res) => {
@@ -630,7 +538,7 @@ export default {
     );
     assert(!stderr.includes('TOKEN LEAK'), `Unexpected TOKEN LEAK: ${stderr}`);
     assert(!stderr.includes('POISON'), `Unexpected POISON: ${stderr}`);
-    console.log('v060_stage_w3_contracts: ALL PASSED');
+    console.log('body_bytes_formdata_and_console: ALL PASSED');
   } finally {
     originUpstream.server.close();
     targetUpstream.server.close();

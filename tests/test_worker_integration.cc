@@ -89,7 +89,6 @@ class LocalHttpServer {
         if (fd_ < 0) {
             fail("cannot create local HTTP server socket");
         }
-        const int reuse = 1;
         workerlet::win32::setsockopt_reuseaddr_fd(fd_);
 
         struct sockaddr_in address = {};

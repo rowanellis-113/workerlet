@@ -17,12 +17,18 @@
 //      on macOS, windows-job-commit on Windows, RLIMIT_AS/cgroup on Linux).
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  adminUnixRequest,
+  pathExistsNoFollow,
+  secureOwnerOnlyDir,
+  secureOwnerOnlyFile,
+} from './helpers/host_harness.mjs';
 
 function parseArgs(argv) {
   const out = {};
@@ -42,70 +48,6 @@ function parseArgs(argv) {
   return out;
 }
 
-function resolveWindowsSystem32Tool(name) {
-  const candidate = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', name);
-  return fs.existsSync(candidate) ? candidate : name;
-}
-
-let cachedWindowsUserSid = null;
-function getWindowsUserSid() {
-  if (cachedWindowsUserSid !== null) {
-    return cachedWindowsUserSid;
-  }
-  // Pin System32\whoami.exe so MSYS2/Git-for-Windows coreutils whoami on PATH
-  // (common on GitHub Actions Windows runners) cannot shadow Windows whoami.
-  const out = execFileSync(
-    resolveWindowsSystem32Tool('whoami.exe'),
-    ['/user', '/fo', 'csv', '/nh'],
-    {
-      encoding: 'utf8',
-      windowsHide: true,
-    },
-  ).trim();
-  // Format: "DOMAIN\User","S-1-5-21-..."
-  const match = out.match(/"(S-1-[^"]+)"/);
-  if (!match) {
-    throw new Error(`cannot parse current user SID from whoami output: ${out}`);
-  }
-  cachedWindowsUserSid = match[1];
-  return cachedWindowsUserSid;
-}
-
-function secureOwnerOnlyDir(dirPath) {
-  fs.mkdirSync(dirPath, { recursive: true });
-  if (process.platform === 'win32') {
-    const sid = getWindowsUserSid();
-    execFileSync(
-      resolveWindowsSystem32Tool('icacls.exe'),
-      [
-        dirPath,
-        '/inheritance:r',
-        '/grant:r',
-        `*S-1-5-18:(OI)(CI)F`,
-        `*S-1-5-32-544:(OI)(CI)F`,
-        `*${sid}:(OI)(CI)F`,
-      ],
-      { stdio: 'pipe', windowsHide: true },
-    );
-  } else {
-    fs.chmodSync(dirPath, 0o700);
-  }
-}
-
-function secureOwnerOnlyFile(filePath, content) {
-  fs.writeFileSync(filePath, content, 'utf8');
-  if (process.platform === 'win32') {
-    const sid = getWindowsUserSid();
-    execFileSync(
-      resolveWindowsSystem32Tool('icacls.exe'),
-      [filePath, '/inheritance:r', '/grant:r', `*S-1-5-18:F`, `*S-1-5-32-544:F`, `*${sid}:F`],
-      { stdio: 'pipe', windowsHide: true },
-    );
-  } else {
-    fs.chmodSync(filePath, 0o600);
-  }
-}
-
 function getFreeTcpPort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -116,73 +58,6 @@ function getFreeTcpPort() {
       const port = addr && typeof addr === 'object' ? addr.port : 0;
       srv.close((err) => (err ? reject(err) : resolve(port)));
     });
-  });
-}
-
-function unixHttpRequest(socketPath, method, targetPath, body = null) {
-  if (process.platform === 'win32') {
-    // Node.js libuv treats socketPath on Windows as a Named Pipe, not Winsock
-    // AF_UNIX. Windows 10/11 ships curl.exe with native Winsock --unix-socket.
-    const curlArgs = [
-      '--silent',
-      '--show-error',
-      '--unix-socket',
-      socketPath,
-      '-X',
-      method,
-      '-w',
-      '\n%{http_code}',
-    ];
-    let input = undefined;
-    if (body !== null) {
-      curlArgs.push('-H', 'Content-Type: application/json', '--data-binary', '@-');
-      input = JSON.stringify(body);
-    }
-    curlArgs.push(`http://local${targetPath}`);
-    const curlBin = resolveWindowsSystem32Tool('curl.exe');
-    const out = execFileSync(curlBin, curlArgs, {
-      input,
-      encoding: 'utf8',
-      windowsHide: true,
-    });
-    const lastNl = out.lastIndexOf('\n');
-    const text = lastNl >= 0 ? out.slice(0, lastNl) : '';
-    const status = Number.parseInt(lastNl >= 0 ? out.slice(lastNl + 1).trim() : out.trim(), 10);
-    let json = null;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      // non-JSON response
-    }
-    return Promise.resolve({ status, text, json });
-  }
-  return new Promise((resolve, reject) => {
-    const headers = { Host: 'local' };
-    let payload = null;
-    if (body !== null) {
-      payload = Buffer.from(JSON.stringify(body), 'utf8');
-      headers['Content-Type'] = 'application/json';
-      headers['Content-Length'] = String(payload.length);
-    }
-    const req = http.request({ socketPath, method, path: targetPath, headers }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        let json = null;
-        try {
-          json = JSON.parse(text);
-        } catch {
-          // non-JSON response (e.g. /metrics)
-        }
-        resolve({ status: res.statusCode, text, json });
-      });
-    });
-    req.on('error', reject);
-    if (payload) {
-      req.write(payload);
-    }
-    req.end();
   });
 }
 
@@ -206,7 +81,7 @@ function tcpHttpRequest(port, targetPath) {
 async function waitForOperation(socketPath, operationId, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const res = await unixHttpRequest(socketPath, 'GET', `/v1/operations/${operationId}`);
+    const res = await adminUnixRequest(socketPath, 'GET', `/v1/operations/${operationId}`);
     assert.equal(res.status, 200, `GET /v1/operations/${operationId} failed: ${res.text}`);
     if (res.json && (res.json.state === 'active' || res.json.state === 'failed')) {
       return res.json;
@@ -360,14 +235,6 @@ function makeHostConfig({
     cfg.trustedBytecodeKeys = trustedBytecodeKeys;
   }
   return JSON.stringify(cfg, null, 2) + '\n';
-}
-
-function pathExistsNoFollow(p) {
-  try {
-    return fs.readdirSync(path.dirname(p)).includes(path.basename(p));
-  } catch {
-    return false;
-  }
 }
 
 function listAllFilesRecursive(dir) {
@@ -603,17 +470,7 @@ async function main() {
       secureOwnerOnlyDir(ddAppV1);
       secureOwnerOnlyDir(ddKeys);
       const keyFile = path.join(ddKeys, 'prod.pub');
-      fs.writeFileSync(keyFile, Buffer.alloc(32, 0x42));
-      if (process.platform === 'win32') {
-        const sid = getWindowsUserSid();
-        execFileSync(
-          resolveWindowsSystem32Tool('icacls.exe'),
-          [keyFile, '/inheritance:r', '/grant:r', '*S-1-5-18:F', '*S-1-5-32-544:F', `*${sid}:F`],
-          { stdio: 'pipe', windowsHide: true },
-        );
-      } else {
-        fs.chmodSync(keyFile, 0o600);
-      }
+      secureOwnerOnlyFile(keyFile, Buffer.alloc(32, 0x42));
       fs.writeFileSync(
         path.join(ddAppV1, 'workerlet.json'),
         JSON.stringify({
@@ -658,7 +515,7 @@ async function main() {
       try {
         assert.equal(ddHost.readyLine, '1');
         assert.ok(pathExistsNoFollow(ddAdminSock), '--data-dir must create run/admin.sock');
-        const ddDeploy = await unixHttpRequest(ddAdminSock, 'POST', '/v1/deploy', {
+        const ddDeploy = await adminUnixRequest(ddAdminSock, 'POST', '/v1/deploy', {
           app: 'hello',
           version: 'v1',
         });
@@ -692,7 +549,7 @@ async function main() {
       assert.ok(pathExistsNoFollow(adminUnix), 'admin socket must exist once --ready-fd fires');
 
       // Deploy orders v1
-      const d1 = await unixHttpRequest(adminUnix, 'POST', '/v1/deploy', {
+      const d1 = await adminUnixRequest(adminUnix, 'POST', '/v1/deploy', {
         app: 'orders',
         version: 'v1',
       });
@@ -700,7 +557,7 @@ async function main() {
       const op1 = await waitForOperation(adminUnix, d1.json.operationId);
       assert.equal(op1.state, 'active', `deploy v1 op failed: ${JSON.stringify(op1)}`);
 
-      const app1 = await unixHttpRequest(adminUnix, 'GET', '/v1/apps/orders');
+      const app1 = await adminUnixRequest(adminUnix, 'GET', '/v1/apps/orders');
       assert.equal(app1.status, 200);
       assert.equal(app1.json.active, true);
       assert.equal(app1.json.version, 'v1');
@@ -739,7 +596,7 @@ async function main() {
       assert.equal(http1.text, `orders-v1:${canary}`);
 
       // Zero-downtime rollout to v2
-      const d2 = await unixHttpRequest(adminUnix, 'POST', '/v1/deploy', {
+      const d2 = await adminUnixRequest(adminUnix, 'POST', '/v1/deploy', {
         app: 'orders',
         version: 'v2',
       });
@@ -751,7 +608,7 @@ async function main() {
       assert.equal(http2.text, 'orders-v2');
 
       // Rollback to v1
-      const d3 = await unixHttpRequest(adminUnix, 'POST', '/v1/deploy', {
+      const d3 = await adminUnixRequest(adminUnix, 'POST', '/v1/deploy', {
         app: 'orders',
         version: 'v1',
       });
@@ -763,7 +620,7 @@ async function main() {
       assert.equal(http3.text, `orders-v1:${canary}`);
 
       // Verify worker.memoryMax enforcement on memcap (32MiB cap vs 48 MiB allocation)
-      const dm = await unixHttpRequest(adminUnix, 'POST', '/v1/deploy', {
+      const dm = await adminUnixRequest(adminUnix, 'POST', '/v1/deploy', {
         app: 'memcap',
         version: 'v1',
       });
@@ -802,7 +659,7 @@ async function main() {
       assert.equal(recoveredHttp.text, `orders-v1:${canary}`);
 
       // Retire orders -> 404
-      const ret = await unixHttpRequest(adminUnix, 'POST', '/v1/apps/orders/retire');
+      const ret = await adminUnixRequest(adminUnix, 'POST', '/v1/apps/orders/retire');
       assert.equal(ret.status, 202, `retire failed: ${ret.text}`);
       const opRet = await waitForOperation(adminUnix, ret.json.operationId);
       assert.equal(opRet.state, 'active', `retire op failed: ${JSON.stringify(opRet)}`);
@@ -838,7 +695,7 @@ async function main() {
 
     console.log(`PASS: host_managed_cross_platform (${process.platform}/${process.arch})`);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

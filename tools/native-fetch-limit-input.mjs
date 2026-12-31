@@ -38,7 +38,7 @@ export const nativeFetchLimitInputPaths = Object.freeze({
   helper: 'tests/test_native_fetch_response_limits.cc',
   contract: 'tools/native-fetch-limit-contract.mjs',
   sourceModel: 'tools/native-fetch-limit-input.mjs',
-  referenceArchive: 'tests/fixtures/workerd-native-fetch-limit-report.json',
+  referenceArchive: 'tests/fixtures/workerd-native-fetch-limit-report.json.gz',
 });
 export function nativeFetchLimitShape(plan) {
   return [plan.bytes, plan.view, plan.gzip ?? false, plan.operation ?? 'valid'].join('/');

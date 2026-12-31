@@ -113,7 +113,7 @@ try {
     `implicit Content-Length must check byteLength (got ${stats.countImplicit})`,
   );
 
-  console.log('v050_response_content_length_shortcircuit: PASSED', JSON.stringify(stats));
+  console.log('response_content_length_shortcircuit: PASSED', JSON.stringify(stats));
 } finally {
   if (backend) {
     await stopWorkerlet(backend.child);

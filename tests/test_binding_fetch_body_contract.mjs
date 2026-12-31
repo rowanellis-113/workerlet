@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test, after } from 'node:test';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import {
   bindingFetchKinds,
   bindingFetchViewGroups,
@@ -321,10 +322,11 @@ for (const kind of bindingFetchKinds)
 
 test('both actual primaries cannot bless the same incorrect rows or wire', () => {
   const archive = JSON.parse(
-    fs.readFileSync(
-      new URL('./fixtures/workerd-binding-fetch-body-report.json', import.meta.url),
-      'utf8',
-    ),
+    gunzipSync(
+      fs.readFileSync(
+        new URL('./fixtures/workerd-binding-fetch-body-report.json.gz', import.meta.url),
+      ),
+    ).toString('utf8'),
   );
   const fixture = hash(
     fs.readFileSync(new URL('./fixtures/workerd-binding-fetch-body.mjs', import.meta.url)),

@@ -5,14 +5,6 @@ on:
   push:
     branches:
       - main
-      - dev/v0.3.1
-      - dev/v0.3.2
-      - dev/v0.4.0
-      - dev/v0.5.0
-      - dev/v0.5.1
-      - dev/v0.5.2
-      - dev/v0.6.0
-      - dev/v0.6.1
   workflow_dispatch:
   workflow_call:
 
@@ -23,6 +15,11 @@ concurrency:
   group: testing-validity-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  OPENSSL_SHA256: 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+  CARES_COMMIT: bc91829cce983a35ec01f5dbc05465858a3df469
+  CARES_SHA256: 35a5dea65375c6050695cbea5c670f13f215af13c06b9d3918b99ac7a8ea9fa7
+
 jobs:
   release-wpt-and-delegated-sandbox:
     runs-on: ubuntu-24.04
@@ -32,19 +29,18 @@ jobs:
       - name: Check out recursively pinned sources
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # A tag ref plus its SHA collides with Git's automatic tag fetch.
-          # Detach at the event commit; retain the existing tag/vendor policy.
           ref: ${{ github.sha }}
           submodules: recursive
-          # The txiki vendor audit derives the pinned tag via git describe;
-          # submodule checkouts must carry the tag refs.
           fetch-tags: true
 
       - name: Make the original documentation captures available to CTest
         shell: bash
         run: |
-          revision=ed1acd2f01dde20d8faddd5b851e695474125789
-          git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          py_bin=$(command -v python3 || command -v python)
+          base_rev=$("$py_bin" -c "import json; d=json.load(open('docs/data/release-status.json')); p=d.get('prerelease') or d['stable']; print(p['sourceCommit'])")
+          for revision in ed1acd2f01dde20d8faddd5b851e695474125789 "$base_rev"; do
+            git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          done
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -75,8 +71,6 @@ jobs:
           sudo apt-get "${apt_network[@]}" update --error-on=any
           sudo apt-get "${apt_network[@]}" install -y ninja-build libboost-system-dev libc-ares-dev openssl python3-venv linux-tools-generic musl-tools
           /usr/bin/openssl version
-          # The vendor audit's expected tag must match cmake/build_tests.cmake
-          # (WORKERLET_TXIKI_EXPECTED_TAG) and the pinned submodule commit.
           git -C vendor/txiki.js fetch --depth=1 origin \
             refs/tags/v26.11.0:refs/tags/v26.11.0
           for directory in \
@@ -112,78 +106,97 @@ jobs:
           WPT_DIRECTORY: ${{ runner.temp }}/wpt
         run: |
           set -euo pipefail
-          repository=$(node -p \
-            "require('./tests/wpt/manifest.json').repository")
-          commit=$(node -p \
-            "require('./tests/wpt/manifest.json').commit")
+          repository=$(node -p "require('./tests/wpt/manifest.json').repository")
+          commit=$(node -p "require('./tests/wpt/manifest.json').commit")
+          rm -rf "${WPT_DIRECTORY}"
           git init "${WPT_DIRECTORY}"
+          git -C "${WPT_DIRECTORY}" config core.autocrlf false
+          git -C "${WPT_DIRECTORY}" config core.eol lf
+          git -C "${WPT_DIRECTORY}" config core.longpaths true
           git -C "${WPT_DIRECTORY}" remote add origin "${repository}"
-          git -C "${WPT_DIRECTORY}" fetch --depth=1 origin "${commit}"
+          git -C "${WPT_DIRECTORY}" sparse-checkout init --cone
+          git -C "${WPT_DIRECTORY}" sparse-checkout set \
+            FileAPI WebCryptoAPI common compression console dom encoding fetch \
+            hr-time html/webappapis interfaces media resources scheduler streams \
+            url urlpattern user-timing wasm webmessaging xhr/formdata
+          git -C "${WPT_DIRECTORY}" fetch --filter=blob:none --depth=1 origin "${commit}"
           git -C "${WPT_DIRECTORY}" checkout --detach FETCH_HEAD
           test "$(git -C "${WPT_DIRECTORY}" rev-parse HEAD)" = "${commit}"
 
-      # workerlet-compile and the Host trust chain require OpenSSL
-      # >= 3.5. ubuntu-24.04 supplies 3.0, so the Release build must use the
-      # same pinned provider source as the sanitizer Host build.
-      - name: Build OpenSSL 3.5 for Release
+      - name: Cache trimmed static OpenSSL 3.5.10 and c-ares 1.34.9 for Release
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0 (node24)
+        with:
+          path: ${{ runner.temp }}/workerlet-provider-cache
+          key: linux-x64-release-providers-v2-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
+
+      - name: Build OpenSSL 3.5 and c-ares 1.34.9 for Release
         run: |
           set -euo pipefail
-          # Built in the runner temp dir: extracting the tarball inside the
-          # workspace dirties the checkout and trips the Release
-          # clean-worktree identity gate.
-          cd "${RUNNER_TEMP}"
-          echo "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  openssl-3.5.10.tar.gz" > openssl.sha256
-          curl -sSL -o openssl-3.5.10.tar.gz https://www.openssl.org/source/openssl-3.5.10.tar.gz
-          sha256sum -c openssl.sha256
-          tar xzf openssl-3.5.10.tar.gz
-          cd openssl-3.5.10
+          cache_dir="${RUNNER_TEMP}/workerlet-provider-cache"
           evidence="${RUNNER_TEMP}/workerlet-native-provider-evidence"
           mkdir -p "${evidence}"
-          python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
-            --provider openssl --source "$PWD" | tee "${evidence}/openssl-source.json"
-          ./config --prefix=/opt/openssl35 --openssldir=/opt/openssl35 no-shared no-tests no-asm
-          make -j2
-          sudo make install_sw
-          python3 "${GITHUB_WORKSPACE}/tools/record-native-provider-install.py" \
-            --provider openssl --preparation-report "${evidence}/openssl-source.json" \
-            --prefix /opt/openssl35 --output "${evidence}/workerlet-provider-openssl.json"
-          sudo mkdir -p /opt/openssl35/share
-          sudo cp "${evidence}/workerlet-provider-openssl.json" /opt/openssl35/share/workerlet-provider-openssl.json
+          if [ -f "${cache_dir}/opt-openssl35.tar.gz" ] && [ -d "${cache_dir}/evidence" ]; then
+            sudo tar -xzf "${cache_dir}/opt-openssl35.tar.gz" -C /
+            cp -a "${cache_dir}/evidence/." "${evidence}/"
+          else
+            cd "${RUNNER_TEMP}"
+            echo "${OPENSSL_SHA256}  openssl-3.5.10.tar.gz" > openssl.sha256
+            curl -sSL -o openssl-3.5.10.tar.gz https://www.openssl.org/source/openssl-3.5.10.tar.gz
+            sha256sum -c openssl.sha256
+            tar xzf openssl-3.5.10.tar.gz
+            cd openssl-3.5.10
+            python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
+              --provider openssl --source "$PWD" | tee "${evidence}/openssl-source.json"
+            ./config --prefix=/opt/openssl35 --openssldir=/opt/openssl35 no-shared no-tests \
+              no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 \
+              no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 \
+              no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-siphash \
+              no-whirlpool no-cms no-ts no-srp no-ocsp no-comp no-gost no-nextprotoneg \
+              no-psk no-ssl3 no-tls1 no-tls1_1 no-apps no-docs
+            make -j2
+            sudo make install_sw
+            python3 "${GITHUB_WORKSPACE}/tools/record-native-provider-install.py" \
+              --provider openssl --preparation-report "${evidence}/openssl-source.json" \
+              --prefix /opt/openssl35 --output "${evidence}/workerlet-provider-openssl.json"
+            sudo mkdir -p /opt/openssl35/share
+            sudo cp "${evidence}/workerlet-provider-openssl.json" /opt/openssl35/share/workerlet-provider-openssl.json
 
-      - name: Build c-ares 1.34.9 for Release
-        run: |
-          set -euo pipefail
-          cd "${RUNNER_TEMP}"
-          evidence="${RUNNER_TEMP}/workerlet-native-provider-evidence"
-          mkdir -p "${evidence}"
-          curl -sSL -o workerlet-cares.tar.gz https://codeload.github.com/c-ares/c-ares/tar.gz/bc91829cce983a35ec01f5dbc05465858a3df469
-          echo "35a5dea65375c6050695cbea5c670f13f215af13c06b9d3918b99ac7a8ea9fa7  workerlet-cares.tar.gz" | sha256sum -c -
-          tar xzf workerlet-cares.tar.gz
-          python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
-            --provider cares --source "${RUNNER_TEMP}/c-ares-bc91829cce983a35ec01f5dbc05465858a3df469" | tee "${evidence}/cares-source.json"
-          cmake -S "${RUNNER_TEMP}/c-ares-bc91829cce983a35ec01f5dbc05465858a3df469" -B "${RUNNER_TEMP}/workerlet-cares-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX=/opt/openssl35 \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-            -DCARES_STATIC=ON -DCARES_SHARED=OFF -DCARES_STATIC_PIC=ON \
-            -DCARES_BUILD_TESTS=OFF -DCARES_BUILD_TOOLS=OFF
-          cmake --build "${RUNNER_TEMP}/workerlet-cares-build" --parallel 2 --verbose
-          sudo cmake --install "${RUNNER_TEMP}/workerlet-cares-build"
-          cp "${RUNNER_TEMP}/workerlet-cares-build/compile_commands.json" "${evidence}/cares-compile-commands.json"
-          python3 "${GITHUB_WORKSPACE}/tools/record-native-provider-install.py" \
-            --provider cares --preparation-report "${evidence}/cares-source.json" \
-            --prefix /opt/openssl35 --output "${evidence}/workerlet-provider-cares.json"
-          sudo mkdir -p /opt/openssl35/share
-          sudo cp "${evidence}/workerlet-provider-cares.json" /opt/openssl35/share/workerlet-provider-cares.json
+            cd "${RUNNER_TEMP}"
+            curl -sSL -o workerlet-cares.tar.gz "https://codeload.github.com/c-ares/c-ares/tar.gz/${CARES_COMMIT}"
+            echo "${CARES_SHA256}  workerlet-cares.tar.gz" | sha256sum -c -
+            tar xzf workerlet-cares.tar.gz
+            python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
+              --provider cares --source "${RUNNER_TEMP}/c-ares-${CARES_COMMIT}" | tee "${evidence}/cares-source.json"
+            cmake -S "${RUNNER_TEMP}/c-ares-${CARES_COMMIT}" -B "${RUNNER_TEMP}/workerlet-cares-build" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX=/opt/openssl35 \
+              -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+              -DCARES_STATIC=ON -DCARES_SHARED=OFF -DCARES_STATIC_PIC=ON \
+              -DCARES_BUILD_TESTS=OFF -DCARES_BUILD_TOOLS=OFF
+            cmake --build "${RUNNER_TEMP}/workerlet-cares-build" --parallel 2 --verbose
+            sudo cmake --install "${RUNNER_TEMP}/workerlet-cares-build"
+            cp "${RUNNER_TEMP}/workerlet-cares-build/compile_commands.json" "${evidence}/cares-compile-commands.json"
+            python3 "${GITHUB_WORKSPACE}/tools/record-native-provider-install.py" \
+              --provider cares --preparation-report "${evidence}/cares-source.json" \
+              --prefix /opt/openssl35 --output "${evidence}/workerlet-provider-cares.json"
+            sudo mkdir -p /opt/openssl35/share
+            sudo cp "${evidence}/workerlet-provider-cares.json" /opt/openssl35/share/workerlet-provider-cares.json
 
-      - name: Configure Release/LTO with WPT and benchmarks
+            rm -rf "${cache_dir}"
+            mkdir -p "${cache_dir}/evidence"
+            sudo tar -czf "${cache_dir}/opt-openssl35.tar.gz" /opt/openssl35
+            sudo chown "$(id -u):$(id -g)" "${cache_dir}/opt-openssl35.tar.gz"
+            cp -a "${evidence}/." "${cache_dir}/evidence/"
+          fi
+
+      - name: Configure Release/LTO with shipped DEBUGGER=OFF, WPT, and benchmarks
         env:
           WPT_DIRECTORY: ${{ runner.temp }}/wpt
         run: |
           cmake -S . -B build-validity -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DWORKERLET_BUILD_HOST=ON \
-            -DWORKERLET_ENABLE_DEBUGGER=ON \
+            -DWORKERLET_ENABLE_DEBUGGER=OFF \
             -DWORKERLET_ENABLE_LTO=ON \
             -DWORKERLET_USE_MIMALLOC=OFF \
             -DWORKERLET_BUILD_BENCHMARKS=ON \
@@ -234,32 +247,41 @@ jobs:
       - name: Verify public API contracts on the Linux Worker
         run: node tools/check-public-api.mjs build-validity --output build-validity/public-api-contracts.json
 
-      - name: Require complete workerd WebSocket comparison
-        run: |
-          node tools/run-workerd-ws-gate.mjs \
-            build-validity build-validity/workerd-ws-evidence
-
       - name: Run the complete ordinary-host matrix
         id: ordinary_host
-        # The raw step retains its failure outcome and exit code. The next
-        # mandatory acceptance step permits only the exact locked profile.
         continue-on-error: true
         run: |
-          rm -f build-validity/ordinary-host-exit-code.txt
+          rm -f build-validity/ordinary-host-exit-code.txt build-validity/ordinary-host-LastTest.log
+          rm -rf build-validity/matrix-case-reports
+          mkdir -p build-validity/matrix-case-reports
+          ws_run_id="ordinary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf '%s\n' "${ws_run_id}" > build-validity/ws-run-id.txt
           ctest --test-dir build-validity --no-tests=error --show-only=json-v1 \
             > build-validity/ordinary-host-registration.json
           ordinary_ctest_status=0
-          ctest --test-dir build-validity \
-            --no-tests=error \
-            --output-on-failure \
-            --output-junit ordinary-host-junit.xml \
-            --parallel 2 || ordinary_ctest_status=$?
+          WORKERLET_WS_REPORT_DIR="${PWD}/build-validity/matrix-case-reports" \
+          WORKERLET_WS_RUN_ID="${ws_run_id}" \
+          WORKERLET_WORKERD_REQUIRED=1 \
+            ctest --test-dir build-validity \
+              --no-tests=error \
+              --output-on-failure \
+              --output-junit ordinary-host-junit.xml \
+              --parallel 2 || ordinary_ctest_status=$?
+          cp build-validity/Testing/Temporary/LastTest.log build-validity/ordinary-host-LastTest.log
           printf '%s\n' "${ordinary_ctest_status}" > build-validity/ordinary-host-exit-code.txt
           exit "${ordinary_ctest_status}"
-        # The worker_package_contents / smoke / reproducibility gates run in
-        # this full matrix (spec §12.3/§12.4): the archive is built, the
-        # package smoke consumes it, and a second fresh build must reproduce
-        # the identity and manifest.
+
+      - name: Require complete workerd WebSocket comparison
+        if: ${{ !cancelled() && steps.ordinary_host.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          ws_run_id="$(cat build-validity/ws-run-id.txt)"
+          node tools/run-workerd-ws-gate.mjs \
+            build-validity build-validity/workerd-ws-evidence \
+            --verify-only \
+            --report-dir build-validity/matrix-case-reports \
+            --run-id "${ws_run_id}" \
+            --junit build-validity/ordinary-host-junit.xml
 
       - name: Audit the versioned workerd profile without changing standard results
         if: ${{ !cancelled() && steps.ordinary_host.outcome != 'skipped' }}
@@ -267,7 +289,7 @@ jobs:
           set -euo pipefail
           evidence=build-validity/workerd-wpt-profile-evidence
           mkdir -p "${evidence}"
-          cp build-validity/Testing/Temporary/LastTest.log "${evidence}/ordinary-LastTest.log"
+          cp build-validity/ordinary-host-LastTest.log "${evidence}/ordinary-LastTest.log"
           cp build-validity/ordinary-host-junit.xml "${evidence}/ordinary-junit.xml"
           cp build-validity/ordinary-host-exit-code.txt "${evidence}/ordinary-exit-code.txt"
           node tools/run_workerd_wpt_context.mjs \
@@ -286,18 +308,10 @@ jobs:
             --output "${evidence}/profile-audit.json" \
             --acceptance-output "${evidence}/compatibility-acceptance.json"
 
-      # The ordinary matrix runs unprivileged, so the sandbox tests skip
-      # (exit 77: namespaces/cgroups need privileges). Run them again under
-      # root so they execute instead of skipping — cgroup v2 and network
-      # namespace additionally run inside the delegated-sandbox container
-      # below, this step covers the native namespace probe.
       - name: Run the privileged sandbox matrix
         if: ${{ !cancelled() && steps.ordinary_host.outcome != 'skipped' }}
         run: |
           set -euo pipefail
-          # Binding §7.9: a sandbox test that skips (77) under root is a
-          # failure in the Hosted Validity workflow — the delegated
-          # environment must actually execute every profile probe.
           sudo ctest --test-dir build-validity \
             --no-tests=error \
             --output-on-failure \
@@ -370,44 +384,24 @@ jobs:
             ubuntu:24.04@sha256:4fbb8e6a8395de5a7550b33509421a2bafbc0aab6c06ba2cef9ebffbc7092d90 \
             /repo/tests/sandbox/run-delegated-sandbox-tests.sh /build
 
-      - name: Verify WORKERLET_ENABLE_DEBUGGER=OFF build and binary audit
+      - name: Verify DEBUGGER=OFF --inspect rejection and DEBUGGER=ON Inspector suite
         if: ${{ !cancelled() && steps.ordinary_host.outcome != 'skipped' }}
         run: |
           set -euo pipefail
-          nodebug_build="${RUNNER_TEMP}/build-nodebug"
-          rm -rf "${nodebug_build}"
-          cmake -S . -B "${nodebug_build}" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DWORKERLET_ENABLE_DEBUGGER=OFF \
-            -DWORKERLET_ENABLE_LTO=OFF \
-            -DWORKERLET_BUILD_HOST=ON \
-            -DWORKERLET_BUILD_WORKER=ON \
-            -DWORKERLET_BUILD_TESTS=ON \
-            -DWORKERLET_USE_MIMALLOC=OFF \
-            -DCMAKE_PREFIX_PATH=/opt/openssl35 \
-            -DOPENSSL_USE_STATIC_LIBS=ON
-          cmake --build "${nodebug_build}" --parallel 2 --target \
-            workerlet \
-            workerlet-core \
-            test-inspector-preflush-shutdown \
-            test-inspector-service-security \
-            test-inspector-execution-isolation
-          ctest --test-dir "${nodebug_build}" \
-            --no-tests=error \
-            --output-on-failure \
-            -R '^(inspector_preflush_shutdown|inspector_service_security|inspector_execution_isolation|worker_binary_audit|worker_binary_audit_negative_controls)$'
-          nodebug_app="${nodebug_build}/inspect-off-app"
+          nodebug_app="${RUNNER_TEMP}/inspect-off-app"
+          rm -rf "${nodebug_app}"
           mkdir -p "${nodebug_app}"
           printf '{"apiVersion":"workerlet/app-v4"}\n' > "${nodebug_app}/workerlet.json"
           printf 'export default { fetch() { return new Response("ok"); } };\n' > "${nodebug_app}/bundle.mjs"
           set +e
-          inspect_err="$(timeout 15 "${nodebug_build}/workerlet" \
+          inspect_err="$(timeout 15 "$PWD/build-validity/workerlet" \
             --app-dir "${nodebug_app}" \
-            --worker "${nodebug_build}/workerlet-core" \
+            --worker "$PWD/build-validity/workerlet-core" \
             --listen 127.0.0.1:0 \
             --inspect 127.0.0.1:0 2>&1)"
           inspect_rc=$?
           set -e
+          rm -rf "${nodebug_app}"
           if [ "${inspect_rc}" -ne 2 ]; then
             echo "Expected WORKERLET_ENABLE_DEBUGGER=OFF --inspect exit code 2, got ${inspect_rc}: ${inspect_err}" >&2
             exit 1
@@ -419,7 +413,36 @@ jobs:
               exit 1
               ;;
           esac
-          rm -rf "${nodebug_build}"
+
+          debugger_build="${RUNNER_TEMP}/build-debugger"
+          rm -rf "${debugger_build}"
+          cmake -S . -B "${debugger_build}" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DWORKERLET_ENABLE_DEBUGGER=ON \
+            -DWORKERLET_ENABLE_LTO=OFF \
+            -DWORKERLET_BUILD_HOST=ON \
+            -DWORKERLET_BUILD_WORKER=ON \
+            -DBUILD_TESTING=ON \
+            -DWORKERLET_USE_MIMALLOC=OFF \
+            -DCMAKE_PREFIX_PATH=/opt/openssl35 \
+            -DWORKERLET_CARES_PROVIDER_DIR=/opt/openssl35/include \
+            -DWORKERLET_TEST_OPENSSL_EXECUTABLE=/usr/bin/openssl \
+            -DOPENSSL_USE_STATIC_LIBS=ON
+          cmake --build "${debugger_build}" --parallel 2 --target \
+            workerlet \
+            workerlet-core \
+            workerlet-compile \
+            test-inspector-preflush-shutdown \
+            test-module-worker-host-lifecycle \
+            test-quickjs-heap-snapshot-ledger \
+            test-quickjs-hard-unwind \
+            test-inspector-service-security \
+            test-inspector-execution-isolation
+          ctest --test-dir "${debugger_build}" \
+            --no-tests=error \
+            --output-on-failure \
+            -R '^(inspector_cdp_e2e|inspector_preflush_shutdown|module_worker_host_lifecycle|quickjs_heap_snapshot_ledger|quickjs_hard_unwind_contracts|inspector_service_security|inspector_execution_isolation|worker_binary_audit)$'
+          rm -rf "${debugger_build}"
 
       - name: Archive workerd execution evidence
         if: always()
@@ -459,17 +482,10 @@ jobs:
 
   sanitizers:
     runs-on: ubuntu-24.04
-    # The measured TSan matrix alone takes over 60 minutes, before provider
-    # and product builds. Keep individual CTest timeouts unchanged.
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        # The packaging gates (worker_package_*) are the Release row's
-        # responsibility (§12.5): under sanitizers the instrumented worker
-        # links a dynamic libasan/libtsan, which the package smoke's
-        # undeclared-dependency scan would reject, and the §12.3 second
-        # fresh build would duplicate a full sanitizer build.
         include:
           - name: asan
             cmake_flag: WORKERLET_ENABLE_ASAN
@@ -486,13 +502,7 @@ jobs:
             cmake_flag: WORKERLET_ENABLE_TSAN
             compiler: clang
             build_host: 1
-            # TSan's shadow allocator runs out of mmap space under
-            # -j2 (observed: "ThreadSanitizer: out of memory ... Failed
-            # to mmap" on the hosted runner); the matrix runs serially.
             ctest_parallel: 1
-            # Clang and GCC select the existing TSan test-driver wait
-            # scale. Run all native managed checks; an unsupported finite
-            # RLIMIT_AS probe reports its explicit CTest skip code.
             ctest_exclude: >-
               ^(wpt_conformance_not_configured|worker_package_.*|websocket_managed_(replacement-recursion|reclamation-idle))$
 
@@ -502,15 +512,16 @@ jobs:
         with:
           ref: ${{ github.sha }}
           submodules: recursive
-          # The txiki vendor audit derives the pinned tag via git describe;
-          # submodule checkouts must carry the tag refs.
           fetch-tags: true
 
       - name: Make the original documentation captures available to CTest
         shell: bash
         run: |
-          revision=ed1acd2f01dde20d8faddd5b851e695474125789
-          git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          py_bin=$(command -v python3 || command -v python)
+          base_rev=$("$py_bin" -c "import json; d=json.load(open('docs/data/release-status.json')); p=d.get('prerelease') or d['stable']; print(p['sourceCommit'])")
+          for revision in ed1acd2f01dde20d8faddd5b851e695474125789 "$base_rev"; do
+            git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          done
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -527,13 +538,8 @@ jobs:
           set -euo pipefail
           apt_network=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
           sudo apt-get "${apt_network[@]}" update --error-on=any
-          # libclang-rt-dev supplies the Clang sanitizer runtimes (TSan
-          # included, arch-suffixed) that the clang-based tsan matrix entry
-          # links against.
           sudo apt-get "${apt_network[@]}" install -y ninja-build libboost-system-dev libc-ares-dev libclang-rt-dev openssl python3-venv linux-tools-generic
           /usr/bin/openssl version
-          # The vendor audit's expected tag must match cmake/build_tests.cmake
-          # (WORKERLET_TXIKI_EXPECTED_TAG) and the pinned submodule commit.
           git -C vendor/txiki.js fetch --depth=1 origin \
             refs/tags/v26.11.0:refs/tags/v26.11.0
           for directory in \
@@ -559,49 +565,13 @@ jobs:
           node tools/workerd-reference.mjs install "${reference}"
           printf 'WORKERLET_WORKERD_REF=%s\n' "${reference}" >> "${GITHUB_ENV}"
 
-      # The worker-side bytecode compiler and the Host both require OpenSSL
-      # >= 3.5. Every sanitizer entry therefore provisions the same pinned
-      # provider, even when that matrix entry does not build workerlet.
-      - name: Build OpenSSL 3.5 for sanitizer targets
-        run: |
-          set -euo pipefail
-          case "${{ matrix.name }}" in
-            asan) sanitizer=address ;;
-            ubsan) sanitizer=undefined ;;
-            tsan) sanitizer=thread ;;
-            *) echo "Unknown sanitizer matrix entry" >&2; exit 1 ;;
-          esac
-          compiler=cc
-          if [ "${{ matrix.compiler }}" = "clang" ]; then
-            compiler=clang
-          fi
-          sanitizer_flags="-fsanitize=${sanitizer} -fno-omit-frame-pointer -fno-sanitize-recover=all"
-          # Built in the runner temp dir: extracting the tarball inside the
-          # workspace dirties the checkout and trips the build-identity
-          # clean-worktree gate.
-          cd "${RUNNER_TEMP}"
-          echo "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  openssl-3.5.10.tar.gz" > openssl.sha256
-          curl -sSL -o openssl-3.5.10.tar.gz https://www.openssl.org/source/openssl-3.5.10.tar.gz
-          sha256sum -c openssl.sha256
-          tar xzf openssl-3.5.10.tar.gz
-          cd openssl-3.5.10
-          evidence="${RUNNER_TEMP}/workerlet-native-provider-evidence"
-          mkdir -p "${evidence}"
-          python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
-            --provider openssl --source "$PWD" | tee "${evidence}/openssl-source.json"
-          # Match the workerlet compiler/runtime and instrument the provider's C
-          # implementation, including paths normally implemented in assembly.
-          CC="${compiler}" CFLAGS="${sanitizer_flags}" CXXFLAGS="${sanitizer_flags}" LDFLAGS="-fsanitize=${sanitizer}" \
-            ./config --prefix=/opt/openssl35 --openssldir=/opt/openssl35 no-shared no-tests no-asm
-          make -j2
-          sudo make install_sw
-          python3 "${GITHUB_WORKSPACE}/tools/record-native-provider-install.py" \
-            --provider openssl --preparation-report "${evidence}/openssl-source.json" \
-            --prefix /opt/openssl35 --output "${evidence}/workerlet-provider-openssl.json"
-          sudo mkdir -p /opt/openssl35/share
-          sudo cp "${evidence}/workerlet-provider-openssl.json" /opt/openssl35/share/workerlet-provider-openssl.json
+      - name: Cache instrumented static OpenSSL 3.5.10 and c-ares 1.34.9 for ${{ matrix.name }}
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0 (node24)
+        with:
+          path: ${{ runner.temp }}/workerlet-sanitizer-provider-cache
+          key: linux-x64-sanitizer-providers-${{ matrix.name }}-${{ matrix.compiler || 'gcc' }}-v2-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
 
-      - name: Build c-ares 1.34.9 for sanitizer targets
+      - name: Build OpenSSL 3.5 and c-ares 1.34.9 for sanitizer targets
         run: |
           set -euo pipefail
           case "${{ matrix.name }}" in
@@ -615,32 +585,67 @@ jobs:
             compiler=clang
           fi
           sanitizer_flags="-fsanitize=${sanitizer} -fno-omit-frame-pointer -fno-sanitize-recover=all"
-          cd "${RUNNER_TEMP}"
+          cache_dir="${RUNNER_TEMP}/workerlet-sanitizer-provider-cache"
           evidence="${RUNNER_TEMP}/workerlet-native-provider-evidence"
           mkdir -p "${evidence}"
-          curl -sSL -o workerlet-cares.tar.gz https://codeload.github.com/c-ares/c-ares/tar.gz/bc91829cce983a35ec01f5dbc05465858a3df469
-          echo "35a5dea65375c6050695cbea5c670f13f215af13c06b9d3918b99ac7a8ea9fa7  workerlet-cares.tar.gz" | sha256sum -c -
-          tar xzf workerlet-cares.tar.gz
-          python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
-            --provider cares --source "${RUNNER_TEMP}/c-ares-bc91829cce983a35ec01f5dbc05465858a3df469" | tee "${evidence}/cares-source.json"
-          cmake -S "${RUNNER_TEMP}/c-ares-bc91829cce983a35ec01f5dbc05465858a3df469" -B "${RUNNER_TEMP}/workerlet-cares-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_C_COMPILER="${compiler}" \
-            -DCMAKE_C_FLAGS="${sanitizer_flags}" \
-            -DCMAKE_C_FLAGS_DEBUG="-g -O1" \
-            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=${sanitizer}" \
-            -DCMAKE_INSTALL_PREFIX=/opt/openssl35 \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-            -DCARES_STATIC=ON -DCARES_SHARED=OFF -DCARES_STATIC_PIC=ON \
-            -DCARES_BUILD_TESTS=OFF -DCARES_BUILD_TOOLS=OFF
-          cmake --build "${RUNNER_TEMP}/workerlet-cares-build" --parallel 2 --verbose
-          sudo cmake --install "${RUNNER_TEMP}/workerlet-cares-build"
-          cp "${RUNNER_TEMP}/workerlet-cares-build/compile_commands.json" "${evidence}/cares-compile-commands.json"
-          python3 "${GITHUB_WORKSPACE}/tools/record-native-provider-install.py" \
-            --provider cares --preparation-report "${evidence}/cares-source.json" \
-            --prefix /opt/openssl35 --output "${evidence}/workerlet-provider-cares.json"
-          sudo mkdir -p /opt/openssl35/share
-          sudo cp "${evidence}/workerlet-provider-cares.json" /opt/openssl35/share/workerlet-provider-cares.json
+          if [ -f "${cache_dir}/opt-openssl35.tar.gz" ] && [ -d "${cache_dir}/evidence" ]; then
+            sudo tar -xzf "${cache_dir}/opt-openssl35.tar.gz" -C /
+            cp -a "${cache_dir}/evidence/." "${evidence}/"
+          else
+            cd "${RUNNER_TEMP}"
+            echo "${OPENSSL_SHA256}  openssl-3.5.10.tar.gz" > openssl.sha256
+            curl -sSL -o openssl-3.5.10.tar.gz https://www.openssl.org/source/openssl-3.5.10.tar.gz
+            sha256sum -c openssl.sha256
+            tar xzf openssl-3.5.10.tar.gz
+            cd openssl-3.5.10
+            python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
+              --provider openssl --source "$PWD" | tee "${evidence}/openssl-source.json"
+            CC="${compiler}" CFLAGS="${sanitizer_flags}" CXXFLAGS="${sanitizer_flags}" LDFLAGS="-fsanitize=${sanitizer}" \
+              ./config --prefix=/opt/openssl35 --openssldir=/opt/openssl35 no-shared no-tests no-asm \
+                no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 \
+                no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 \
+                no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-siphash \
+                no-whirlpool no-cms no-ts no-srp no-ocsp no-comp no-gost no-nextprotoneg \
+                no-psk no-ssl3 no-tls1 no-tls1_1 no-apps no-docs
+            make -j2
+            sudo make install_sw
+            python3 "${GITHUB_WORKSPACE}/tools/record-native-provider-install.py" \
+              --provider openssl --preparation-report "${evidence}/openssl-source.json" \
+              --prefix /opt/openssl35 --output "${evidence}/workerlet-provider-openssl.json"
+            sudo mkdir -p /opt/openssl35/share
+            sudo cp "${evidence}/workerlet-provider-openssl.json" /opt/openssl35/share/workerlet-provider-openssl.json
+
+            cd "${RUNNER_TEMP}"
+            curl -sSL -o workerlet-cares.tar.gz "https://codeload.github.com/c-ares/c-ares/tar.gz/${CARES_COMMIT}"
+            echo "${CARES_SHA256}  workerlet-cares.tar.gz" | sha256sum -c -
+            tar xzf workerlet-cares.tar.gz
+            python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
+              --provider cares --source "${RUNNER_TEMP}/c-ares-${CARES_COMMIT}" | tee "${evidence}/cares-source.json"
+            cmake -S "${RUNNER_TEMP}/c-ares-${CARES_COMMIT}" -B "${RUNNER_TEMP}/workerlet-cares-build" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_C_COMPILER="${compiler}" \
+              -DCMAKE_C_FLAGS="${sanitizer_flags}" \
+              -DCMAKE_C_FLAGS_DEBUG="-g -O1" \
+              -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=${sanitizer}" \
+              -DCMAKE_INSTALL_PREFIX=/opt/openssl35 \
+              -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+              -DCARES_STATIC=ON -DCARES_SHARED=OFF -DCARES_STATIC_PIC=ON \
+              -DCARES_BUILD_TESTS=OFF -DCARES_BUILD_TOOLS=OFF
+            cmake --build "${RUNNER_TEMP}/workerlet-cares-build" --parallel 2 --verbose
+            sudo cmake --install "${RUNNER_TEMP}/workerlet-cares-build"
+            cp "${RUNNER_TEMP}/workerlet-cares-build/compile_commands.json" "${evidence}/cares-compile-commands.json"
+            python3 "${GITHUB_WORKSPACE}/tools/record-native-provider-install.py" \
+              --provider cares --preparation-report "${evidence}/cares-source.json" \
+              --prefix /opt/openssl35 --output "${evidence}/workerlet-provider-cares.json"
+            sudo mkdir -p /opt/openssl35/share
+            sudo cp "${evidence}/workerlet-provider-cares.json" /opt/openssl35/share/workerlet-provider-cares.json
+
+            rm -rf "${cache_dir}"
+            mkdir -p "${cache_dir}/evidence"
+            sudo tar -czf "${cache_dir}/opt-openssl35.tar.gz" /opt/openssl35
+            sudo chown "$(id -u):$(id -g)" "${cache_dir}/opt-openssl35.tar.gz"
+            cp -a "${evidence}/." "${cache_dir}/evidence/"
+          fi
 
       - name: Configure ${{ matrix.name }}
         run: |
@@ -825,8 +830,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           submodules: recursive
-          # The txiki vendor audit derives the pinned tag via git describe;
-          # submodule checkouts must carry the tag refs.
           fetch-tags: true
 
       - name: Install Clang and Ninja
@@ -875,22 +878,19 @@ jobs:
         with:
           ref: ${{ github.sha }}
           submodules: recursive
-          # The txiki vendor audit derives the pinned tag via git describe;
-          # submodule checkouts must carry the tag refs.
           fetch-tags: true
 
       - name: Make the original documentation captures available to CTest
         shell: bash
         run: |
-          revision=ed1acd2f01dde20d8faddd5b851e695474125789
-          git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          py_bin=$(command -v python3 || command -v python)
+          base_rev=$("$py_bin" -c "import json; d=json.load(open('docs/data/release-status.json')); p=d.get('prerelease') or d['stable']; print(p['sourceCommit'])")
+          for revision in ed1acd2f01dde20d8faddd5b851e695474125789 "$base_rev"; do
+            git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          done
 
-      # Keep the POSIX gate honest for the complete M1D Admin surface.  The
-      # transport and long-lived service are intentionally conditional on
-      # Boost, so relying on the runner image could silently skip their
-      # compilation (and miss Linux-only APIs in otherwise POSIX sources).
       - name: Install macOS Host dependencies
-        run: brew install boost c-ares openssl@3.5
+        run: brew install boost ninja
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -941,9 +941,91 @@ jobs:
           node tools/workerd-reference.mjs install "${reference}"
           printf 'WORKERLET_WORKERD_REF=%s\n' "${reference}" >> "${GITHUB_ENV}"
 
-      # The worker bootstrap bundles via esbuild from the locked txiki.js
-      # node_modules; without this the macOS configure fails with
-      # "esbuild is missing".
+      - name: Check out the manifest-pinned WPT revision
+        env:
+          WPT_DIRECTORY: ${{ runner.temp }}/wpt
+        run: |
+          set -euo pipefail
+          repository=$(node -p "require('./tests/wpt/manifest.json').repository")
+          commit=$(node -p "require('./tests/wpt/manifest.json').commit")
+          rm -rf "${WPT_DIRECTORY}"
+          git init "${WPT_DIRECTORY}"
+          git -C "${WPT_DIRECTORY}" config core.autocrlf false
+          git -C "${WPT_DIRECTORY}" config core.eol lf
+          git -C "${WPT_DIRECTORY}" config core.longpaths true
+          git -C "${WPT_DIRECTORY}" remote add origin "${repository}"
+          git -C "${WPT_DIRECTORY}" sparse-checkout init --cone
+          git -C "${WPT_DIRECTORY}" sparse-checkout set \
+            FileAPI WebCryptoAPI common compression console dom encoding fetch \
+            hr-time html/webappapis interfaces media resources scheduler streams \
+            url urlpattern user-timing wasm webmessaging xhr/formdata
+          git -C "${WPT_DIRECTORY}" fetch --filter=blob:none --depth=1 origin "${commit}"
+          git -C "${WPT_DIRECTORY}" checkout --detach FETCH_HEAD
+          test "$(git -C "${WPT_DIRECTORY}" rev-parse HEAD)" = "${commit}"
+
+      - name: Cache trimmed static OpenSSL 3.5.10 and c-ares 1.34.9 for macOS
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0 (node24)
+        with:
+          path: ${{ runner.temp }}/workerlet-macos-provider-cache
+          key: macos-arm64-providers-v2-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
+
+      - name: Build trimmed static OpenSSL 3.5.10 and c-ares 1.34.9 for macOS
+        run: |
+          set -euo pipefail
+          cache_dir="${RUNNER_TEMP}/workerlet-macos-provider-cache"
+          if [ -f "${cache_dir}/opt-openssl35.tar.gz" ]; then
+            sudo tar -xzf "${cache_dir}/opt-openssl35.tar.gz" -C /
+          else
+            cd "${RUNNER_TEMP}"
+            echo "${OPENSSL_SHA256}  openssl-3.5.10.tar.gz" > openssl.sha256
+            curl -sSL -o openssl-3.5.10.tar.gz https://www.openssl.org/source/openssl-3.5.10.tar.gz
+            shasum -a 256 -c openssl.sha256
+            tar xzf openssl-3.5.10.tar.gz
+            cd openssl-3.5.10
+            python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
+              --provider openssl --source "$PWD" | tee "${RUNNER_TEMP}/openssl-source.json"
+            ./config --prefix=/opt/openssl35 --openssldir=/opt/openssl35 no-shared no-tests \
+              no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 \
+              no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 \
+              no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-siphash \
+              no-whirlpool no-cms no-ts no-srp no-ocsp no-comp no-gost no-nextprotoneg \
+              no-psk no-ssl3 no-tls1 no-tls1_1 no-apps no-docs
+            make -j2
+            sudo make install_sw
+            python3 "${GITHUB_WORKSPACE}/tools/record-native-provider-install.py" \
+              --provider openssl --preparation-report "${RUNNER_TEMP}/openssl-source.json" \
+              --prefix /opt/openssl35 --output "${RUNNER_TEMP}/workerlet-provider-openssl.json"
+            sudo mkdir -p /opt/openssl35/share
+            sudo cp "${RUNNER_TEMP}/workerlet-provider-openssl.json" /opt/openssl35/share/workerlet-provider-openssl.json
+
+            cd "${RUNNER_TEMP}"
+            echo "${CARES_SHA256}  workerlet-cares.tar.gz" > cares.sha256
+            curl -sSL -o workerlet-cares.tar.gz "https://codeload.github.com/c-ares/c-ares/tar.gz/${CARES_COMMIT}"
+            shasum -a 256 -c cares.sha256
+            tar xzf workerlet-cares.tar.gz
+            cares_src="${RUNNER_TEMP}/c-ares-${CARES_COMMIT}"
+            python3 "${GITHUB_WORKSPACE}/tools/apply-native-provider-patches.py" \
+              --provider cares --source "${cares_src}" | tee "${RUNNER_TEMP}/cares-source.json"
+            cmake -S "${cares_src}" -B "${RUNNER_TEMP}/cares-build" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES=arm64 \
+              -DCMAKE_INSTALL_PREFIX=/opt/openssl35 \
+              -DCARES_STATIC=ON -DCARES_SHARED=OFF \
+              -DCARES_BUILD_TESTS=OFF -DCARES_BUILD_TOOLS=OFF
+            cmake --build "${RUNNER_TEMP}/cares-build" --parallel 2
+            sudo cmake --install "${RUNNER_TEMP}/cares-build"
+            python3 "${GITHUB_WORKSPACE}/tools/record-native-provider-install.py" \
+              --provider cares --preparation-report "${RUNNER_TEMP}/cares-source.json" \
+              --prefix /opt/openssl35 --output "${RUNNER_TEMP}/workerlet-provider-cares.json"
+            sudo mkdir -p /opt/openssl35/share
+            sudo cp "${RUNNER_TEMP}/workerlet-provider-cares.json" /opt/openssl35/share/workerlet-provider-cares.json
+
+            rm -rf "${cache_dir}"
+            mkdir -p "${cache_dir}"
+            sudo tar -czf "${cache_dir}/opt-openssl35.tar.gz" /opt/openssl35
+            sudo chown "$(id -u):$(id -g)" "${cache_dir}/opt-openssl35.tar.gz"
+          fi
+
       - name: Install locked JavaScript dependencies
         run: |
           set -euo pipefail
@@ -956,35 +1038,30 @@ jobs:
           do
             npm ci --ignore-scripts --prefix "${directory}"
           done
-          # The vendor audit's expected tag must match cmake/build_tests.cmake
-          # (WORKERLET_TXIKI_EXPECTED_TAG) and the pinned submodule commit.
           git -C vendor/txiki.js fetch --depth=1 origin \
             refs/tags/v26.11.0:refs/tags/v26.11.0
 
-      # §12.5 macOS row: Host units plus the non-strict worker contracts.
-      # Linux-only strict-sandbox and managed-suite tests are not registered
-      # on macOS (they SKIP by absence, never FAIL), and the §12.3 fresh
-      # second build is excluded here to keep the job inside its time budget
-      # (the Release job runs it on Linux).
       - name: Configure macOS host library and worker contracts
+        env:
+          WPT_DIRECTORY: ${{ runner.temp }}/wpt
         run: |
           set -euo pipefail
           node_binary=$(node -p 'process.execPath')
-          cmake -S . -B build-macos \
+          cmake -S . -B build-macos -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix openssl@3.5);$(brew --prefix boost)" \
+            -DCMAKE_PREFIX_PATH="/opt/openssl35;$(brew --prefix boost)" \
+            -DWORKERLET_CARES_PROVIDER_DIR=/opt/openssl35/include \
             -DWORKERLET_BUILD_HOST=ON \
             -DWORKERLET_BUILD_WORKER=ON \
-            -DWORKERLET_ENABLE_DEBUGGER=ON \
+            -DWORKERLET_ENABLE_DEBUGGER=OFF \
             -DWORKERLET_ENABLE_LTO=ON \
+            -DWORKERLET_WPT_ROOT="${WPT_DIRECTORY}" \
             -DWORKERLET_HOST_TEST_NODE="${node_binary}" \
             -DWORKERLET_NODE_EXECUTABLE="${node_binary}"
 
       - name: Build macOS Host, Admin transport, and unit gates
         run: |
           cmake --build build-macos --parallel 2
-          # Named targets make a missing/quietly skipped Boost-backed Admin
-          # surface an explicit configuration failure.
           cmake --build build-macos --parallel 2 --target \
             workerlet \
             test-host-admin-api \
@@ -993,16 +1070,95 @@ jobs:
             test-host-managed-fs \
             test-host-managed-registry
 
+      - name: Test npm packages in a nodejs_compat Worker on macOS
+        run: npm test -- --build-dir build-macos --workerd "$WORKERLET_WORKERD_REF"
+
+      - name: Run upstream nodejs/node test/parallel compatibility gate on macOS
+        env:
+          NODE_TEST_DIRECTORY: ${{ runner.temp }}/node-test-src
+        run: |
+          set -euo pipefail
+          node --test tests/node-compat/runner-contract.test.mjs
+          node tools/run-node-parallel-suite.mjs \
+            --mode checkout \
+            --node-root "${NODE_TEST_DIRECTORY}"
+          node tools/run-node-parallel-suite.mjs \
+            --mode gate \
+            --node-root "${NODE_TEST_DIRECTORY}" \
+            --build-dir build-macos \
+            --strict-sandbox on \
+            --concurrency 2 \
+            --output build-macos/node-parallel-compat-report.json
+
       - name: Verify public API contracts on the macOS Worker
         run: node tools/check-public-api.mjs build-macos --output build-macos/public-api-contracts.json
 
       - name: Run POSIX host-side matrix
         run: |
-          ctest --test-dir build-macos \
+          set -euo pipefail
+          rm -rf build-macos/matrix-case-reports
+          mkdir -p build-macos/matrix-case-reports
+          ws_run_id="macos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf '%s\n' "${ws_run_id}" > build-macos/ws-run-id.txt
+          WORKERLET_WS_REPORT_DIR="${PWD}/build-macos/matrix-case-reports" \
+          WORKERLET_WS_RUN_ID="${ws_run_id}" \
+          WORKERLET_WORKERD_REQUIRED=1 \
+            ctest --test-dir build-macos \
+              --parallel 2 \
+              --no-tests=error \
+              --output-on-failure \
+              --output-junit macos-junit.xml \
+              -E '^worker_package_reproducibility$'
+
+      - name: Verify the native macOS workerd compatibility gate
+        run: |
+          set -euo pipefail
+          ws_run_id="$(cat build-macos/ws-run-id.txt)"
+          node tools/run-workerd-ws-gate.mjs \
+            build-macos build-macos/workerd-compatibility \
+            --verify-only \
+            --report-dir build-macos/matrix-case-reports \
+            --run-id "${ws_run_id}" \
+            --junit build-macos/macos-junit.xml
+
+      - name: Verify DEBUGGER=ON Inspector build and suite on macOS
+        run: |
+          set -euo pipefail
+          node_binary=$(node -p 'process.execPath')
+          debugger_build="${RUNNER_TEMP}/build-macos-debugger"
+          rm -rf "${debugger_build}"
+          cmake -S . -B "${debugger_build}" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="/opt/openssl35;$(brew --prefix boost)" \
+            -DWORKERLET_CARES_PROVIDER_DIR=/opt/openssl35/include \
+            -DWORKERLET_BUILD_HOST=ON \
+            -DWORKERLET_BUILD_WORKER=ON \
+            -DWORKERLET_ENABLE_DEBUGGER=ON \
+            -DWORKERLET_ENABLE_LTO=OFF \
+            -DBUILD_TESTING=ON \
+            -DWORKERLET_HOST_TEST_NODE="${node_binary}" \
+            -DWORKERLET_NODE_EXECUTABLE="${node_binary}"
+          cmake --build "${debugger_build}" --parallel 2 --target \
+            workerlet \
+            workerlet-core \
+            workerlet-compile \
+            test-inspector-preflush-shutdown \
+            test-module-worker-host-lifecycle \
+            test-inspector-service-security \
+            test-inspector-execution-isolation
+          ctest --test-dir "${debugger_build}" \
             --no-tests=error \
             --output-on-failure \
-            --output-junit macos-junit.xml \
-            -E '^(wpt_conformance_not_configured|worker_package_reproducibility)$'
+            -R '^(inspector_cdp_e2e|inspector_preflush_shutdown|module_worker_host_lifecycle|inspector_service_security|inspector_execution_isolation)$'
+          rm -rf "${debugger_build}"
+
+      - name: Archive macOS workerd execution evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -d build-macos/workerd-compatibility ]; then
+            tar -czf build-macos/workerd-compatibility.tar.gz -C build-macos workerd-compatibility
+          fi
 
       - name: Save macOS evidence
         if: always()
@@ -1013,13 +1169,13 @@ jobs:
           path: |
             build-macos/macos-junit.xml
             build-macos/public-api-contracts.json
+            build-macos/node-parallel-compat-report.json
+            build-macos/workerd-compatibility.tar.gz
             build-macos/Testing/Temporary/LastTest.log
             build-macos/CMakeCache.txt
 
   windows-host-library:
     runs-on: windows-latest
-    # The measured serial Release matrix alone takes about 104 minutes.
-    # Allow dependency/build time without changing individual test budgets.
     timeout-minutes: 180
 
     steps:
@@ -1028,15 +1184,16 @@ jobs:
         with:
           ref: ${{ github.sha }}
           submodules: recursive
-          # The txiki vendor audit derives the pinned tag via git describe;
-          # submodule checkouts must carry the tag refs.
           fetch-tags: true
 
       - name: Make the original documentation captures available to CTest
         shell: bash
         run: |
-          revision=ed1acd2f01dde20d8faddd5b851e695474125789
-          git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          py_bin=$(command -v python3 || command -v python)
+          base_rev=$("$py_bin" -c "import json; d=json.load(open('docs/data/release-status.json')); p=d.get('prerelease') or d['stable']; print(p['sourceCommit'])")
+          for revision in ed1acd2f01dde20d8faddd5b851e695474125789 "$base_rev"; do
+            git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          done
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -1084,16 +1241,34 @@ jobs:
           "WORKERLET_WORKERD_REQUIRED=1" |
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      # Ninja invokes `cl` via PATH, unlike the MSBuild generator that
-      # resolves the toolchain itself; without the VS developer
-      # environment CMake cannot find the MSVC compiler.
       - name: Set up the MSVC developer environment
-        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1 (v1.13.0; default-branch commits carry no node_modules)
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1 (v1.13.0)
 
-      # The worker bootstrap bundles via esbuild from the locked txiki.js
-      # node_modules; without this the Windows configure fails with
-      # "esbuild is missing".
+      - name: Check out the manifest-pinned WPT revision
+        shell: bash
+        env:
+          WPT_DIRECTORY: ${{ runner.temp }}/wpt
+        run: |
+          set -euo pipefail
+          repository=$(node -p "require('./tests/wpt/manifest.json').repository")
+          commit=$(node -p "require('./tests/wpt/manifest.json').commit")
+          rm -rf "${WPT_DIRECTORY}"
+          git init "${WPT_DIRECTORY}"
+          git -C "${WPT_DIRECTORY}" config core.autocrlf false
+          git -C "${WPT_DIRECTORY}" config core.eol lf
+          git -C "${WPT_DIRECTORY}" config core.longpaths true
+          git -C "${WPT_DIRECTORY}" remote add origin "${repository}"
+          git -C "${WPT_DIRECTORY}" sparse-checkout init --cone
+          git -C "${WPT_DIRECTORY}" sparse-checkout set \
+            FileAPI WebCryptoAPI common compression console dom encoding fetch \
+            hr-time html/webappapis interfaces media resources scheduler streams \
+            url urlpattern user-timing wasm webmessaging xhr/formdata
+          git -C "${WPT_DIRECTORY}" fetch --filter=blob:none --depth=1 origin "${commit}"
+          git -C "${WPT_DIRECTORY}" checkout --detach FETCH_HEAD
+          test "$(git -C "${WPT_DIRECTORY}" rev-parse HEAD)" = "${commit}"
+
       - name: Install locked JavaScript dependencies
+        shell: bash
         run: |
           set -euo pipefail
           for directory in \
@@ -1105,58 +1280,141 @@ jobs:
           do
             npm ci --ignore-scripts --prefix "${directory}"
           done
-          # The vendor audit's expected tag must match cmake/build_tests.cmake
-          # (WORKERLET_TXIKI_EXPECTED_TAG) and the pinned submodule commit.
           git -C vendor/txiki.js fetch --depth=1 origin \
             refs/tags/v26.11.0:refs/tags/v26.11.0
-        shell: bash
 
-      # OpenSSL (static) and Boost.System/Asio (header-only) come from the
-      # runner's preinstalled vcpkg; the static triplet matches the /MT CRT
-      # policy pinned by the vendored txiki build. boost-asio is a separate
-      # port from boost-system (the Host data plane needs <boost/asio.hpp>).
-      - name: Install Windows build dependencies (vcpkg)
-        run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install `
-            openssl c-ares boost-system boost-asio boost-beast --triplet x64-windows-static
+      - name: Cache trimmed static OpenSSL 3.5.10, c-ares 1.34.9, and vcpkg Boost for Windows
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0 (node24)
+        with:
+          path: |
+            ${{ runner.temp }}/workerlet-win-providers/prefix
+            ${{ runner.temp }}/vcpkg-archives
+          key: win-x64-providers-v2-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
+
+      - name: Build trimmed static OpenSSL 3.5.10, c-ares 1.34.9, and Boost headers for Windows
         shell: pwsh
-
-      # §12.5 Windows row: Host units, non-strict worker contracts and the
-      # actual package contents/metadata/smoke/reproducibility gates.
-      # Platform-specific Linux tests retain their explicit registration or
-      # skip policy. Creating the Release archive alone does not validate it.
-      # Ninja keeps this single-config like every other job; the Visual
-      # Studio generator would default to Debug builds and require ctest
-      # -C <config>, which quietly "Not Run"s the whole matrix. Pin the
-      # compiler to cl: in a non-vcvars shell Ninja otherwise grabs mingw
-      # gcc off PATH, which cannot build the CRT/winsock port.
-      - name: Configure Windows host library and worker contracts
         run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'workerlet-win-providers'
+          $prefix = Join-Path $work 'prefix'
+          $share = Join-Path $prefix 'share'
+          $opensslReport = Join-Path $share 'workerlet-provider-openssl.json'
+          $caresReport = Join-Path $share 'workerlet-provider-cares.json'
+
+          if (-not ((Test-Path -LiteralPath $opensslReport) -and (Test-Path -LiteralPath $caresReport))) {
+            New-Item -ItemType Directory -Force -Path $share | Out-Null
+            $systemTar = Join-Path $env:SystemRoot 'System32\tar.exe'
+
+            $opensslTar = Join-Path $work 'openssl-3.5.10.tar.gz'
+            curl.exe -sSL -o $opensslTar https://www.openssl.org/source/openssl-3.5.10.tar.gz
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ((Get-FileHash -Algorithm SHA256 $opensslTar).Hash.ToLowerInvariant() -ne $env:OPENSSL_SHA256) {
+              throw 'OpenSSL 3.5.10 archive SHA-256 mismatch'
+            }
+            & $systemTar -xzf $opensslTar -C $work
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $opensslSrc = Join-Path $work 'openssl-3.5.10'
+            $opensslPrep = Join-Path $work 'openssl-source.json'
+            python "$env:GITHUB_WORKSPACE/tools/apply-native-provider-patches.py" `
+              --provider openssl --source $opensslSrc | Set-Content -Encoding utf8NoBOM -Path $opensslPrep
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $caresTar = Join-Path $work 'workerlet-cares.tar.gz'
+            curl.exe -sSL -o $caresTar "https://codeload.github.com/c-ares/c-ares/tar.gz/$env:CARES_COMMIT"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ((Get-FileHash -Algorithm SHA256 $caresTar).Hash.ToLowerInvariant() -ne $env:CARES_SHA256) {
+              throw 'c-ares 1.34.9 archive SHA-256 mismatch'
+            }
+            & $systemTar -xzf $caresTar -C $work
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $caresSrc = Join-Path $work "c-ares-$env:CARES_COMMIT"
+            $caresPrep = Join-Path $work 'cares-source.json'
+            python "$env:GITHUB_WORKSPACE/tools/apply-native-provider-patches.py" `
+              --provider cares --source $caresSrc | Set-Content -Encoding utf8NoBOM -Path $caresPrep
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            cmake -S $caresSrc -B (Join-Path $work 'cares-build') -G Ninja `
+              -DCMAKE_C_COMPILER=cl `
+              -DCMAKE_BUILD_TYPE=Release `
+              -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+              -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+              -DCMAKE_INSTALL_PREFIX="$prefix" `
+              -DCARES_STATIC=ON -DCARES_SHARED=OFF `
+              -DCARES_BUILD_TESTS=OFF -DCARES_BUILD_TOOLS=OFF
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cmake --build (Join-Path $work 'cares-build') --parallel 2
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cmake --install (Join-Path $work 'cares-build')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python "$env:GITHUB_WORKSPACE/tools/record-native-provider-install.py" `
+              --provider cares --preparation-report $caresPrep --prefix $prefix --output $caresReport
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $strawberryBin = 'C:\Strawberry\perl\bin'
+            $strawberryPerl = Join-Path $strawberryBin 'perl.exe'
+            if (-not (Test-Path -LiteralPath $strawberryPerl)) {
+              throw "Native Strawberry Perl is required at $strawberryPerl"
+            }
+            $env:PATH = "$strawberryBin;$env:PATH"
+            Push-Location $opensslSrc
+            try {
+              & $strawberryPerl Configure VC-WIN64A `
+                "--prefix=$prefix" `
+                "--openssldir=$prefix\ssl" `
+                no-shared no-tests no-apps no-docs no-asm `
+                no-legacy no-deprecated no-dtls no-dtls1 no-dtls1_2 no-sm2 no-sm3 `
+                no-bf no-cast no-des no-idea no-md2 no-md4 no-mdc2 `
+                no-ocb no-rc2 no-rc4 no-rc5 no-rmd160 no-scrypt no-siphash `
+                no-whirlpool no-cms no-ts no-srp no-ocsp no-comp no-gost no-nextprotoneg `
+                no-psk no-ssl3 no-tls1 no-tls1_1
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              nmake /NOLOGO /S build_libs
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              nmake /NOLOGO /S install_dev
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+              Pop-Location
+            }
+            python "$env:GITHUB_WORKSPACE/tools/record-native-provider-install.py" `
+              --provider openssl --preparation-report $opensslPrep --prefix $prefix --output $opensslReport
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          $vcpkgCache = Join-Path $env:RUNNER_TEMP 'vcpkg-archives'
+          New-Item -ItemType Directory -Force -Path $vcpkgCache | Out-Null
+          $env:VCPKG_DEFAULT_BINARY_CACHE = $vcpkgCache
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install `
+            boost-system boost-asio boost-beast --triplet x64-windows-static
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Configure Windows host library and worker contracts
+        shell: pwsh
+        run: |
+          $prefix = (Join-Path $env:RUNNER_TEMP 'workerlet-win-providers\prefix') -replace '\\', '/'
+          $vcpkgInstalled = (Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed\x64-windows-static') -replace '\\', '/'
+          $wptRoot = (Join-Path $env:RUNNER_TEMP 'wpt') -replace '\\', '/'
           cmake -S . -B build-windows `
             -G Ninja `
             -DCMAKE_C_COMPILER=cl `
             -DCMAKE_CXX_COMPILER=cl `
             -DCMAKE_BUILD_TYPE=Release `
-              -DWORKERLET_BUILD_HOST=ON `
-              -DWORKERLET_BUILD_WORKER=ON `
-              -DWORKERLET_ENABLE_DEBUGGER=ON `
-              -DWORKERLET_STRICT_WARNINGS=ON `
-              -DWORKERLET_USE_MIMALLOC=OFF `
-              -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows-static
-        shell: pwsh
+            -DWORKERLET_BUILD_HOST=ON `
+            -DWORKERLET_BUILD_WORKER=ON `
+            -DWORKERLET_ENABLE_DEBUGGER=OFF `
+            -DWORKERLET_STRICT_WARNINGS=ON `
+            -DWORKERLET_USE_MIMALLOC=OFF `
+            -DCMAKE_PREFIX_PATH="$prefix;$vcpkgInstalled" `
+            -DOPENSSL_ROOT_DIR="$prefix" `
+            -Dc-ares_DIR="$prefix/lib/cmake/c-ares" `
+            -DWORKERLET_CARES_PROVIDER_DIR="$prefix/include" `
+            -DWORKERLET_WPT_ROOT="$wptRoot"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows Host and worker contracts
         shell: pwsh
         run: |
-          # On failure, replay the build tail as ::error:: annotations so
-          # the actual compiler diagnostic is visible in the run summary
-          # (raw step logs need a signed-in viewer).
           cmake --build build-windows --parallel 2 2>&1 | Tee-Object build-windows\build.log
           if ($LASTEXITCODE -ne 0) {
-            # GitHub accepts only a small annotation set. Emit compiler and
-            # Ninja diagnostics first; annotating every normal tail line can
-            # exhaust that set before the actual error is reached.
             Select-String -Path build-windows\build.log `
               -Pattern '(error C[0-9]+|fatal error|FAILED:|ninja: build stopped)' `
               | Select-Object -First 20 `
@@ -1164,8 +1422,6 @@ jobs:
             Get-Content build-windows\build.log -Tail 60
             exit 1
           }
-          # The named gate mirrors the macOS job: a quietly skipped
-          # Boost-backed Host or Managed surface would fail this step explicitly.
           cmake --build build-windows --parallel 2 --target `
             workerlet `
             test-host-managed-fs `
@@ -1179,29 +1435,54 @@ jobs:
             exit 1
           }
 
+      - name: Test npm packages in a nodejs_compat Worker on Windows
+        shell: pwsh
+        run: |
+          node tests/test_nodejs_compat_packages.mjs --build-dir build-windows --workerd $env:WORKERLET_WORKERD_REF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run upstream nodejs/node test/parallel compatibility gate on Windows
+        shell: pwsh
+        run: |
+          $nodeRoot = Join-Path $env:RUNNER_TEMP 'node-test-src'
+          node --test tests/node-compat/runner-contract.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/run-node-parallel-suite.mjs --mode checkout --node-root $nodeRoot
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/run-node-parallel-suite.mjs `
+            --mode gate `
+            --node-root $nodeRoot `
+            --build-dir build-windows `
+            --strict-sandbox on `
+            --concurrency 4 `
+            --timeout 20000 `
+            --output build-windows/node-parallel-compat-report.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Verify public API contracts on the Windows Worker
         run: node tools/check-public-api.mjs build-windows --output build-windows/public-api-contracts.json
 
-      - name: Run the native Windows workerd compatibility gate
-        shell: pwsh
-        run: |
-          node tools/run-workerd-ws-gate.mjs build-windows build-windows/workerd-compatibility
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: Run Windows host-side matrix
+        shell: pwsh
         env:
           WORKERLET_WS_REPORT_DIR: ${{ github.workspace }}/build-windows/matrix-case-reports
         run: |
           $evidence_root = (Resolve-Path build-windows).Path
+          if (Test-Path -LiteralPath $env:WORKERLET_WS_REPORT_DIR) {
+            Remove-Item -LiteralPath $env:WORKERLET_WS_REPORT_DIR -Recurse -Force
+          }
           New-Item -Path $env:WORKERLET_WS_REPORT_DIR -ItemType Directory -Force | Out-Null
+          $ws_run_id = "windows-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          Set-Content -Encoding utf8NoBOM -Path (Join-Path $evidence_root 'ws-run-id.txt') -Value $ws_run_id
+          $env:WORKERLET_WS_RUN_ID = $ws_run_id
           $ctest_log = Join-Path $evidence_root 'ctest.log'
           $junit_path = Join-Path $evidence_root 'windows-junit.xml'
           ctest --test-dir build-windows `
-            --parallel 1 `
+            --parallel 2 `
             --no-tests=error `
             --output-on-failure `
             --output-junit $junit_path `
-            -E '^wpt_conformance_not_configured$' `
+            -E '^worker_package_reproducibility$' `
             2>&1 | Tee-Object -FilePath $ctest_log
           $ctest_exit = $LASTEXITCODE
           if ($ctest_exit -ne 0) {
@@ -1211,7 +1492,64 @@ jobs:
             Get-Content $ctest_log -Tail 120
             exit $ctest_exit
           }
+
+      - name: Verify the native Windows workerd compatibility gate
         shell: pwsh
+        run: |
+          $evidence_root = (Resolve-Path build-windows).Path
+          $ws_run_id = (Get-Content -LiteralPath (Join-Path $evidence_root 'ws-run-id.txt') -Raw).Trim()
+          $junit_path = Join-Path $evidence_root 'windows-junit.xml'
+          $ctest_log = Join-Path $evidence_root 'ctest.log'
+          $report_dir = Join-Path $evidence_root 'matrix-case-reports'
+          node tools/run-workerd-ws-gate.mjs build-windows build-windows/workerd-compatibility `
+            --verify-only `
+            --report-dir $report_dir `
+            --run-id $ws_run_id `
+            --junit $junit_path `
+            --ctest-log $ctest_log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify DEBUGGER=ON Inspector build and suite on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $prefix = (Join-Path $env:RUNNER_TEMP 'workerlet-win-providers\prefix') -replace '\\', '/'
+          $vcpkgInstalled = (Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed\x64-windows-static') -replace '\\', '/'
+          $debuggerBuild = Join-Path $env:RUNNER_TEMP 'build-windows-debugger'
+          if (Test-Path -LiteralPath $debuggerBuild) {
+            Remove-Item -LiteralPath $debuggerBuild -Recurse -Force
+          }
+          cmake -S . -B $debuggerBuild `
+            -G Ninja `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DWORKERLET_BUILD_HOST=ON `
+            -DWORKERLET_BUILD_WORKER=ON `
+            -DWORKERLET_ENABLE_DEBUGGER=ON `
+            -DWORKERLET_STRICT_WARNINGS=ON `
+            -DWORKERLET_USE_MIMALLOC=OFF `
+            -DBUILD_TESTING=ON `
+            -DCMAKE_PREFIX_PATH="$prefix;$vcpkgInstalled" `
+            -DOPENSSL_ROOT_DIR="$prefix" `
+            -Dc-ares_DIR="$prefix/lib/cmake/c-ares" `
+            -DWORKERLET_CARES_PROVIDER_DIR="$prefix/include"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build $debuggerBuild --parallel 2 --target `
+            workerlet `
+            workerlet-core `
+            workerlet-compile `
+            test-inspector-preflush-shutdown `
+            test-module-worker-host-lifecycle `
+            test-inspector-service-security `
+            test-inspector-execution-isolation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir $debuggerBuild `
+            --no-tests=error `
+            --output-on-failure `
+            -R '^(inspector_cdp_e2e|inspector_preflush_shutdown|module_worker_host_lifecycle|inspector_service_security|inspector_execution_isolation)$'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath $debuggerBuild -Recurse -Force
 
       - name: Save Windows evidence
         if: always()
@@ -1222,6 +1560,7 @@ jobs:
           path: |
             build-windows/windows-junit.xml
             build-windows/public-api-contracts.json
+            build-windows/node-parallel-compat-report.json
             build-windows/ctest.log
             build-windows/Testing/Temporary/LastTest.log
             build-windows/workerd-compatibility/
@@ -1268,9 +1607,6 @@ jobs:
             printf 'macos=%s\n' "${MACOS_RESULT}"
             printf 'windows=%s\n' "${WINDOWS_RESULT}"
           } > hosted-evidence/run.txt
-          # §12.5: the index also records the Release package identity —
-          # build ID, compatibility ID, package hash and SBOM hash — from
-          # the Release job's package-evidence.txt.
           package_evidence=$(find hosted-evidence/inputs \
             -name package-evidence.txt -print -quit)
           if test -n "${package_evidence}"; then

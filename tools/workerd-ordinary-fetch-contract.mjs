@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { referenceBackendModes } from './workerd-platform.mjs';
 
 export const ordinaryFetchInputPaths = Object.freeze({
   runner: 'tests/test_websocket_ordinary_fetch.mjs',
   fixture: 'tests/fixtures/workerd-ordinary-fetch.mjs',
   contract: 'tools/workerd-ordinary-fetch-contract.mjs',
-  referenceArchive: 'tests/fixtures/workerd-ordinary-fetch-report.json',
+  referenceArchive: 'tests/fixtures/workerd-ordinary-fetch-report.json.gz',
   hostBackend: 'tests/helpers/ws_host_backend.mjs',
   peer: 'tests/helpers/ws_response_client.mjs',
   listenerControl: 'tests/helpers/workerd_listener_control.mjs',
@@ -153,10 +154,11 @@ function rebind(value, fromChallenge, toChallenge, fromPort, toPort) {
   return value;
 }
 const archive = JSON.parse(
-  fs.readFileSync(
-    new URL('../tests/fixtures/workerd-ordinary-fetch-report.json', import.meta.url),
-    'utf8',
-  ),
+  gunzipSync(
+    fs.readFileSync(
+      new URL('../tests/fixtures/workerd-ordinary-fetch-report.json.gz', import.meta.url),
+    ),
+  ).toString('utf8'),
 );
 fields(archive, ['schema', 'provenance', 'reports'], 'reference archive');
 assert.equal(archive.schema, 'capsid-ordinary-fetch-reference-archive-v1');

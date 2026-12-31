@@ -24,7 +24,7 @@ export const bindingFetchInputPaths = Object.freeze({
   binding: 'tests/fixtures/binding-fetch-body-package.mjs',
   user: 'tests/fixtures/binding-fetch-body-user.mjs',
   referenceFixture: 'tests/fixtures/workerd-binding-fetch-body.mjs',
-  referenceArchive: 'tests/fixtures/workerd-binding-fetch-body-report.json',
+  referenceArchive: 'tests/fixtures/workerd-binding-fetch-body-report.json.gz',
   sourceModel: 'tools/binding-fetch-body-input.mjs',
   contract: 'tools/binding-fetch-body-contract.mjs',
   exitObserver: 'tests/graceful_worker_exit.h',

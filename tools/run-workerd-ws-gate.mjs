@@ -474,7 +474,7 @@ export function assertControlRegistrationGroups(
   }
 }
 
-function executeGate(build, destination, runId) {
+function executeGate(build, destination, runId, verifyOptions = null) {
   const lock = readLock();
   verifyClient(lock);
   const reference = process.env.WORKERLET_WORKERD_REF;
@@ -729,22 +729,6 @@ function executeGate(build, destination, runId) {
   expected.interopNodePackage = { path: nodePackages[0], identity: nodeIdentity };
   fs.mkdirSync(destination, { recursive: true });
   const run = fs.mkdtempSync(path.join(destination, 'run-'));
-  const args = [
-    '--test-dir',
-    build,
-    '-R',
-    `^(${tests.join('|')})$`,
-    '--parallel',
-    '1',
-    '--no-tests=error',
-    '--output-on-failure',
-    '--output-junit',
-    path.join(run, 'junit.xml'),
-  ];
-  fs.writeFileSync(
-    path.join(run, 'command.json'),
-    JSON.stringify(['ctest', ...args], null, 2) + '\n',
-  );
   fs.writeFileSync(
     path.join(run, 'registration.json'),
     JSON.stringify(registration, null, 2) + '\n',
@@ -753,43 +737,115 @@ function executeGate(build, destination, runId) {
     path.join(run, 'expected-identities.json'),
     JSON.stringify(expected, null, 2) + '\n',
   );
-  try {
-    const stdout = execFileSync('ctest', args, {
-      encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024,
-      env: {
-        ...process.env,
-        WORKERLET_WS_REPORT_DIR: run,
-        WORKERLET_WORKERD_REQUIRED: '1',
-        WORKERLET_WS_RUN_ID: expected.runId,
-      },
-    });
-    fs.writeFileSync(path.join(run, 'ctest.log'), stdout);
-  } catch (error) {
-    fs.writeFileSync(
-      path.join(run, 'ctest.log'),
-      String(error.stdout ?? '') + String(error.stderr ?? ''),
+  if (verifyOptions) {
+    assert.ok(
+      verifyOptions.reportDir && fs.existsSync(verifyOptions.reportDir),
+      '--report-dir must exist',
     );
-    throw error;
-  } finally {
+    assert.ok(
+      verifyOptions.junitPath && fs.existsSync(verifyOptions.junitPath),
+      '--junit must exist',
+    );
+    fs.writeFileSync(
+      path.join(run, 'command.json'),
+      JSON.stringify(
+        [
+          'verify-only',
+          path.resolve(verifyOptions.reportDir),
+          path.resolve(verifyOptions.junitPath),
+        ],
+        null,
+        2,
+      ) + '\n',
+    );
+    const filterCode = [
+      'import json, sys, xml.etree.ElementTree as ET',
+      'wanted = set(json.loads(sys.argv[2]))',
+      'src = ET.parse(sys.argv[1]).getroot()',
+      'suite = ET.Element("testsuite", {"name": "workerd-ws-gate-subset"})',
+      'for tc in src.iter("testcase"):',
+      '    if tc.get("name") in wanted:',
+      '        suite.append(tc)',
+      'ET.ElementTree(suite).write(sys.argv[3], encoding="utf-8", xml_declaration=True)',
+    ].join('\n');
+    execFileSync(
+      interpreters[0],
+      [
+        '-I',
+        '-c',
+        filterCode,
+        verifyOptions.junitPath,
+        JSON.stringify(tests),
+        path.join(run, 'junit.xml'),
+      ],
+      { encoding: 'utf8', timeout: 30000 },
+    );
+    for (const entry of fs.readdirSync(verifyOptions.reportDir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith('.json')) {
+        fs.copyFileSync(path.join(verifyOptions.reportDir, entry.name), path.join(run, entry.name));
+      }
+    }
+    if (verifyOptions.ctestLogPath && fs.existsSync(verifyOptions.ctestLogPath)) {
+      fs.copyFileSync(verifyOptions.ctestLogPath, path.join(run, 'ctest.log'));
+    }
     const last = path.join(build, 'Testing/Temporary/LastTest.log');
     if (fs.existsSync(last)) fs.copyFileSync(last, path.join(run, 'LastTest.log'));
+  } else {
+    const args = [
+      '--test-dir',
+      build,
+      '-R',
+      `^(${tests.join('|')})$`,
+      '--parallel',
+      '1',
+      '--no-tests=error',
+      '--output-on-failure',
+      '--output-junit',
+      path.join(run, 'junit.xml'),
+    ];
+    fs.writeFileSync(
+      path.join(run, 'command.json'),
+      JSON.stringify(['ctest', ...args], null, 2) + '\n',
+    );
+    try {
+      const stdout = execFileSync('ctest', args, {
+        encoding: 'utf8',
+        maxBuffer: 32 * 1024 * 1024,
+        env: {
+          ...process.env,
+          WORKERLET_WS_REPORT_DIR: run,
+          WORKERLET_WORKERD_REQUIRED: '1',
+          WORKERLET_WS_RUN_ID: expected.runId,
+        },
+      });
+      fs.writeFileSync(path.join(run, 'ctest.log'), stdout);
+    } catch (error) {
+      fs.writeFileSync(
+        path.join(run, 'ctest.log'),
+        String(error.stdout ?? '') + String(error.stderr ?? ''),
+      );
+      throw error;
+    } finally {
+      const last = path.join(build, 'Testing/Temporary/LastTest.log');
+      if (fs.existsSync(last)) fs.copyFileSync(last, path.join(run, 'LastTest.log'));
+    }
   }
   const report = validateGateRun(run, expected);
   return report;
 }
 
-export function runGate(build, destination) {
+export function runGate(build, destination, verifyOptions = null) {
   fs.mkdirSync(destination, { recursive: true });
   const summary = path.join(destination, 'summary.json');
-  const attempt = { complete: false, status: 'running', runId: randomUUID() };
+  const chosenRunId = verifyOptions?.runId ?? randomUUID();
+  const attempt = { complete: false, status: 'running', runId: chosenRunId };
   const write = (report) => fs.writeFileSync(summary, JSON.stringify(report, null, 2) + '\n');
   // Invalidate the previous result before preflight, so even missing input
   // cannot leave an old passing summary masquerading as this attempt.
   write(attempt);
   try {
     const report = {
-      ...executeGate(build, destination, attempt.runId),
+      ...executeGate(build, destination, attempt.runId, verifyOptions),
       status: 'passed',
       runId: attempt.runId,
     };
@@ -807,8 +863,52 @@ if (
   fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))
 ) {
   try {
-    assert.ok(process.argv[2] && process.argv[3], 'usage: run-workerd-ws-gate.mjs BUILD EVIDENCE');
-    runGate(path.resolve(process.argv[2]), path.resolve(process.argv[3]));
+    const positional = [];
+    let verifyOnly = false;
+    let reportDir = '';
+    let runId = '';
+    let junitPath = '';
+    let ctestLogPath = '';
+    for (let i = 2; i < process.argv.length; i++) {
+      const arg = process.argv[i];
+      if (arg === '--verify-only') {
+        verifyOnly = true;
+      } else if (arg === '--report-dir' && i + 1 < process.argv.length) {
+        reportDir = process.argv[++i];
+      } else if (arg === '--run-id' && i + 1 < process.argv.length) {
+        runId = process.argv[++i];
+      } else if (arg === '--junit' && i + 1 < process.argv.length) {
+        junitPath = process.argv[++i];
+      } else if (arg === '--ctest-log' && i + 1 < process.argv.length) {
+        ctestLogPath = process.argv[++i];
+      } else if (arg.startsWith('--')) {
+        throw new Error(`unknown option: ${arg}`);
+      } else {
+        positional.push(arg);
+      }
+    }
+    assert.ok(
+      positional.length === 2,
+      'usage: run-workerd-ws-gate.mjs BUILD EVIDENCE [--verify-only --report-dir DIR --run-id ID --junit JUNIT]',
+    );
+    if (verifyOnly) {
+      assert.ok(
+        reportDir && runId && junitPath,
+        '--verify-only requires --report-dir, --run-id, and --junit',
+      );
+    }
+    runGate(
+      path.resolve(positional[0]),
+      path.resolve(positional[1]),
+      verifyOnly
+        ? {
+            reportDir: path.resolve(reportDir),
+            runId,
+            junitPath: path.resolve(junitPath),
+            ctestLogPath: ctestLogPath ? path.resolve(ctestLogPath) : '',
+          }
+        : null,
+    );
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

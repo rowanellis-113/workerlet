@@ -13,6 +13,14 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
+import {
+  adminUnixRequest,
+  makeShortTempDir,
+  secureOwnerOnlyDir,
+  secureOwnerOnlyFile,
+  stopHost,
+  waitForAdminSocket,
+} from './helpers/host_harness.mjs';
 
 function parseArgs(argv) {
   const out = {
@@ -395,11 +403,10 @@ async function startManagedHost(hostBin, workerBin, tmpRoot) {
   const runRoot = path.join(tmpRoot, 'run');
   const adminSock = path.join(runRoot, 'admin.sock');
   for (const d of [tmpRoot, appsRoot, appDir, verDir, stateRoot, secretsRoot, runRoot]) {
-    if (!fs.existsSync(d)) fs.mkdirSync(d, { mode: 0o700 });
-    fs.chmodSync(d, 0o700);
+    secureOwnerOnlyDir(d);
   }
-  fs.writeFileSync(path.join(verDir, 'bundle.mjs'), makeWorkerBundle(), 'utf8');
-  fs.writeFileSync(
+  secureOwnerOnlyFile(path.join(verDir, 'bundle.mjs'), makeWorkerBundle());
+  secureOwnerOnlyFile(
     path.join(verDir, 'workerlet.json'),
     JSON.stringify({
       apiVersion: 'workerlet/app-v4',
@@ -407,7 +414,6 @@ async function startManagedHost(hostBin, workerBin, tmpRoot) {
       pool: { workers: 1, queueRequests: 16, queueTimeout: '5s' },
       request: { timeout: '120s', maxInflight: 16 },
     }),
-    'utf8',
   );
 
   const port = await new Promise((resolve) => {
@@ -419,7 +425,7 @@ async function startManagedHost(hostBin, workerBin, tmpRoot) {
   });
 
   const hostConfig = path.join(tmpRoot, 'host.json');
-  fs.writeFileSync(
+  secureOwnerOnlyFile(
     hostConfig,
     JSON.stringify({
       apiVersion: 'workerlet/host-v3',
@@ -450,69 +456,107 @@ async function startManagedHost(hostBin, workerBin, tmpRoot) {
         },
       ],
     }),
-    'utf8',
   );
 
   const child = spawn(
     hostBin,
-    ['--mode', 'managed', '--host-config', hostConfig, '--worker', workerBin],
+    [
+      '--mode',
+      'managed',
+      '--host-config',
+      hostConfig,
+      '--worker',
+      workerBin,
+      '--ready-fd',
+      '3',
+      '--stop-fd',
+      '4',
+    ],
     {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
+      windowsHide: true,
     },
   );
   let stderr = '';
   child.stderr.on('data', (d) => (stderr += d.toString('utf8')));
 
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-    if (fs.existsSync(adminSock)) break;
-    if (child.exitCode !== null)
-      throw new Error(`managed host exited ${child.exitCode}: ${stderr}`);
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  if (!fs.existsSync(adminSock)) throw new Error(`admin socket timeout: ${stderr}`);
+  const exitPromise = new Promise((resolve) => {
+    child.once('exit', (code, signal) => resolve({ code, signal }));
+  });
 
-  const adminReq = (method, reqPath, bodyObj = null) =>
-    new Promise((resolve, reject) => {
-      const payload = bodyObj === null ? null : JSON.stringify(bodyObj);
-      const req = http.request(
-        {
-          socketPath: adminSock,
-          path: reqPath,
-          method,
-          headers:
-            payload === null
-              ? { 'content-length': 0 }
-              : {
-                  'content-type': 'application/json',
-                  'content-length': Buffer.byteLength(payload),
-                },
-        },
-        (res) => {
-          const chunks = [];
-          res.on('data', (c) => chunks.push(c));
-          res.on('end', () => {
-            const text = Buffer.concat(chunks).toString('utf8');
-            resolve({ status: res.statusCode, body: text ? JSON.parse(text) : null });
-          });
-        },
-      );
-      req.on('error', reject);
-      if (payload !== null) req.write(payload);
-      req.end();
+  await new Promise((resolve, reject) => {
+    let readyBuf = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`managed host ready timeout: ${stderr}`));
+    }, 15000);
+    child.stdio[3].on('data', (chunk) => {
+      readyBuf += chunk.toString('utf8');
+      if (!settled && readyBuf.includes('\n')) {
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      }
     });
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once('exit', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(
+        new Error(`managed host exited before ready (code=${code}, signal=${signal}): ${stderr}`),
+      );
+    });
+  });
 
-  const dep = await adminReq('POST', '/v1/deploy', { app: 'sseapp', version: 'v1' });
-  if (dep.status !== 202) throw new Error(`managed deploy failed: ${JSON.stringify(dep)}`);
-  const opDeadline = Date.now() + 20000;
-  while (Date.now() < opDeadline) {
-    const st = await adminReq('GET', `/v1/operations/${dep.body.operationId}`);
-    if (st.body.state === 'active') break;
-    if (st.body.state === 'failed')
-      throw new Error(`managed deploy op failed: ${JSON.stringify(st.body)}`);
-    await new Promise((r) => setTimeout(r, 50));
+  await waitForAdminSocket(adminSock, {
+    child,
+    getStderr: () => stderr,
+    timeoutMs: 10000,
+  });
+
+  const stop = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return;
+    }
+    try {
+      child.stdio[4].end();
+    } catch {}
+    const exited = await Promise.race([
+      exitPromise.then(() => true),
+      new Promise((r) => setTimeout(() => r(false), 5000)),
+    ]);
+    if (!exited) {
+      await stopHost(child);
+    }
+  };
+
+  try {
+    const dep = await adminUnixRequest(adminSock, 'POST', '/v1/deploy', {
+      app: 'sseapp',
+      version: 'v1',
+    });
+    if (dep.status !== 202) throw new Error(`managed deploy failed: ${JSON.stringify(dep)}`);
+    const opDeadline = Date.now() + 20000;
+    while (Date.now() < opDeadline) {
+      const st = await adminUnixRequest(adminSock, 'GET', `/v1/operations/${dep.body.operationId}`);
+      if (st.body?.state === 'active') break;
+      if (st.body?.state === 'failed')
+        throw new Error(`managed deploy op failed: ${JSON.stringify(st.body)}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return { child, port, pathPrefix: '/@workerlet/sseapp', stop };
+  } catch (err) {
+    await stop();
+    throw err;
   }
-  return { child, port, pathPrefix: '/@workerlet/sseapp' };
 }
 
 async function runGatedSse(port, hostPid, totalChunks, pathPrefix, requireProcessSamples) {
@@ -931,19 +975,16 @@ async function runPacedSse(port, hostPid, total, intervalMs, pathPrefix) {
 
 async function main() {
   const args = parseArgs(process.argv);
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-sse-mem-'));
+  const tmpDir = args.managed
+    ? makeShortTempDir('wlsse-')
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-sse-mem-'));
   try {
     let child;
     let port;
     let pathPrefix = '';
+    let stop = null;
     if (args.managed) {
-      if (process.platform !== 'linux') {
-        console.log(
-          JSON.stringify({ ok: true, skipped: true, reason: 'managed mode is Linux-only' }),
-        );
-        return;
-      }
-      ({ child, port, pathPrefix } = await startManagedHost(args.host, args.worker, tmpDir));
+      ({ child, port, pathPrefix, stop } = await startManagedHost(args.host, args.worker, tmpDir));
     } else {
       fs.writeFileSync(path.join(tmpDir, 'bundle.mjs'), makeWorkerBundle(), 'utf8');
       fs.writeFileSync(
@@ -954,11 +995,20 @@ async function main() {
         'utf8',
       );
       ({ child, port } = await startHost(args.host, args.worker, tmpDir));
+      stop = () => stopHost(child);
     }
     try {
       const results = [];
       if (args.mode === 'all' || args.mode === 'gated') {
-        results.push(await runGatedSse(port, child.pid, args.chunks, pathPrefix, args.managed));
+        results.push(
+          await runGatedSse(
+            port,
+            child.pid,
+            args.chunks,
+            pathPrefix,
+            args.managed && process.platform === 'linux',
+          ),
+        );
       }
       if (args.mode === 'all' || args.mode === 'slow') {
         results.push(await runSlowTcpReader(port, child.pid, pathPrefix));
@@ -982,12 +1032,10 @@ async function main() {
         ),
       );
     } finally {
-      child.kill('SIGTERM');
-      await new Promise((r) => setTimeout(r, 200));
-      if (!child.killed) child.kill('SIGKILL');
+      await stop();
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

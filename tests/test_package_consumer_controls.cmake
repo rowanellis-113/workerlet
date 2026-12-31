@@ -30,9 +30,36 @@ file(COPY "${WORKERLET_SOURCE_DIR}/tests/package_smoke_sample.c"
 set(cases baseline missing-config wrong-version)
 file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${run}/baseline prefix")
 set(baseline "${run}/baseline prefix/${basename}")
-include("${WORKERLET_SOURCE_DIR}/cmake/ValidatePackageMetadata.cmake")
-workerlet_validate_package_metadata("${baseline}" "${WORKERLET_SOURCE_DIR}" "${basename}")
-workerlet_read_build_info_header("${baseline}" header)
+if(NOT DEFINED WORKERLET_PYTHON3_EXECUTABLE OR NOT WORKERLET_PYTHON3_EXECUTABLE)
+    if(CMAKE_HOST_WIN32)
+        find_program(WORKERLET_PYTHON3_EXECUTABLE NAMES python python3 REQUIRED)
+    else()
+        find_program(WORKERLET_PYTHON3_EXECUTABLE NAMES python3 python REQUIRED)
+    endif()
+endif()
+execute_process(
+    COMMAND "${WORKERLET_PYTHON3_EXECUTABLE}" -B
+        "${WORKERLET_SOURCE_DIR}/tools/package_sbom.py" validate
+        --root "${baseline}"
+        --source "${WORKERLET_SOURCE_DIR}"
+        --basename "${basename}"
+        --print-asan-runtime
+    RESULT_VARIABLE _sbom_val_rc
+    OUTPUT_VARIABLE WORKERLET_PACKAGE_ASAN_RUNTIME
+    ERROR_VARIABLE _sbom_val_err
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT _sbom_val_rc EQUAL 0)
+    message(FATAL_ERROR "package metadata validation failed:\n${_sbom_val_err}")
+endif()
+file(STRINGS "${baseline}/share/workerlet/build-info.txt" _raw_header)
+list(POP_FRONT _raw_header _header_schema)
+set(header)
+foreach(_hline IN LISTS _raw_header)
+    if(_hline MATCHES "^--- ")
+        break()
+    endif()
+    list(APPEND header "${_hline}")
+endforeach()
 foreach(line IN LISTS header)
     if(line MATCHES "^version=(.+)$")
         set(version "${CMAKE_MATCH_1}")

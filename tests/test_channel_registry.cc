@@ -57,16 +57,6 @@ class RegistryTarget : public fetchrpc_sequences::SequenceTarget {
     workerlet::ChannelRegistry registry_;
 };
 
-workerlet::protocol::Frame parse_frame(const std::vector<uint8_t>& wire) {
-    workerlet::protocol::Parser parser;
-    workerlet::protocol::Frame frame;
-    parser.append(wire.data(), wire.size());
-    if (parser.next(&frame) != workerlet::protocol::kParseFrame) {
-        frame.type = 0;
-    }
-    return frame;
-}
-
 // negotiation shortcut for the unit tests
 void negotiate_full(workerlet::ChannelRegistry* registry, uint32_t capabilities = 15,
                     uint32_t max_channels = 128) {
@@ -312,7 +302,7 @@ void test_handshake_to_duplex_handover() {
     p::append_u16(&request.payload, 3);
     request.payload.insert(request.payload.end(), {'G', 'E', 'T'});
     const std::string url = "https://unit.test/ws";
-    p::append_u32(&request.payload, url.size());
+    p::append_u32(&request.payload, static_cast<uint32_t>(url.size()));
     request.payload.insert(request.payload.end(), url.begin(), url.end());
     p::append_u16(&request.payload, 0);
     p::UpgradeTail tail;
@@ -339,9 +329,9 @@ void test_handshake_to_duplex_handover() {
     p::append_u16(&response.payload, 0); // statusText length
     p::append_u16(&response.payload, 1);
     const std::string name = "sec-websocket-protocol", value = "chat";
-    p::append_u16(&response.payload, name.size());
+    p::append_u16(&response.payload, static_cast<uint16_t>(name.size()));
     response.payload.insert(response.payload.end(), name.begin(), name.end());
-    p::append_u32(&response.payload, value.size());
+    p::append_u32(&response.payload, static_cast<uint32_t>(value.size()));
     response.payload.insert(response.payload.end(), value.begin(), value.end());
     p::UpgradeTail answer;
     answer.channel_id = 12;
@@ -508,7 +498,7 @@ void test_retained_incoming_lifetime() {
         p::append_u16(&request.payload, 3);
         request.payload.insert(request.payload.end(), {'G', 'E', 'T'});
         const std::string url = "https://unit.test/ws";
-        p::append_u32(&request.payload, url.size());
+        p::append_u32(&request.payload, static_cast<uint32_t>(url.size()));
         request.payload.insert(request.payload.end(), url.begin(), url.end());
         p::append_u16(&request.payload, 0);
         p::UpgradeTail tail;

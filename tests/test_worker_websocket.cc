@@ -788,7 +788,7 @@ export default {async fetch(request) {
 } // namespace
 
 void app_v3_upgrade_cancel_and_crossing_tail_controls(const char* worker_path) {
-    const char* bundle = R"JS(
+    const char* app_bundle = R"JS(
 let tailCompleted = 0;
 export default {
   async fetch(request, env, ctx) {
@@ -838,8 +838,8 @@ export default {
 
     Peer peer;
     ok(workerlet_worker_spawn_ex(&cfg, &opts, &peer.worker), "v3 ws spawn");
-    ok(workerlet_worker_load_bundle(peer.worker, reinterpret_cast<const uint8_t*>(bundle),
-                                    std::strlen(bundle)),
+    ok(workerlet_worker_load_bundle(peer.worker, reinterpret_cast<const uint8_t*>(app_bundle),
+                                    std::strlen(app_bundle)),
        "v3 ws load bundle");
     check(peer.type() == WORKERLET_EVENT_READY, "v3 ws ready");
 

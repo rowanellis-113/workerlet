@@ -98,7 +98,7 @@ endif()
 # Identity artifacts are generated at configure time (spec §12.3): the
 # package ships build-info.txt (identity summary + both canonical records)
 # and the SBOM. The file manifest and the staged-file hashes inside the
-# SBOM are produced at INSTALL time by GeneratePackageArtifacts.cmake,
+# SBOM are produced at INSTALL time by tools/package_sbom.py,
 # because only the installed tree is authoritative for what actually ships.
 install(FILES
     "${WORKERLET_GENERATED_DIR}/build-info.txt"
@@ -142,35 +142,27 @@ workerlet_package_platform("${CMAKE_SYSTEM_NAME}" "${CMAKE_SYSTEM_PROCESSOR}"
 set(WORKERLET_PACKAGE_BASENAME "workerlet-${PROJECT_VERSION}-${WORKERLET_PACKAGE_PLATFORM}")
 set(WORKERLET_SBOM_NAME "${WORKERLET_PACKAGE_BASENAME}")
 
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+file(TO_CMAKE_PATH "${Python3_EXECUTABLE}" WORKERLET_PACKAGE_PYTHON3)
+
 # Post-install generation of the file manifest and the SPDX SBOM. Runs for
 # both `cmake --install` (worker_install_tree gate) and CPack (the package
 # content is the staged install tree, so the artifacts are packaged too).
-# WORKERLET_BUILD_* (exported from ComputeBuildIdentity via PARENT_SCOPE) and
-# WORKERLET_BUILD_COMMIT_DATE are expanded at configure time;
-# CMAKE_INSTALL_PREFIX and CMAKE_CURRENT_INSTALL_PREFIX are evaluated at
-# install time by install(CODE).
-# NOTE: NONE of the -D values may carry quote characters in the generated
-# script. CMake 4.4's lexer keeps mid-argument quotes as literal characters,
-# so a \"-quoted -D value reaches the child cmake with quote characters
-# inside the variable; GeneratePackageArtifacts would then emit JSON like
-# ""sha256:..."" whose first valid value is the empty string — string(JSON)
-# SET silently truncates instead of failing. (Verified: the child receives
-# ["sha256:..."] from -DX="sha256:...".) All the values below are quoteless
-# barewords by construction.
 install(CODE "
     execute_process(
-        COMMAND \"${CMAKE_COMMAND}\"
-            -DWORKERLET_SBOM_NAME=${WORKERLET_SBOM_NAME}
-            -DWORKERLET_SBOM_VERSION=${PROJECT_VERSION}
-            -DWORKERLET_SBOM_BUILD_ID=${WORKERLET_BUILD_BUILD_ID}
-            -DWORKERLET_SBOM_COMPAT_ID=${WORKERLET_BUILD_COMPATIBILITY_ID}
-            -DWORKERLET_SBOM_COMMIT=${WORKERLET_BUILD_WORKERLET_COMMIT}
-            -DWORKERLET_SBOM_COMMIT_DATE=${WORKERLET_BUILD_COMMIT_DATE}
-            -DWORKERLET_SBOM_QUICKJS=${WORKERLET_BUILD_QUICKJS_COMMIT}
-            -DWORKERLET_SBOM_OVERLAY_KEY=${WORKERLET_BUILD_TXIKI_OVERLAY_KEY}
-            -DWORKERLET_SBOM_OVERLAY_MANIFEST=${WORKERLET_BUILD_TXIKI_OVERLAY_MANIFEST}
-            -DWORKERLET_SBOM_PREFIX=\${CMAKE_INSTALL_PREFIX}
-            -P \"${CMAKE_CURRENT_SOURCE_DIR}/cmake/GeneratePackageArtifacts.cmake\"
+        COMMAND \"${WORKERLET_PACKAGE_PYTHON3}\" -B
+            \"${CMAKE_CURRENT_SOURCE_DIR}/tools/package_sbom.py\" generate
+            --prefix \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}\"
+            --name \"${WORKERLET_SBOM_NAME}\"
+            --version \"${PROJECT_VERSION}\"
+            --build-id \"${WORKERLET_BUILD_BUILD_ID}\"
+            --compat-id \"${WORKERLET_BUILD_COMPATIBILITY_ID}\"
+            --commit \"${WORKERLET_BUILD_WORKERLET_COMMIT}\"
+            --commit-date \"${WORKERLET_BUILD_COMMIT_DATE}\"
+            --quickjs-commit \"${WORKERLET_BUILD_QUICKJS_COMMIT}\"
+            --overlay-key \"${WORKERLET_BUILD_TXIKI_OVERLAY_KEY}\"
+            --overlay-manifest \"${WORKERLET_BUILD_TXIKI_OVERLAY_MANIFEST}\"
+            --source-dir \"${CMAKE_CURRENT_SOURCE_DIR}\"
         RESULT_VARIABLE WORKERLET_SBOM_GEN_RESULT
         OUTPUT_VARIABLE WORKERLET_SBOM_GEN_OUT
         ERROR_VARIABLE WORKERLET_SBOM_GEN_ERR)

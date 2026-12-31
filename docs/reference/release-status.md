@@ -53,4 +53,4 @@ covers commit `a8e1a341ac04fa0d041d0148126c7d144096d9e2`.
 The [upgrade comparison](web-conformance.md#v073-request-lifetime-and-local-paths)
 describes the earlier WebSocket issue and the checks for the fix.
 
-[Release notes](../../release-notes/v0.7.3.md) · [Source manifest](../data/runtime-source-manifest.json) · [Machine-readable status](../data/current-status.json) · [History](../history/README.md)
+[Release notes](../../release-notes/v0.7.3.md) · [Release capture](../data/release-status.json) · [Machine-readable status](../data/current-status.json) · [History](../history/README.md)

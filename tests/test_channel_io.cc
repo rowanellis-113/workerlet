@@ -125,7 +125,8 @@ void owned_large_message_and_lease() {
     std::string error;
     require(pair.worker.queue_message(1, source.data(), source.size(), false, &error),
             "large message queues synchronously");
-    std::fill(source.begin(), source.end(), 0); // mutation cannot affect the owned copy
+    std::fill(source.begin(), source.end(),
+              static_cast<uint8_t>(0)); // mutation cannot affect the owned copy
     const auto reserved = pair.worker.send_reserved();
     p::Frame fragment;
     size_t fragments = 0;

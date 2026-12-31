@@ -1151,6 +1151,7 @@ async function runSingleTest({
     ],
     { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] },
   );
+  child.stdio[3]?.on('error', () => {});
   const STDERR_TAIL_MAX = 32768;
   const FATAL_STDERR_RE =
     /WORKER POISONED|TOKEN LEAK|terminal continuation leak|AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|ThreadSanitizer|runtime error:|Assertion failed/;
@@ -1171,17 +1172,18 @@ async function runSingleTest({
     try {
       const stopPipe = child.stdio[3];
       if (stopPipe && !stopPipe.destroyed) {
-        stopPipe.end();
+        stopPipe.end(Buffer.from([1]));
+        stopPipe.destroy();
       }
     } catch {}
-    await Promise.race([new Promise((resolve) => child.once('exit', resolve)), delay(1500)]);
-    if (child.exitCode === null) {
+    await Promise.race([new Promise((resolve) => child.once('close', resolve)), delay(1500)]);
+    if (child.exitCode === null && child.signalCode === null) {
       try {
         child.kill('SIGTERM');
       } catch {}
-      await Promise.race([new Promise((resolve) => child.once('exit', resolve)), delay(1000)]);
+      await Promise.race([new Promise((resolve) => child.once('close', resolve)), delay(1000)]);
     }
-    if (child.exitCode === null) {
+    if (child.exitCode === null && child.signalCode === null) {
       try {
         child.kill('SIGKILL');
       } catch {}
@@ -1194,7 +1196,8 @@ async function runSingleTest({
 
   let outcome;
   try {
-    const readyLine = await readReadyLine(child.stdout, child, 6000, () => stderrTail);
+    const readyTimeoutMs = Math.max(6000, timeoutMs);
+    const readyLine = await readReadyLine(child.stdout, child, readyTimeoutMs, () => stderrTail);
     const ready = JSON.parse(readyLine);
     outcome = await httpGetJson(ready.port, timeoutMs);
     // Allow post-response terminal-continuation poison checks (>20 ms) to fire before teardown.
@@ -1209,12 +1212,12 @@ async function runSingleTest({
     };
   } finally {
     await stopChildGracefully();
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < 10; attempt++) {
       try {
         fs.rmSync(dir, { recursive: true, force: true });
         break;
       } catch {
-        await delay(50);
+        await delay(80);
       }
     }
   }

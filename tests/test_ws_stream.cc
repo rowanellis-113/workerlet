@@ -181,10 +181,10 @@ int main() {
             "resume with bounded credit");
     // RFC 6455 §8.1: malformed text payloads fail with 1007 across both
     // server and client decoders, including byte-at-a-time and fragmented input.
-    for (const std::vector<uint8_t> payload : {std::vector<uint8_t>{0xff, 0xfe, 0xfd, 0x62},
-                                               {0xed, 0xa0, 0x80},
-                                               {0xf4, 0x90, 0x80, 0x80},
-                                               {0xe2, 0x82}}) {
+    for (const std::vector<uint8_t>& payload : {std::vector<uint8_t>{0xff, 0xfe, 0xfd, 0x62},
+                                                {0xed, 0xa0, 0x80},
+                                                {0xf4, 0x90, 0x80, 0x80},
+                                                {0xe2, 0x82}}) {
         error(frame(1, payload), 1007);
         // Also verify byte-at-a-time streaming rejection.
         ws::StreamDecoder byte_decoder(1024);

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import {
   httpCodecCasesForShard,
   httpCodecShards,
@@ -6,7 +7,9 @@ import {
 } from '../../tools/workerd-http-codec-input.mjs';
 import { httpCodecInputPaths } from '../../tools/workerd-http-codec-contract.mjs';
 const archive = JSON.parse(
-  fs.readFileSync(new URL('../fixtures/workerd-http-codec-report.json', import.meta.url), 'utf8'),
+  gunzipSync(
+    fs.readFileSync(new URL('../fixtures/workerd-http-codec-report.json.gz', import.meta.url)),
+  ).toString('utf8'),
 );
 const archivedCases = new Map(
   Object.values(archive.reports)

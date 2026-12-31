@@ -21,7 +21,7 @@
 
 namespace {
 
-void fail(const std::string& message) {
+[[noreturn]] void fail(const std::string& message) {
     std::cerr << "test-egress-policy: " << message << std::endl;
     std::exit(1);
 }
@@ -69,7 +69,6 @@ sockaddr_storage address(const char* text, uint16_t port) {
         return storage;
     }
     fail(std::string("invalid test address: ") + text);
-    return storage;
 }
 
 bool allows_address(const workerlet::EgressPolicy& policy, const char* text, uint16_t port) {

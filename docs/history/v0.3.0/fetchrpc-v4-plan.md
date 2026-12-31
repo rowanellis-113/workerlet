@@ -9,7 +9,7 @@
 <!-- /capsid-historical-context-20261117 -->
 
 Working plan for the v0.3.0 milestone defined by
-[ROADMAP.md](../../../ROADMAP.md#v030-fetchrpc-v4-and-websocket-foundation).
+[ROADMAP.md](../../../ROADMAP.md#what-works-in-v07).
 The contract document itself (`docs/fetchrpc-v4.md`) is the first
 deliverable of this plan; this file tracks research, workstreams,
 sequencing, and acceptance mapping. It is a living planning document:

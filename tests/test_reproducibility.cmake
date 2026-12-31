@@ -308,16 +308,42 @@ workerlet_repro_extract_root("${WORKERLET_REPRO_ARCHIVE}"
 workerlet_repro_extract_root("${WORKERLET_REPRO_BASELINE_ARCHIVE}"
     "${WORKERLET_WORK_DIR}/extracted-baseline" WORKERLET_REPRO_BASELINE_ROOT)
 
-include("${CMAKE_CURRENT_LIST_DIR}/../cmake/ComparePackageReproducibility.cmake")
-workerlet_compare_package_trees("${WORKERLET_REPRO_BASELINE_ROOT}"
-    "${WORKERLET_REPRO_ROOT}" "${WORKERLET_REPRO_DIFFS}")
+if(NOT DEFINED WORKERLET_PYTHON3_EXECUTABLE OR NOT WORKERLET_PYTHON3_EXECUTABLE)
+    if(CMAKE_HOST_WIN32)
+        find_program(WORKERLET_PYTHON3_EXECUTABLE NAMES python python3 REQUIRED)
+    else()
+        find_program(WORKERLET_PYTHON3_EXECUTABLE NAMES python3 python REQUIRED)
+    endif()
+endif()
+execute_process(
+    COMMAND "${WORKERLET_PYTHON3_EXECUTABLE}" -B
+        "${WORKERLET_SOURCE_DIR}/tools/package_sbom.py" compare-reproducibility
+        --baseline "${WORKERLET_REPRO_BASELINE_ROOT}"
+        --candidate "${WORKERLET_REPRO_ROOT}"
+        --differences "${WORKERLET_REPRO_DIFFS}"
+    RESULT_VARIABLE _repro_cmp_rc
+    OUTPUT_VARIABLE _repro_cmp_out
+    ERROR_VARIABLE _repro_cmp_err)
+if(NOT _repro_cmp_rc EQUAL 0)
+    message(FATAL_ERROR "reproducibility comparison failed:\n${_repro_cmp_out}\n${_repro_cmp_err}")
+endif()
+message(STATUS "${_repro_cmp_out}")
 
 # Matching document names alone do not establish valid metadata. Both builds
 # must independently describe their own actual files and locked dependencies.
-include("${CMAKE_CURRENT_LIST_DIR}/../cmake/ValidatePackageMetadata.cmake")
 get_filename_component(WORKERLET_REPRO_BASENAME "${WORKERLET_REPRO_BASELINE_ARCHIVE}" NAME)
 string(REGEX REPLACE "\\.(tar\\.gz|zip)$" "" WORKERLET_REPRO_BASENAME "${WORKERLET_REPRO_BASENAME}")
-workerlet_validate_package_metadata("${WORKERLET_REPRO_BASELINE_ROOT}"
-    "${WORKERLET_SOURCE_DIR}" "${WORKERLET_REPRO_BASENAME}")
-workerlet_validate_package_metadata("${WORKERLET_REPRO_ROOT}"
-    "${WORKERLET_SOURCE_DIR}" "${WORKERLET_REPRO_BASENAME}")
+foreach(_repro_tree IN ITEMS "${WORKERLET_REPRO_BASELINE_ROOT}" "${WORKERLET_REPRO_ROOT}")
+    execute_process(
+        COMMAND "${WORKERLET_PYTHON3_EXECUTABLE}" -B
+            "${WORKERLET_SOURCE_DIR}/tools/package_sbom.py" validate
+            --root "${_repro_tree}"
+            --source "${WORKERLET_SOURCE_DIR}"
+            --basename "${WORKERLET_REPRO_BASENAME}"
+        RESULT_VARIABLE _repro_val_rc
+        OUTPUT_VARIABLE _repro_val_out
+        ERROR_VARIABLE _repro_val_err)
+    if(NOT _repro_val_rc EQUAL 0)
+        message(FATAL_ERROR "reproducibility metadata validation failed for ${_repro_tree}:\n${_repro_val_err}")
+    endif()
+endforeach()

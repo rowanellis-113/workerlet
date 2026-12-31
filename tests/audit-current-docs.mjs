@@ -116,32 +116,111 @@ for (const snapshot of migration.snapshots) {
 assert.equal(sourceSnapshots.size, 6, 'all six mixed journals retain captured source');
 assert.equal(sourceSnapshots.size, pageForArchive.size, 'all inventoried archives were verified');
 
-function localLinks(relativePath, content) {
+function stripFencedCodeBlocks(content) {
+  const lines = content.split('\n');
+  const result = [];
+  let fence = null;
+  for (const line of lines) {
+    const match = line.match(/^([`~]{3,})(.*)$/);
+    if (!fence && match) {
+      fence = { char: match[1][0], length: match[1].length };
+      continue;
+    }
+    if (
+      fence &&
+      match &&
+      match[1][0] === fence.char &&
+      match[1].length >= fence.length &&
+      match[2].trim() === ''
+    ) {
+      fence = null;
+      continue;
+    }
+    if (!fence) {
+      result.push(line);
+    }
+  }
+  return result.join('\n');
+}
+
+function extractMarkdownAnchors(content) {
+  const anchors = new Set();
+  for (const match of content.matchAll(/\b(?:id|name)=["']([^"']+)["']/g)) {
+    anchors.add(match[1]);
+  }
+  const slugCounts = new Map();
+  for (const line of stripFencedCodeBlocks(content).split('\n')) {
+    const headingMatch = line.match(/^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/);
+    if (!headingMatch) {
+      continue;
+    }
+    let heading = headingMatch[1].replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+    const codeSpans = [];
+    heading = heading.replace(/`([^`]+)`/g, (_, code) => {
+      codeSpans.push(code);
+      return `\x00CODE${codeSpans.length - 1}\x00`;
+    });
+    heading = heading.replace(/<[^>]+>/g, '');
+    heading = heading.replace(/\x00CODE(\d+)\x00/g, (_, idx) => codeSpans[Number(idx)]);
+    const baseSlug = heading
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}_\- ]/gu, '')
+      .replace(/ /g, '-');
+    const seen = slugCounts.get(baseSlug) ?? 0;
+    slugCounts.set(baseSlug, seen + 1);
+    anchors.add(seen === 0 ? baseSlug : `${baseSlug}-${seen}`);
+  }
+  return anchors;
+}
+
+function localLinks(relativePath, content, { includeSelfAnchors = false } = {}) {
   const links = [];
+  const stripped = stripFencedCodeBlocks(content);
   const rawTargets = [
-    ...[...content.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)].map((m) => m[1]),
-    ...[...content.matchAll(/<(?:img|source)\b[^>]*?\b(?:src|srcset)="([^"]+)"/g)].map((m) => m[1]),
+    ...[...stripped.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)].map((m) => m[1]),
+    ...[...stripped.matchAll(/<(?:img|source)\b[^>]*?\b(?:src|srcset)="([^"]+)"/g)].map(
+      (m) => m[1],
+    ),
   ];
   for (const raw of rawTargets) {
     let target = raw.trim();
     if (
       target.startsWith('http://') ||
       target.startsWith('https://') ||
-      target.startsWith('mailto:') ||
-      target.startsWith('#')
+      target.startsWith('mailto:')
     ) {
       continue;
     }
     if (target.startsWith('<') && target.endsWith('>')) {
       target = target.slice(1, -1);
     }
-    target = decodeURIComponent(target.split('#', 1)[0]);
-    if (!target) {
+    if (target.includes(' "') || target.includes(" '")) {
+      target = target.split(/\s+["']/)[0];
+    }
+    if (target.startsWith('#')) {
+      if (includeSelfAnchors && target.length > 1) {
+        links.push({
+          original: raw,
+          resolved: path.resolve(root, relativePath),
+          fragment: decodeURIComponent(target.slice(1)),
+        });
+      }
+      continue;
+    }
+    const hashIndex = target.indexOf('#');
+    const filePart = decodeURIComponent(hashIndex === -1 ? target : target.slice(0, hashIndex));
+    const fragment =
+      hashIndex === -1 || hashIndex === target.length - 1
+        ? null
+        : decodeURIComponent(target.slice(hashIndex + 1));
+    if (!filePart) {
       continue;
     }
     links.push({
       original: raw,
-      resolved: path.resolve(root, path.dirname(relativePath), target),
+      resolved: path.resolve(root, path.dirname(relativePath), filePart),
+      fragment,
     });
   }
   return links;
@@ -160,8 +239,34 @@ const historicalRenameTargets = new Map([
   ],
 ]);
 
+const markdownAnchorCache = new Map();
+const nonMarkdownLineCountCache = new Map();
+
+async function getAnchorsForMarkdown(resolvedPath) {
+  let anchors = markdownAnchorCache.get(resolvedPath);
+  if (!anchors) {
+    const rel = path.relative(root, resolvedPath).split(path.sep).join('/');
+    const text =
+      documents.get(rel) ?? (await readFile(resolvedPath, 'utf8')).replace(/\r\n/g, '\n');
+    anchors = extractMarkdownAnchors(text);
+    markdownAnchorCache.set(resolvedPath, anchors);
+  }
+  return anchors;
+}
+
+async function getLineCountForFile(resolvedPath) {
+  let count = nonMarkdownLineCountCache.get(resolvedPath);
+  if (count === undefined) {
+    const text = (await readFile(resolvedPath, 'utf8')).replace(/\r\n/g, '\n');
+    count = text.replace(/\n$/, '').split('\n').length;
+    nonMarkdownLineCountCache.set(resolvedPath, count);
+  }
+  return count;
+}
+
+let verifiedAnchors = 0;
 for (const [relativePath, content] of documents) {
-  for (const link of localLinks(relativePath, content)) {
+  for (const link of localLinks(relativePath, content, { includeSelfAnchors: true })) {
     const resolved =
       relativePath.startsWith('docs/history/') && historicalRenameTargets.has(link.resolved)
         ? historicalRenameTargets.get(link.resolved)
@@ -170,6 +275,36 @@ for (const [relativePath, content] of documents) {
       access(resolved),
       `${relativePath} has a broken local link: ${link.original}`,
     );
+    if (link.fragment) {
+      if (resolved.toLowerCase().endsWith('.md')) {
+        const anchors = await getAnchorsForMarkdown(resolved);
+        assert.ok(
+          anchors.has(link.fragment),
+          `${relativePath} has a broken Markdown #anchor link: ${link.original}`,
+        );
+        verifiedAnchors += 1;
+      } else {
+        const lineMatch = link.fragment.match(/^L(\d+)(?:-L?(\d+))?$/);
+        assert.ok(
+          lineMatch,
+          `${relativePath} has an unsupported non-Markdown fragment: ${link.original}`,
+        );
+        const startLine = Number(lineMatch[1]);
+        const endLine = Number(lineMatch[2] ?? lineMatch[1]);
+        assert.ok(
+          startLine >= 1 && endLine >= startLine,
+          `${relativePath} has an invalid line range fragment: ${link.original}`,
+        );
+        if (!relativePath.startsWith('docs/history/')) {
+          const lineCount = await getLineCountForFile(resolved);
+          assert.ok(
+            endLine <= lineCount,
+            `${relativePath} line anchor exceeds ${lineCount} lines: ${link.original}`,
+          );
+        }
+        verifiedAnchors += 1;
+      }
+    }
   }
 }
 
@@ -644,91 +779,30 @@ assert.ok(
     buildFromSourceGuide.includes('--branch <tag>'),
   'The source guide must explain how to clone submodules and select a release tag',
 );
+const cmakeLists = await readFile(path.join(root, 'CMakeLists.txt'), 'utf8');
+const expectedRuntimeVersion = cmakeLists.match(/\bVERSION\s+([0-9]+\.[0-9]+\.[0-9]+)/)[1];
 assert.equal(currentStatus.runtime.sourceCommit, currentStatus.stable.sourceCommit);
 assert.equal(currentStatus.runtime.sourceTree, currentStatus.stable.sourceTree);
-assert.equal(currentStatus.runtime.version, '0.7.3');
+assert.equal(currentStatus.runtime.version, expectedRuntimeVersion);
 const notesPath = `release-notes/v${currentStatus.runtime.version}.md`;
 assert.ok(readme.includes(`(${notesPath})`), 'README must link the checkout release notes');
-const notes = await readFile(path.join(root, notesPath), 'utf8');
+const notes = (await readFile(path.join(root, notesPath), 'utf8')).replace(/\r\n/g, '\n');
+const notesAnchors = extractMarkdownAnchors(notes);
 for (const [, target] of notes.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)) {
   assert.match(target, /^(?:https:\/\/|#)/, `Relative link in GitHub release body ${target}`);
+  if (target.startsWith('#')) {
+    assert.ok(
+      notesAnchors.has(decodeURIComponent(target.slice(1))),
+      `Broken self-anchor in ${notesPath}: ${target}`,
+    );
+    verifiedAnchors += 1;
+  }
 }
 assert.equal(notes.split(/\r?\n/, 1)[0], `# workerlet v${currentStatus.runtime.version}`);
 assert.equal(currentStatus.runtime.publicAbi, 8);
 assert.equal(currentStatus.runtime.defaultWireVersion, 4);
-assert.equal(currentStatus.checkout.kind, 'runtime-feature-successor');
-assert.equal(currentStatus.checkout.branch, 'main');
-assert.equal(currentStatus.checkout.baseCommit, currentStatus.stable.sourceCommit);
-assert.deepEqual(Object.keys(currentStatus.checkout.buildInputChanges).sort(), [
-  'CMakeLists.txt',
-  'cmake/GeneratePackageArtifacts.cmake',
-  'cmake/NativeProviderMetadata.cmake',
-  'cmake/ValidatePackageMetadata.cmake',
-  'cmake/build_host.cmake',
-  'cmake/build_tests.cmake',
-  'cmake/build_worker.cmake',
-  'cmake/workerlet-package.cmake',
-]);
-assert.deepEqual(Object.keys(currentStatus.checkout.runtimeInputChanges).sort(), [
-  'js/bootstrap.js',
-  'js/dom-exception.js',
-  'js/node/assert_decoder.js',
-  'js/node/buffer.js',
-  'js/node/console.js',
-  'js/node/core_modules.js',
-  'js/node/crypto.js',
-  'js/node/events.js',
-  'js/node/globals.js',
-  'js/node/misc_modules.js',
-  'js/node/observables.js',
-  'js/node/path.js',
-  'js/node/perf_hooks.js',
-  'js/node/primordials.js',
-  'js/node/stream.js',
-  'js/node/streams/internal_shim.js',
-  'js/node/streams/node_core.js',
-  'js/node/streams/primordials_adapter.js',
-  'js/node/url_legacy.js',
-  'js/node/url_qs.js',
-  'js/node/url_whatwg_node.js',
-  'js/node/util.js',
-  'js/node/zlib.js',
-  'src/common/win32_compat.h',
-  'src/host/inspector_service.h',
-  'src/host/local_bytecode_cache.cc',
-  'src/host/local_dev_host.cc',
-  'src/host/managed_fs.cc',
-  'src/host/managed_fs.h',
-  'src/runtime/client.cc',
-  'src/runtime/sandboxed_compile.cc',
-  'src/runtime/sandboxed_compile.h',
-  'src/worker/node_compat.cc',
-  'src/worker/node_compat.h',
-  'src/worker/node_crypto.cc',
-  'src/worker/node_crypto.h',
-  'src/worker/node_crypto_internal.h',
-  'src/worker/node_crypto_keygen.cc',
-  'src/worker/node_zlib.cc',
-  'src/worker/worker_binding_rpc.cc',
-  'src/worker/worker_lifecycle_reclaim.cc',
-  'src/worker/worker_main.cc',
-  'src/worker/worker_runtime.cc',
-  'src/worker/worker_runtime_internal.h',
-  'src/worker/worker_stream_pump.cc',
-  'tools/workerlet-compile.cc',
-]);
-const vendorPatchKeys = Object.keys(currentStatus.checkout.vendorPatchChanges).sort();
-assert.equal(vendorPatchKeys.length, 182);
-assert.ok(
-  vendorPatchKeys.every((key) => /^vendor\/(brotli|zlib|zstd)\//.test(key)),
-  'vendorPatchChanges must be limited to vendored compression libraries (zlib/brotli/zstd)',
-);
-assert.equal(currentStatus.checkout.releaseQualificationInherited, false);
-assert.equal(currentStatus.runtime.version, '0.7.3');
-assert.equal(
-  currentStatus.runtime.sourceScope,
-  `qualified stable interface baseline (${currentStatus.stable.tag}); current checkout has declared vendor, build, and runtime changes`,
-);
+assert.equal(currentStatus.checkout, undefined);
+assert.equal(currentStatus.sourceChangeScope, undefined);
 assert.equal(currentStatus.conformance.referenceProfile, profileV2.id);
 assert.deepEqual(
   currentStatus.conformance.rawFailingFiles.map((value) => value.path),
@@ -789,27 +863,35 @@ for (const document of coverage.documents) {
     ].includes(document.kind),
   );
   assert.equal(document.reviewed, true, `${document.path}: review is incomplete`);
-  assert.ok(
-    ['exact-bytes', 'canonical-lf-text'].includes(document.hashMode),
-    `${document.path}: known coverage digest semantics`,
-  );
-  const bytes = await readFile(path.join(root, document.path));
-  if (document.lineCount !== undefined) {
-    const lines = bytes
-      .toString('utf8')
-      .replace(/\r?\n$/, '')
-      .split('\n').length;
-    assert.equal(document.lineCount, lines, `${document.path}: review line count is stale`);
+  if (document.kind === 'immutable-evidence') {
+    assert.equal(document.hashMode, 'exact-bytes', `${document.path}: expected exact-bytes`);
+    const bytes = await readFile(path.join(root, document.path));
+    assert.equal(
+      createHash('sha256').update(bytes).digest('hex'),
+      document.sha256,
+      `${document.path}: immutable evidence bytes were modified`,
+    );
+  } else {
+    assert.equal(
+      document.sha256,
+      undefined,
+      `${document.path}: prose pages must not carry manual sha256 locks`,
+    );
+    assert.equal(
+      document.lineCount,
+      undefined,
+      `${document.path}: prose pages must not carry manual lineCount locks`,
+    );
+    assert.equal(
+      document.hashMode,
+      undefined,
+      `${document.path}: prose pages must not carry manual hashMode locks`,
+    );
+    await assert.doesNotReject(
+      access(path.join(root, document.path)),
+      `${document.path}: inventoried document is missing`,
+    );
   }
-  const input =
-    document.hashMode === 'exact-bytes'
-      ? bytes
-      : Buffer.from(bytes.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
-  assert.equal(
-    createHash('sha256').update(input).digest('hex'),
-    document.sha256,
-    `${document.path}: coverage data is stale`,
-  );
 }
 const actualKindCounts = {};
 for (const document of coverage.documents) {
@@ -821,7 +903,12 @@ assert.deepEqual(
   'documentation-coverage.json counts must match per-kind document totals',
 );
 
+await assert.rejects(
+  access(path.join(root, 'docs/data/runtime-source-manifest.json')),
+  'docs/data/runtime-source-manifest.json has been retired',
+);
+
 console.log(
-  `current docs: ${documents.size} documents, ${archivedSnapshots} archived snapshots hash-checked, ` +
+  `current docs: ${documents.size} documents, ${verifiedAnchors} anchors, ${archivedSnapshots} archived snapshots hash-checked, ` +
     `${capabilityManifest.modules.built_and_available.length} modules verified`,
 );

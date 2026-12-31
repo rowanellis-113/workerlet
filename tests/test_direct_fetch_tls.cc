@@ -157,11 +157,11 @@ class OpenSslRsaPssServer {
             fail(std::string("cannot launch OpenSSL TLS test server: ") +
                  std::to_string(GetLastError()));
         }
-        pid_ = static_cast<pid_t>(process.dwProcessId);
+        pid_ = static_cast<int64_t>(process.dwProcessId);
         process_handle_ = process.hProcess;
         CloseHandle(process.hThread);
 #else
-        pid_ = fork();
+        pid_ = static_cast<int64_t>(fork());
         if (pid_ == 0) {
             execl(openssl_path, openssl_path, "s_server", "-accept", port_text.c_str(), "-cert",
                   certificate, "-key", private_key, "-tls1_2", "-sigalgs", "rsa_pss_rsae_sha256",
@@ -218,7 +218,8 @@ class OpenSslRsaPssServer {
         return WaitForSingleObject(process_handle_, 0) == WAIT_OBJECT_0;
 #else
         int status = 0;
-        if (waitpid(pid_, &status, WNOHANG) == pid_) {
+        const pid_t child_pid = static_cast<pid_t>(pid_);
+        if (waitpid(child_pid, &status, WNOHANG) == child_pid) {
             pid_ = -1;
             return true;
         }
@@ -236,15 +237,16 @@ class OpenSslRsaPssServer {
         CloseHandle(process_handle_);
         process_handle_ = NULL;
 #else
-        kill(pid_, SIGTERM);
+        const pid_t child_pid = static_cast<pid_t>(pid_);
+        kill(child_pid, SIGTERM);
         int status = 0;
-        while (waitpid(pid_, &status, 0) < 0 && errno == EINTR) {
+        while (waitpid(child_pid, &status, 0) < 0 && errno == EINTR) {
         }
 #endif
         pid_ = -1;
     }
 
-    pid_t pid_;
+    int64_t pid_;
 #if defined(_WIN32)
     HANDLE process_handle_;
 #endif

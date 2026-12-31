@@ -159,7 +159,7 @@ void test_spawn_ex_rejections(const char* worker_path) {
     config.abi_version = WORKERLET_ABI_VERSION;
 
     // Unknown wire version.
-    for (uint16_t version : {3, 5}) {
+    for (uint16_t version : {static_cast<uint16_t>(3), static_cast<uint16_t>(5)}) {
         options.wire_version = version;
         workerlet_worker* worker = reinterpret_cast<workerlet_worker*>(0x1);
         require_arg(workerlet_worker_spawn_ex(&config, &options, &worker), "unknown wire version");

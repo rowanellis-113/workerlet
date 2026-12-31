@@ -244,7 +244,7 @@ const httpCodecInputPaths = Object.freeze({
   metadataFixture: 'tests/fixtures/workerd-http-codec-metadata.mjs',
   contract: 'tools/workerd-http-codec-contract.mjs',
   sourceModel: 'tools/workerd-http-codec-input.mjs',
-  referenceArchive: 'tests/fixtures/workerd-http-codec-report.json',
+  referenceArchive: 'tests/fixtures/workerd-http-codec-report.json.gz',
   hostBackend: 'tests/helpers/ws_host_backend.mjs',
   listenerControl: 'tests/helpers/workerd_listener_control.mjs',
   listenerContract: 'tools/workerd-fetch-byob-contract.mjs',

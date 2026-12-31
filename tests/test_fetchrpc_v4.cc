@@ -60,17 +60,6 @@ std::vector<uint8_t> unhex(const std::string& hex) {
     return out;
 }
 
-std::string hex_of(const std::vector<uint8_t>& bytes) {
-    static const char* kDigits = "0123456789abcdef";
-    std::string out;
-    out.reserve(bytes.size() * 2);
-    for (size_t i = 0; i < bytes.size(); ++i) {
-        out.push_back(kDigits[bytes[i] >> 4]);
-        out.push_back(kDigits[bytes[i] & 0xf]);
-    }
-    return out;
-}
-
 // ---------------------------------------------------------------------
 // Reference state model (independent of the production registry)
 // ---------------------------------------------------------------------
@@ -421,7 +410,7 @@ struct Reference {
         return "ok";
     }
 
-    std::string channel_cancel(Side from, const workerlet::protocol::Frame& f, std::string*) {
+    std::string channel_cancel(Side, const workerlet::protocol::Frame& f, std::string*) {
         namespace p = workerlet::protocol;
         if (!require_cap(p::kCapDuplexChannel, &last_error)) {
             return last_error;

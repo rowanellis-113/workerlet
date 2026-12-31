@@ -25,7 +25,7 @@ export const retainedBindingInputPaths = Object.freeze({
   priorBodyModel: 'tools/binding-fetch-body-input.mjs',
   priorBodyContract: 'tools/binding-fetch-body-contract.mjs',
   finiteIoReferenceFixture: 'tests/fixtures/workerd-binding-fetch-body.mjs',
-  finiteIoReferenceArchive: 'tests/fixtures/workerd-binding-fetch-body-report.json',
+  finiteIoReferenceArchive: 'tests/fixtures/workerd-binding-fetch-body-report.json.gz',
   finiteIoBindingFixture: 'tests/fixtures/binding-fetch-body-package.mjs',
   priorArgumentModel: 'tools/binding-fetch-arguments-input.mjs',
   priorNativeArgumentModel: 'tools/workerd-fetch-arguments-contract.mjs',

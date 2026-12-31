@@ -11,9 +11,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
+import {
+  adminUnixRequest,
+  makeShortTempDir,
+  secureOwnerOnlyDir,
+  secureOwnerOnlyFile,
+  stopHost,
+  waitForAdminSocket,
+} from './helpers/host_harness.mjs';
 
 function parseArgs(argv) {
   const out = {
@@ -246,11 +253,10 @@ async function startManagedHost(hostBin, workerBin, tmpRoot) {
     appSecretsRoot,
     runRoot,
   ]) {
-    if (!fs.existsSync(d)) fs.mkdirSync(d, { mode: 0o700 });
-    fs.chmodSync(d, 0o700);
+    secureOwnerOnlyDir(d);
   }
-  fs.writeFileSync(path.join(verDir, 'bundle.mjs'), makeWorkerBundle(), 'utf8');
-  fs.writeFileSync(
+  secureOwnerOnlyFile(path.join(verDir, 'bundle.mjs'), makeWorkerBundle());
+  secureOwnerOnlyFile(
     path.join(verDir, 'workerlet.json'),
     JSON.stringify({
       apiVersion: 'workerlet/app-v4',
@@ -258,7 +264,6 @@ async function startManagedHost(hostBin, workerBin, tmpRoot) {
       pool: { workers: 1, queueRequests: 64, queueTimeout: '10s' },
       request: { timeout: '600s', maxInflight: 64 },
     }),
-    'utf8',
   );
 
   const port = await new Promise((resolve) => {
@@ -270,7 +275,7 @@ async function startManagedHost(hostBin, workerBin, tmpRoot) {
   });
 
   const hostConfig = path.join(tmpRoot, 'host.json');
-  fs.writeFileSync(
+  secureOwnerOnlyFile(
     hostConfig,
     JSON.stringify({
       apiVersion: 'workerlet/host-v3',
@@ -301,67 +306,108 @@ async function startManagedHost(hostBin, workerBin, tmpRoot) {
         },
       ],
     }),
-    'utf8',
   );
 
   const child = spawn(
     hostBin,
-    ['--mode', 'managed', '--host-config', hostConfig, '--worker', workerBin],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
+    [
+      '--mode',
+      'managed',
+      '--host-config',
+      hostConfig,
+      '--worker',
+      workerBin,
+      '--ready-fd',
+      '3',
+      '--stop-fd',
+      '4',
+    ],
+    {
+      stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    },
   );
   let stderr = '';
   child.stderr.on('data', (d) => {
     if (stderr.length < 16384) stderr += d.toString('utf8');
   });
 
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline && !fs.existsSync(adminSock)) {
-    if (child.exitCode !== null)
-      throw new Error(`managed host exited ${child.exitCode}: ${stderr}`);
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  if (!fs.existsSync(adminSock)) throw new Error(`admin socket timeout: ${stderr}`);
+  const exitPromise = new Promise((resolve) => {
+    child.once('exit', (code, signal) => resolve({ code, signal }));
+  });
 
-  const adminReq = (method, reqPath, bodyObj = null) =>
-    new Promise((resolve, reject) => {
-      const payload = bodyObj === null ? null : JSON.stringify(bodyObj);
-      const req = http.request(
-        {
-          socketPath: adminSock,
-          path: reqPath,
-          method,
-          headers:
-            payload === null
-              ? { 'content-length': 0 }
-              : {
-                  'content-type': 'application/json',
-                  'content-length': Buffer.byteLength(payload),
-                },
-        },
-        (res) => {
-          const chunks = [];
-          res.on('data', (c) => chunks.push(c));
-          res.on('end', () => {
-            const text = Buffer.concat(chunks).toString('utf8');
-            resolve({ status: res.statusCode, body: text ? JSON.parse(text) : null });
-          });
-        },
-      );
-      req.on('error', reject);
-      if (payload !== null) req.write(payload);
-      req.end();
+  await new Promise((resolve, reject) => {
+    let readyBuf = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`managed host ready timeout: ${stderr}`));
+    }, 15000);
+    child.stdio[3].on('data', (chunk) => {
+      readyBuf += chunk.toString('utf8');
+      if (!settled && readyBuf.includes('\n')) {
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      }
     });
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once('exit', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(
+        new Error(`managed host exited before ready (code=${code}, signal=${signal}): ${stderr}`),
+      );
+    });
+  });
 
-  const dep = await adminReq('POST', '/v1/deploy', { app: 'wsstab', version: 'v1' });
-  if (dep.status !== 202) throw new Error(`deploy failed: ${JSON.stringify(dep)}`);
-  const opDeadline = Date.now() + 20000;
-  while (Date.now() < opDeadline) {
-    const st = await adminReq('GET', `/v1/operations/${dep.body.operationId}`);
-    if (st.body.state === 'active') break;
-    if (st.body.state === 'failed') throw new Error(`deploy failed: ${JSON.stringify(st.body)}`);
-    await new Promise((r) => setTimeout(r, 50));
+  await waitForAdminSocket(adminSock, {
+    child,
+    getStderr: () => stderr,
+    timeoutMs: 10000,
+  });
+
+  const stop = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return;
+    }
+    try {
+      child.stdio[4].end();
+    } catch {}
+    const exited = await Promise.race([
+      exitPromise.then(() => true),
+      new Promise((r) => setTimeout(() => r(false), 5000)),
+    ]);
+    if (!exited) {
+      await stopHost(child);
+    }
+  };
+
+  try {
+    const dep = await adminUnixRequest(adminSock, 'POST', '/v1/deploy', {
+      app: 'wsstab',
+      version: 'v1',
+    });
+    if (dep.status !== 202) throw new Error(`deploy failed: ${JSON.stringify(dep)}`);
+    const opDeadline = Date.now() + 20000;
+    while (Date.now() < opDeadline) {
+      const st = await adminUnixRequest(adminSock, 'GET', `/v1/operations/${dep.body.operationId}`);
+      if (st.body?.state === 'active') break;
+      if (st.body?.state === 'failed') throw new Error(`deploy failed: ${JSON.stringify(st.body)}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return { child, port, pathPrefix: '/@workerlet/wsstab', stop };
+  } catch (err) {
+    await stop();
+    throw err;
   }
-  return { child, port, pathPrefix: '/@workerlet/wsstab' };
 }
 
 function encodeClientWsFrame(opcode, payloadBuf) {
@@ -462,7 +508,10 @@ function snapshotProcess(label, hostPid, initialWorkerPid) {
   return {
     label,
     workerPid: wPid,
-    sameWorkerPid: wPid === initialWorkerPid,
+    sameWorkerPid:
+      process.platform === 'linux'
+        ? wPid !== null && initialWorkerPid !== null && wPid === initialWorkerPid
+        : null,
     workerSmaps: readLinuxSmaps(wPid),
     hostSmaps: readLinuxSmaps(hostPid),
     workerFds: countOpenFds(wPid),
@@ -470,7 +519,32 @@ function snapshotProcess(label, hostPid, initialWorkerPid) {
   };
 }
 
-async function runLongFramesEcho(port, hostPid, pathPrefix, totalFrames, initialWorkerPid) {
+function hasSameWorkerIdentity(ping0, ping1, initialInstanceId, snapshots) {
+  const sameInstance =
+    typeof ping0?.body?.instanceId === 'string' &&
+    ping0.body.instanceId.length > 0 &&
+    ping1?.body?.instanceId === ping0.body.instanceId &&
+    ping1.body.instanceId === initialInstanceId;
+  if (!sameInstance) {
+    return { sameInstance: false, ok: false };
+  }
+  if (process.platform === 'linux') {
+    return {
+      sameInstance: true,
+      ok: snapshots.every((s) => s.sameWorkerPid === true),
+    };
+  }
+  return { sameInstance: true, ok: true };
+}
+
+async function runLongFramesEcho(
+  port,
+  hostPid,
+  pathPrefix,
+  totalFrames,
+  initialWorkerPid,
+  initialInstanceId,
+) {
   await httpGetJson(port, `${pathPrefix}/reset-stats`);
   const ping0 = await httpGetJson(port, `${pathPrefix}/ping`);
   const samples = [snapshotProcess('warm-idle-before', hostPid, initialWorkerPid)];
@@ -574,14 +648,11 @@ async function runLongFramesEcho(port, hostPid, pathPrefix, totalFrames, initial
   const open25 = samples.find((s) => s.label === `open-${Math.floor(totalFrames * 0.25)}`);
   const openEnd = samples.find((s) => s.label === `open-${totalFrames}-pre-close`);
   const elapsedSec = Number(((Date.now() - t0) / 1000).toFixed(2));
-  const ok =
-    received === totalFrames &&
-    ping1.body.instanceId === ping0.body.instanceId &&
-    ping1.body.stats.active === 0 &&
-    samples.every((s) => s.sameWorkerPid);
+  const identity = hasSameWorkerIdentity(ping0, ping1, initialInstanceId, samples);
+  const ok = received === totalFrames && ping1.body.stats.active === 0 && identity.ok;
   if (!ok) {
     throw new Error(
-      `ws_long_frames_echo failed: received=${received}/${totalFrames} stats=${JSON.stringify(ping1.body.stats)}`,
+      `ws_long_frames_echo failed: received=${received}/${totalFrames} sameInstance=${identity.sameInstance} stats=${JSON.stringify(ping1.body.stats)}`,
     );
   }
   return {
@@ -593,7 +664,7 @@ async function runLongFramesEcho(port, hostPid, pathPrefix, totalFrames, initial
     elapsedSec,
     framesPerSec: Number((totalFrames / Math.max(elapsedSec, 0.001)).toFixed(1)),
     digestSha256: hasher.digest('hex'),
-    sameInstance: ping1.body.instanceId === ping0.body.instanceId,
+    sameInstance: identity.sameInstance,
     workerPssOpen25KiB: open25?.workerSmaps?.pssKiB ?? null,
     workerPssOpenEndKiB: openEnd?.workerSmaps?.pssKiB ?? null,
     workerPssDeltaOpenKiB:
@@ -615,6 +686,7 @@ async function runConcurrentFanout(
   clients,
   framesPerClient,
   initialWorkerPid,
+  initialInstanceId,
 ) {
   await httpGetJson(port, `${pathPrefix}/reset-stats`);
   const ping0 = await httpGetJson(port, `${pathPrefix}/ping`);
@@ -676,12 +748,11 @@ async function runConcurrentFanout(
   const ping1 = await httpGetJson(port, `${pathPrefix}/ping`);
   const after = snapshotProcess('concurrent-after', hostPid, initialWorkerPid);
   const elapsedSec = Number(((Date.now() - t0) / 1000).toFixed(2));
+  const identity = hasSameWorkerIdentity(ping0, ping1, initialInstanceId, [openAll, after]);
   const ok =
-    ping1.body.instanceId === ping0.body.instanceId &&
+    identity.ok &&
     ping1.body.stats.active === 0 &&
-    ping1.body.stats.echoedFrames === clients * framesPerClient &&
-    openAll.sameWorkerPid &&
-    after.sameWorkerPid;
+    ping1.body.stats.echoedFrames === clients * framesPerClient;
   if (!ok) {
     throw new Error(`ws_concurrent_fanout_stability failed: ${JSON.stringify(ping1.body)}`);
   }
@@ -692,14 +763,22 @@ async function runConcurrentFanout(
     framesPerClient,
     totalFrames: clients * framesPerClient,
     elapsedSec,
-    sameInstance: true,
+    sameInstance: identity.sameInstance,
     before,
     openAll,
     after,
   };
 }
 
-async function runChurnAndRst(port, hostPid, pathPrefix, cleanCount, rstCount, initialWorkerPid) {
+async function runChurnAndRst(
+  port,
+  hostPid,
+  pathPrefix,
+  cleanCount,
+  rstCount,
+  initialWorkerPid,
+  initialInstanceId,
+) {
   await httpGetJson(port, `${pathPrefix}/reset-stats`);
   const ping0 = await httpGetJson(port, `${pathPrefix}/ping`);
   const before = snapshotProcess('churn-before', hostPid, initialWorkerPid);
@@ -752,12 +831,12 @@ async function runChurnAndRst(port, hostPid, pathPrefix, cleanCount, rstCount, i
   }
   const after = snapshotProcess('churn-after', hostPid, initialWorkerPid);
   const elapsedSec = Number(((Date.now() - t0) / 1000).toFixed(2));
+  const identity = hasSameWorkerIdentity(ping0, ping1, initialInstanceId, [after]);
   const ok =
     ping1 &&
-    ping1.body.instanceId === ping0.body.instanceId &&
+    identity.ok &&
     ping1.body.stats.active === 0 &&
-    ping1.body.stats.closed === cleanCount + rstCount &&
-    after.sameWorkerPid;
+    ping1.body.stats.closed === cleanCount + rstCount;
   if (!ok) {
     throw new Error(`ws_connection_churn_and_rst failed: ${JSON.stringify(ping1?.body)}`);
   }
@@ -768,7 +847,7 @@ async function runChurnAndRst(port, hostPid, pathPrefix, cleanCount, rstCount, i
     rstCount,
     totalLifecycles: cleanCount + rstCount,
     elapsedSec,
-    sameInstance: true,
+    sameInstance: identity.sameInstance,
     workerFdDelta:
       before.workerFds !== null && after.workerFds !== null
         ? after.workerFds - before.workerFds
@@ -780,7 +859,14 @@ async function runChurnAndRst(port, hostPid, pathPrefix, cleanCount, rstCount, i
   };
 }
 
-async function runSlowTcpBackpressure(port, hostPid, pathPrefix, totalFrames, initialWorkerPid) {
+async function runSlowTcpBackpressure(
+  port,
+  hostPid,
+  pathPrefix,
+  totalFrames,
+  initialWorkerPid,
+  initialInstanceId,
+) {
   await httpGetJson(port, `${pathPrefix}/reset-stats`);
   const ping0 = await httpGetJson(port, `${pathPrefix}/ping`);
   const frameSize = 4096;
@@ -856,16 +942,16 @@ async function runSlowTcpBackpressure(port, hostPid, pathPrefix, totalFrames, in
   const after = snapshotProcess('backpressure-after', hostPid, initialWorkerPid);
   const producerStalled =
     pausedA !== null && pausedB !== null && pausedA < totalFrames && pausedB === pausedA;
+  const identity = hasSameWorkerIdentity(ping0, ping1, initialInstanceId, [after]);
   const ok =
     received === totalFrames &&
     sawClose &&
     producerStalled &&
-    ping1.body.instanceId === ping0.body.instanceId &&
-    ping1.body.stats.active === 0 &&
-    after.sameWorkerPid;
+    identity.ok &&
+    ping1.body.stats.active === 0;
   if (!ok) {
     throw new Error(
-      `ws_slow_tcp_backpressure failed: received=${received}/${totalFrames} sawClose=${sawClose} pausedA=${pausedA} pausedB=${pausedB}`,
+      `ws_slow_tcp_backpressure failed: received=${received}/${totalFrames} sawClose=${sawClose} pausedA=${pausedA} pausedB=${pausedB} sameInstance=${identity.sameInstance}`,
     );
   }
   return {
@@ -878,28 +964,39 @@ async function runSlowTcpBackpressure(port, hostPid, pathPrefix, totalFrames, in
     pausedProducedA: pausedA,
     pausedProducedB: pausedB,
     producerStalled,
-    sameInstance: true,
+    sameInstance: identity.sameInstance,
     after,
   };
 }
 
 async function main() {
   const args = parseArgs(process.argv);
-  if (process.platform !== 'linux') {
-    console.log(JSON.stringify({ ok: true, skipped: true, reason: 'managed mode is Linux-only' }));
-    return;
-  }
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-ws-stab-'));
+  const tmpDir = makeShortTempDir('wlws-');
   try {
-    const { child, port, pathPrefix } = await startManagedHost(args.host, args.worker, tmpDir);
+    const { child, port, pathPrefix, stop } = await startManagedHost(
+      args.host,
+      args.worker,
+      tmpDir,
+    );
     try {
       const pingWarm = await httpGetJson(port, `${pathPrefix}/ping`);
+      const initialInstanceId = pingWarm.body?.instanceId;
+      if (typeof initialInstanceId !== 'string' || initialInstanceId.length === 0) {
+        throw new Error(`Missing initial worker instanceId: ${JSON.stringify(pingWarm.body)}`);
+      }
       const initialWorkerPid = findWorkerPid(child.pid);
       const startedAt = new Date().toISOString();
       const results = [];
       if (args.mode === 'all' || args.mode === 'echo') {
         results.push(
-          await runLongFramesEcho(port, child.pid, pathPrefix, args.frames, initialWorkerPid),
+          await runLongFramesEcho(
+            port,
+            child.pid,
+            pathPrefix,
+            args.frames,
+            initialWorkerPid,
+            initialInstanceId,
+          ),
         );
       }
       if (args.mode === 'all' || args.mode === 'concurrent') {
@@ -911,6 +1008,7 @@ async function main() {
             args.concurrent,
             args.concurrentFrames,
             initialWorkerPid,
+            initialInstanceId,
           ),
         );
       }
@@ -923,6 +1021,7 @@ async function main() {
             args.churnClean,
             args.churnRst,
             initialWorkerPid,
+            initialInstanceId,
           ),
         );
       }
@@ -934,6 +1033,7 @@ async function main() {
             pathPrefix,
             args.pushFrames,
             initialWorkerPid,
+            initialInstanceId,
           ),
         );
       }
@@ -942,7 +1042,7 @@ async function main() {
         hostMode: 'managed',
         startedAt,
         finishedAt: new Date().toISOString(),
-        initialInstanceId: pingWarm.body.instanceId,
+        initialInstanceId,
         initialWorkerPid,
         binaries: {
           host: { path: args.host, sha256: sha256File(args.host) },
@@ -957,12 +1057,10 @@ async function main() {
       console.log(outText);
       if (!report.ok) process.exitCode = 1;
     } finally {
-      child.kill('SIGTERM');
-      await new Promise((r) => setTimeout(r, 300));
-      if (!child.killed) child.kill('SIGKILL');
+      await stop();
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

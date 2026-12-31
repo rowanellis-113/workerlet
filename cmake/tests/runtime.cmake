@@ -29,6 +29,7 @@ if(TARGET workerlet-core)
     workerlet_register_test(c11_channel_probe COMMAND c11-channel-probe "$<TARGET_FILE:workerlet-core>")
 endif()
 if(NOT WIN32)
+    # Spawned across workerlet_worker_spawn_ex under production seccomp, where ASan init would trip seccomp.
     workerlet_add_cc_test(fake-worker-peer UNINSTRUMENTED SOURCES tests/fake_worker_peer.cc
         src/common/protocol.cc)
     workerlet_add_cc_test(test-channel-abi SOURCES tests/test_channel_abi.cc LIBS workerlet_runtime DEFS

@@ -1039,7 +1039,7 @@ async function waitUntil(pred, timeoutMs, label) {
 
 async function main() {
   const { host: hostBin, worker: workerBin } = parseArgs(process.argv);
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-v050-s2s3-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-eventsource-core-hardening-'));
   const origin = await startSseOrigin();
   try {
     await testTopLevelEventSourceDenied(hostBin, workerBin, tmpRoot, origin);
@@ -1201,7 +1201,7 @@ async function main() {
       await stopHost(host.child);
     }
 
-    console.log('PASS: v0.5.0 Stage 2 & Stage 3 contracts verified');
+    console.log('PASS: eventsource_and_core_hardening');
   } finally {
     origin.closeAll();
     fs.rmSync(tmpRoot, { recursive: true, force: true });

@@ -26,6 +26,8 @@ const portable = [
   'abi_guard_oom_v4_channels',
   'abi_guard_oom_snapshot_v4_channels',
   'host_parent_stop_monitor',
+  'host_poll_limits_saturation',
+  'host_credit_limits_clamp',
   'spawn_failure_recovery',
   'host_cli_unknown_arguments',
   'worker_watchdog_active_deadline',
@@ -59,6 +61,46 @@ const portable = [
   'host_ipc_metrics_bank',
   'host_ipc_metrics_format',
   'worker_binding_ready_zero',
+  'host_managed_listener_contract',
+  'host_elastic_pool_scale_to_zero_burst_and_reclaim',
+  'host_elastic_pool_active_stream_and_ws_protected',
+  'host_elastic_pool_cold_start_permit_refusal',
+  'host_elastic_pool_cold_start_retry_after_spawn_failure',
+  'host_elastic_pool_drain_during_worker_start',
+  'host_elastic_pool_drain_during_slot_admission',
+  'host_elastic_pool_ws_upgrade_pumps_parked_queue',
+  'host_elastic_pool_two_tier_reaping_slot_transfer',
+  'host_elastic_pool_dispatch_lease_blocks_eviction',
+  'host_elastic_pool_floor_recovery_after_scale_out_failure',
+  'host_elastic_pool_floor_recovery_after_admission_refusal',
+  'host_elastic_pool_floor_recovery_stops_at_quarantine',
+  'host_elastic_pool_exit_observer_during_floor_replacement',
+  'host_elastic_pool_leased_begin_after_exit',
+  'host_elastic_pool_direct_begin_after_exit',
+  'host_elastic_pool_health_recycle_returns_elastic_slot',
+  'host_elastic_pool_http_selection_skips_full_worker',
+  'host_elastic_pool_dispatch_handoff_blocks_eviction',
+  'host_elastic_pool_health_replacement_reaping_budget',
+  'host_elastic_pool_reaping_budget_bounds_async_handoff',
+  'host_elastic_pool_recovery_jitter_and_permit_refusal_backoff',
+  'host_eviction_phase1_overshare_protects_small_tenant',
+  'host_eviction_phase2_global_lru_and_min_residency',
+  'host_eviction_watermark_protected_overshare',
+  'host_eviction_watermark_within_share',
+  'host_eviction_slot_protected_overshare',
+  'host_eviction_slot_within_share',
+  'host_eviction_deploy_with_protected_sibling',
+  'host_eviction_deploy_at_tenant_memory_limit',
+  'host_eviction_tenant_memory_recovers_without_global_budget',
+  'host_eviction_shrink_to_floor_returns_elastic_slot',
+  'host_eviction_overlapping_tenant_warmups',
+  'host_eviction_draining_generation_counted_in_memory',
+  'host_eviction_active_retiring_worker_counted_in_soft_watermark',
+  'host_eviction_on_demand_watermark_counts_previous_victim',
+  'host_eviction_tenant_quota_swap_and_rejections',
+  'host_eviction_three_surface_reason_parity',
+  'native_message_port_order_single-worker',
+  'native_message_port_order_static-pool',
   'host_websocket_session_lifecycle',
   'worker_js_stack_limits_default',
   'worker_js_stack_limits_262144',
@@ -156,6 +198,12 @@ const linuxOnly = [
   'host_managed_quarantine_stale_handles',
   'gb18030_compatibility_managed',
   'websocket_throw_wire_managed',
+  'native_message_port_order_managed',
+];
+const posixOnly = [
+  'host_elastic_pool_cold_cycles_release_descriptors',
+  'host_elastic_pool_disk_backed_generation_tamper_fails',
+  'host_eviction_admin_deploy_tenant_and_persistence',
 ];
 const wptNames = [
   'wpt_source_integrity',
@@ -185,8 +233,9 @@ for (const system of ['Linux', 'Windows', 'Darwin'])
       const expected = [
         ...portable,
         ...(system === 'Linux' ? linuxOnly : []),
+        ...(['Linux', 'Darwin'].includes(system) ? posixOnly : []),
         ...(['Linux', 'Windows'].includes(system) ? ['host_generation_pool_contract'] : []),
-        ...(system === 'Windows' ? ['worker_binding_ready_finite'] : []),
+        'worker_binding_ready_finite',
         ...(wptConfigured ? wptNames : []),
       ].sort();
       assert.equal(wptNames.length, 179);
@@ -505,6 +554,7 @@ for (const system of ['Linux', 'Windows', 'Darwin']) {
           ].includes(name),
       ),
       ...(system === 'Linux' ? linuxOnly : []),
+      ...(['Linux', 'Darwin'].includes(system) ? posixOnly : []),
       ...(['Linux', 'Windows'].includes(system) ? ['host_generation_pool_contract'] : []),
       ...(system === 'Windows' ? ['worker_binding_ready_finite'] : []),
     ].sort();
@@ -514,6 +564,34 @@ for (const system of ['Linux', 'Windows', 'Darwin']) {
     assert.throws(
       () => qualificationRequirements({ ...options, tsan: 'ON' }, manifest),
       /normalized TSan/,
+    );
+  });
+  test(system + ' ASan registration excludes finite binding-ready wait on non-Windows only', () => {
+    const prefix = system === 'Windows' ? 'C:/qualification' : '/qualification';
+    const suffix = system === 'Windows' ? '.exe' : '';
+    const options = {
+      system,
+      build: prefix + '/build',
+      source: prefix + '/source',
+      worker: prefix + '/build/workerlet-core' + suffix,
+      host: prefix + '/build/workerlet' + suffix,
+      node: prefix + '/node' + suffix,
+      buildNode: prefix + '/build-node' + suffix,
+      ctest: prefix + '/ctest' + suffix,
+      asan: '1',
+    };
+    const specs = qualificationRequirements(options, manifest);
+    const expected = [
+      ...portable,
+      ...(system === 'Linux' ? linuxOnly : []),
+      ...(['Linux', 'Darwin'].includes(system) ? posixOnly : []),
+      ...(['Linux', 'Windows'].includes(system) ? ['host_generation_pool_contract'] : []),
+      ...(system === 'Windows' ? ['worker_binding_ready_finite'] : []),
+    ].sort();
+    assert.deepEqual(specs.map((spec) => spec.name).sort(), expected, 'reviewed ASan case list');
+    assert.throws(
+      () => qualificationRequirements({ ...options, asan: 'ON' }, manifest),
+      /normalized ASan/,
     );
   });
 }

@@ -152,7 +152,7 @@ install(CODE "
     execute_process(
         COMMAND \"${WORKERLET_PACKAGE_PYTHON3}\" -B
             \"${CMAKE_CURRENT_SOURCE_DIR}/tools/package_sbom.py\" generate
-            --prefix \"\${CMAKE_INSTALL_PREFIX}\"
+            --prefix \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}\"
             --name \"${WORKERLET_SBOM_NAME}\"
             --version \"${PROJECT_VERSION}\"
             --build-id \"${WORKERLET_BUILD_BUILD_ID}\"

@@ -1027,7 +1027,7 @@ async function runSuiteMode(hostBin, workerBin, origin, tmpRoot, withBinding) {
 
 async function main() {
   const args = parseArgs(process.argv);
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-v043-contracts-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-fetch-api-contracts-'));
   const origin = await startOriginServer();
   try {
     const zeroBinding = await runSuiteMode(args.host, args.worker, origin, tmpRoot, false);

@@ -851,11 +851,11 @@ export default {
 
 async function main() {
   const { host: hostBin, worker: workerBin } = parseArgs(process.argv);
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-v061-audit-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-wasm-policy-intrinsic-'));
   try {
     await testWasmDenyPrototypeAndBindingIsolation(hostBin, workerBin, tmpRoot);
     await testWasmAllowedDetachedAndSubclassSemantics(hostBin, workerBin, tmpRoot);
-    console.log('PASS: v061_audit_contracts');
+    console.log('PASS: wasm_policy_and_intrinsic_hardening');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

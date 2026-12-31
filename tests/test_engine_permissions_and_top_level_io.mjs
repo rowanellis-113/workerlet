@@ -279,12 +279,14 @@ export default {
 
 async function main() {
   const args = parseArgs(process.argv);
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-v060-w1-'));
+  const tmpRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'workerlet-engine-permissions-top-level-io-'),
+  );
   try {
     await testDefaultAppV3AndTopLevelTimerGate(args.host, args.worker, tmpRoot);
     await testEngineDenyEvalAndWasm(args.host, args.worker, tmpRoot);
     await testUncaughtTopLevelTimerFailsStartup(args.host, args.worker, tmpRoot);
-    console.log('PASS: v060_stage_w1_contracts');
+    console.log('PASS: engine_permissions_and_top_level_io');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

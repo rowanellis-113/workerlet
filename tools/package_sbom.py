@@ -4,8 +4,10 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import sys
 
 from release_package_providers import (
@@ -285,20 +287,77 @@ def read_package_asan_runtime(root: Path) -> dict:
     }
 
 
+def _collect_regular_package_files(
+    root: Path, *, exclude_manifest_outputs: bool = True
+) -> list[tuple[str, Path]]:
+    root_path = Path(root)
+    if os.path.islink(root_path):
+        _fail(f"package root must not be a symlink: {root_path}")
+    try:
+        root_st = os.lstat(root_path)
+    except OSError as exc:
+        _fail(f"cannot stat package root {root_path}: {exc}")
+    if stat.S_ISLNK(root_st.st_mode):
+        _fail(f"package root must not be a symlink: {root_path}")
+    if not stat.S_ISDIR(root_st.st_mode):
+        _fail(f"package root is not a directory: {root_path}")
+
+    files: list[tuple[str, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(root_path, followlinks=False):
+        dir_p = Path(dirpath)
+        dirnames.sort()
+        filenames.sort()
+        for dname in dirnames:
+            entry = dir_p / dname
+            rel = entry.relative_to(root_path).as_posix()
+            if os.path.islink(entry):
+                _fail(f"package tree must not contain symlinks: {rel}")
+            try:
+                st = os.lstat(entry)
+            except OSError as exc:
+                _fail(f"cannot lstat package directory {rel}: {exc}")
+            if stat.S_ISLNK(st.st_mode):
+                _fail(f"package tree must not contain symlinks: {rel}")
+            if not stat.S_ISDIR(st.st_mode):
+                _fail(f"package tree contains non-directory entry: {rel}")
+        for fname in filenames:
+            entry = dir_p / fname
+            rel = entry.relative_to(root_path).as_posix()
+            if os.path.islink(entry):
+                _fail(f"package tree must not contain symlinks: {rel}")
+            try:
+                st = os.lstat(entry)
+            except OSError as exc:
+                _fail(f"cannot lstat package file {rel}: {exc}")
+            if stat.S_ISLNK(st.st_mode):
+                _fail(f"package tree must not contain symlinks: {rel}")
+            if not stat.S_ISREG(st.st_mode):
+                _fail(f"package tree contains non-regular file: {rel}")
+            if exclude_manifest_outputs and rel in EXCLUDED_MANIFEST_REL:
+                continue
+            files.append((rel, entry))
+    files.sort(key=lambda item: item[0])
+    return files
+
+
 def _file_license_concluded(rel_path: str, runtime_files: set[str]) -> str:
     if rel_path.startswith("bin/"):
         dll = rel_path.removeprefix("bin/")
         if "/" not in dll and dll in runtime_files:
             return "NOASSERTION"
-    if rel_path.startswith("share/licenses/workerlet/zlib/"):
-        return "Zlib"
-    if rel_path.startswith("share/licenses/workerlet/zstd/"):
-        return "BSD-3-Clause"
-    if re.match(
-        r"^share/licenses/workerlet/(sqlite-vec|brotli|nodejs|web-streams-polyfill|c-ares)/",
-        rel_path,
-    ):
-        return "MIT"
+    if rel_path.startswith("share/licenses/workerlet/"):
+        if rel_path == "share/licenses/workerlet/LICENSE":
+            return "Apache-2.0"
+        if rel_path.startswith("share/licenses/workerlet/zlib/"):
+            return "Zlib"
+        if rel_path.startswith("share/licenses/workerlet/zstd/"):
+            return "BSD-3-Clause"
+        if re.match(
+            r"^share/licenses/workerlet/(sqlite-vec|brotli|nodejs|web-streams-polyfill|c-ares)/",
+            rel_path,
+        ):
+            return "MIT"
+        _fail(f"unmapped third-party license path in package: {rel_path}")
     return "Apache-2.0"
 
 
@@ -331,22 +390,18 @@ def generate_package_artifacts(
         if not value or re.search(bad_re, value):
             _fail(f"package_sbom generate: invalid {label}: [{value}]")
 
+    if os.path.islink(prefix):
+        _fail(f"package root must not be a symlink: {prefix}")
     prefix = prefix.resolve()
     out_dir = prefix / "share/workerlet"
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = out_dir / "FILE-MANIFEST.txt"
     sbom_path = out_dir / "SBOM.spdx.json"
 
-    all_files = sorted(
-        (p for p in prefix.rglob("*") if p.is_file()),
-        key=lambda p: p.relative_to(prefix).as_posix(),
-    )
+    all_files = _collect_regular_package_files(prefix, exclude_manifest_outputs=True)
     entries = []
     manifest_lines = []
-    for file_path in all_files:
-        rel = file_path.relative_to(prefix).as_posix()
-        if rel in EXCLUDED_MANIFEST_REL:
-            continue
+    for rel, file_path in all_files:
         size = file_path.stat().st_size
         sha = _sha256_file(file_path)
         manifest_lines.append(f"{rel}\t{size}\t{sha}\n")
@@ -591,8 +646,10 @@ def read_build_info_header(root: Path) -> list[str]:
 
 
 def read_verified_package_manifest(root: Path) -> list[str]:
+    if os.path.islink(root):
+        _fail(f"package root must not be a symlink: {root}")
     manifest_path = root / "share/workerlet/FILE-MANIFEST.txt"
-    if not manifest_path.is_file():
+    if os.path.islink(manifest_path) or not manifest_path.is_file():
         _fail(f"package manifest is empty: {root}")
     lines = [line for line in manifest_path.read_text(encoding="utf-8").splitlines() if line != ""]
     if not lines:
@@ -617,21 +674,27 @@ def read_verified_package_manifest(root: Path) -> list[str]:
             _fail(f"duplicate package manifest entry: {name}")
         seen.add(name)
         target = root / name
-        if not target.is_file():
+        if os.path.islink(target):
+            _fail(f"package manifest entry must not be a symlink: {name}")
+        try:
+            target_st = os.lstat(target)
+        except OSError:
+            _fail(f"package manifest entry is not a file: {name}")
+        if stat.S_ISLNK(target_st.st_mode):
+            _fail(f"package manifest entry must not be a symlink: {name}")
+        if not stat.S_ISREG(target_st.st_mode):
             _fail(f"package manifest entry is not a file: {name}")
         if not size_str.isdigit() or SHA256_RE.fullmatch(checksum) is None:
             _fail(f"package manifest size/checksum is malformed: {name}")
-        if int(size_str) != target.stat().st_size:
+        if int(size_str) != target_st.st_size:
             _fail(f"package manifest size differs: {name}")
         if checksum != _sha256_file(target):
             _fail(f"package manifest checksum differs: {name}")
         names.append(name)
 
-    actual_names = sorted(
-        p.relative_to(root).as_posix()
-        for p in root.rglob("*")
-        if p.is_file() and p.relative_to(root).as_posix() not in EXCLUDED_MANIFEST_REL
-    )
+    actual_names = [
+        rel for rel, _ in _collect_regular_package_files(root, exclude_manifest_outputs=True)
+    ]
     if sorted(names) != actual_names:
         _fail(f"package manifest does not list the complete file inventory: {root}")
     return sorted(names)

@@ -19,9 +19,11 @@ export function qualificationRequirements(options, manifest) {
     ctest,
     wptRoot = '',
     tsan = '0',
+    asan = '0',
   } = options;
   assert.ok(['Linux', 'Darwin', 'Windows'].includes(system), 'known qualification platform');
   assert.ok(['0', '1'].includes(tsan), 'normalized TSan registration flag');
+  assert.ok(['0', '1'].includes(asan), 'normalized ASan registration flag');
   const api = system === 'Windows' ? path.win32 : path.posix;
   const binaryRoot = api.dirname(worker);
   const binary = (name) => p(api.join(binaryRoot, name + (system === 'Windows' ? '.exe' : '')));
@@ -31,6 +33,8 @@ export function qualificationRequirements(options, manifest) {
   const add = (name, command, timeout, fixture, controlShard) =>
     specs.push({ name, command, timeout, fixture, ...(controlShard ? { controlShard } : {}) });
   add('host_parent_stop_monitor', [binary('test-host-parent-stop-monitor')], 10);
+  add('host_poll_limits_saturation', [binary('test-host-poll-limits')], 10);
+  add('host_credit_limits_clamp', [binary('test-host-credit-limits')], 10);
   add('spawn_failure_recovery', [binary('test-spawn-failure-recovery'), p(worker)], 60);
   add(
     'worker_watchdog_active_deadline',
@@ -199,11 +203,102 @@ export function qualificationRequirements(options, manifest) {
   add('host_ipc_metrics_format', [binary('test-host-ipc-metrics-format')], 15);
   add('host_websocket_session_lifecycle', [binary('test-host-websocket-session')], 15);
   add('worker_binding_ready_zero', [binary('test-worker-binding-ready'), p(worker), 'zero'], 40);
-  if (system === 'Windows') {
+  if (system === 'Windows' || (asan === '0' && tsan === '0')) {
     add(
       'worker_binding_ready_finite',
       [binary('test-worker-binding-ready'), p(worker), 'finite'],
       40,
+    );
+  }
+  add('host_managed_listener_contract', [binary('test-host-managed-listener'), p(worker)], 90);
+  for (const elasticCase of [
+    'scale_to_zero_burst_and_reclaim',
+    'active_stream_and_ws_protected',
+    'cold_start_permit_refusal',
+    'cold_start_retry_after_spawn_failure',
+    'drain_during_worker_start',
+    'drain_during_slot_admission',
+    'ws_upgrade_pumps_parked_queue',
+    'two_tier_reaping_slot_transfer',
+    'dispatch_lease_blocks_eviction',
+    'floor_recovery_after_scale_out_failure',
+    'floor_recovery_after_admission_refusal',
+    'floor_recovery_stops_at_quarantine',
+    'exit_observer_during_floor_replacement',
+    'leased_begin_after_exit',
+    'direct_begin_after_exit',
+    'health_recycle_returns_elastic_slot',
+    'http_selection_skips_full_worker',
+    'dispatch_handoff_blocks_eviction',
+    'health_replacement_reaping_budget',
+    'reaping_budget_bounds_async_handoff',
+    'recovery_jitter_and_permit_refusal_backoff',
+  ]) {
+    add(
+      'host_elastic_pool_' + elasticCase,
+      [binary('test-host-elastic-pool'), p(worker), elasticCase],
+      90,
+    );
+  }
+  if (['Linux', 'Darwin'].includes(system)) {
+    add(
+      'host_elastic_pool_cold_cycles_release_descriptors',
+      [binary('test-host-elastic-pool'), p(worker), 'cold_cycles_release_descriptors'],
+      30,
+    );
+    add(
+      'host_elastic_pool_disk_backed_generation_tamper_fails',
+      [binary('test-host-elastic-pool'), p(worker), 'disk_backed_generation_tamper_fails'],
+      90,
+    );
+  }
+  for (const evictionCase of [
+    'phase1_overshare_protects_small_tenant',
+    'phase2_global_lru_and_min_residency',
+    'watermark_protected_overshare',
+    'watermark_within_share',
+    'slot_protected_overshare',
+    'slot_within_share',
+    'deploy_with_protected_sibling',
+    'deploy_at_tenant_memory_limit',
+    'tenant_memory_recovers_without_global_budget',
+    'shrink_to_floor_returns_elastic_slot',
+    'overlapping_tenant_warmups',
+    'draining_generation_counted_in_memory',
+    'active_retiring_worker_counted_in_soft_watermark',
+    'on_demand_watermark_counts_previous_victim',
+    'tenant_quota_swap_and_rejections',
+    'three_surface_reason_parity',
+  ]) {
+    add(
+      'host_eviction_' + evictionCase,
+      [binary('test-host-eviction-coordinator'), p(worker), evictionCase],
+      90,
+    );
+  }
+  if (['Linux', 'Darwin'].includes(system)) {
+    add(
+      'host_eviction_admin_deploy_tenant_and_persistence',
+      [binary('test-host-eviction-coordinator'), p(worker), 'admin_deploy_tenant_and_persistence'],
+      90,
+    );
+  }
+  for (const mode of system === 'Linux'
+    ? ['single-worker', 'static-pool', 'managed']
+    : ['single-worker', 'static-pool']) {
+    add(
+      'native_message_port_order_' + mode,
+      [
+        p(node),
+        sourceFile('tests/test_message_port_order.mjs'),
+        '--host',
+        p(host),
+        '--worker',
+        p(worker),
+        '--mode',
+        mode,
+      ],
+      60,
     );
   }
   for (const mode of ['default', '262144']) {
@@ -671,6 +766,15 @@ export function auditQualificationMatrix(inventory, options, manifest) {
   };
 }
 
+export function detectAsanFromBuild(buildDir) {
+  const cachePath = path.join(buildDir, 'CMakeCache.txt');
+  if (!fs.existsSync(cachePath)) {
+    return '0';
+  }
+  const text = fs.readFileSync(cachePath, 'utf8');
+  return /^WORKERLET_ENABLE_ASAN:[^=\r\n]*=(?:ON|1|TRUE|YES)\r?$/im.test(text) ? '1' : '0';
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = new Map();
   for (let i = 2; i < process.argv.length; i += 2) {
@@ -696,6 +800,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   options.wptRoot = args.get('--wpt-root') ?? '';
   options.tsan = args.get('--tsan') ?? '0';
+  options.asan = args.get('--asan') ?? detectAsanFromBuild(options.build);
   const manifest = JSON.parse(
     fs.readFileSync(path.join(options.source, 'tests/wpt/manifest.json'), 'utf8'),
   );

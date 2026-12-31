@@ -26,7 +26,7 @@ import { httpGet, parseArgs, startHost, stopHost } from './helpers/host_harness.
 
 async function main() {
   const { host, worker } = parseArgs(process.argv);
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-v060-w4-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-webcrypto-urlencoded-'));
 
   try {
     fs.writeFileSync(
@@ -310,7 +310,7 @@ export default {
       await stopHost(child);
     }
 
-    console.log('PASS: v060_stage_w4_contracts');
+    console.log('PASS: webcrypto_and_urlencoded_contracts');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

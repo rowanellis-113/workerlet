@@ -127,7 +127,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0 (node24)
         with:
           path: ${{ runner.temp }}/workerlet-provider-cache
-          key: linux-x64-release-providers-v2-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py') }}
+          key: linux-x64-release-providers-v2-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
 
       - name: Build OpenSSL 3.5 and c-ares 1.34.9 for Release
         run: |
@@ -251,7 +251,7 @@ jobs:
         id: ordinary_host
         continue-on-error: true
         run: |
-          rm -f build-validity/ordinary-host-exit-code.txt
+          rm -f build-validity/ordinary-host-exit-code.txt build-validity/ordinary-host-LastTest.log
           rm -rf build-validity/matrix-case-reports
           mkdir -p build-validity/matrix-case-reports
           ws_run_id="ordinary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -267,6 +267,7 @@ jobs:
               --output-on-failure \
               --output-junit ordinary-host-junit.xml \
               --parallel 2 || ordinary_ctest_status=$?
+          cp build-validity/Testing/Temporary/LastTest.log build-validity/ordinary-host-LastTest.log
           printf '%s\n' "${ordinary_ctest_status}" > build-validity/ordinary-host-exit-code.txt
           exit "${ordinary_ctest_status}"
 
@@ -288,7 +289,7 @@ jobs:
           set -euo pipefail
           evidence=build-validity/workerd-wpt-profile-evidence
           mkdir -p "${evidence}"
-          cp build-validity/Testing/Temporary/LastTest.log "${evidence}/ordinary-LastTest.log"
+          cp build-validity/ordinary-host-LastTest.log "${evidence}/ordinary-LastTest.log"
           cp build-validity/ordinary-host-junit.xml "${evidence}/ordinary-junit.xml"
           cp build-validity/ordinary-host-exit-code.txt "${evidence}/ordinary-exit-code.txt"
           node tools/run_workerd_wpt_context.mjs \
@@ -421,7 +422,7 @@ jobs:
             -DWORKERLET_ENABLE_LTO=OFF \
             -DWORKERLET_BUILD_HOST=ON \
             -DWORKERLET_BUILD_WORKER=ON \
-            -DWORKERLET_BUILD_TESTS=ON \
+            -DBUILD_TESTING=ON \
             -DWORKERLET_USE_MIMALLOC=OFF \
             -DCMAKE_PREFIX_PATH=/opt/openssl35 \
             -DWORKERLET_CARES_PROVIDER_DIR=/opt/openssl35/include \
@@ -568,7 +569,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0 (node24)
         with:
           path: ${{ runner.temp }}/workerlet-sanitizer-provider-cache
-          key: linux-x64-sanitizer-providers-${{ matrix.name }}-${{ matrix.compiler || 'gcc' }}-v2-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py') }}
+          key: linux-x64-sanitizer-providers-${{ matrix.name }}-${{ matrix.compiler || 'gcc' }}-v2-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
 
       - name: Build OpenSSL 3.5 and c-ares 1.34.9 for sanitizer targets
         run: |
@@ -966,7 +967,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0 (node24)
         with:
           path: ${{ runner.temp }}/workerlet-macos-provider-cache
-          key: macos-arm64-providers-v2-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py') }}
+          key: macos-arm64-providers-v2-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
 
       - name: Build trimmed static OpenSSL 3.5.10 and c-ares 1.34.9 for macOS
         run: |
@@ -1120,6 +1121,37 @@ jobs:
             --run-id "${ws_run_id}" \
             --junit build-macos/macos-junit.xml
 
+      - name: Verify DEBUGGER=ON Inspector build and suite on macOS
+        run: |
+          set -euo pipefail
+          node_binary=$(node -p 'process.execPath')
+          debugger_build="${RUNNER_TEMP}/build-macos-debugger"
+          rm -rf "${debugger_build}"
+          cmake -S . -B "${debugger_build}" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="/opt/openssl35;$(brew --prefix boost)" \
+            -DWORKERLET_CARES_PROVIDER_DIR=/opt/openssl35/include \
+            -DWORKERLET_BUILD_HOST=ON \
+            -DWORKERLET_BUILD_WORKER=ON \
+            -DWORKERLET_ENABLE_DEBUGGER=ON \
+            -DWORKERLET_ENABLE_LTO=OFF \
+            -DBUILD_TESTING=ON \
+            -DWORKERLET_HOST_TEST_NODE="${node_binary}" \
+            -DWORKERLET_NODE_EXECUTABLE="${node_binary}"
+          cmake --build "${debugger_build}" --parallel 2 --target \
+            workerlet \
+            workerlet-core \
+            workerlet-compile \
+            test-inspector-preflush-shutdown \
+            test-module-worker-host-lifecycle \
+            test-inspector-service-security \
+            test-inspector-execution-isolation
+          ctest --test-dir "${debugger_build}" \
+            --no-tests=error \
+            --output-on-failure \
+            -R '^(inspector_cdp_e2e|inspector_preflush_shutdown|module_worker_host_lifecycle|inspector_service_security|inspector_execution_isolation)$'
+          rm -rf "${debugger_build}"
+
       - name: Archive macOS workerd execution evidence
         if: always()
         run: |
@@ -1257,7 +1289,7 @@ jobs:
           path: |
             ${{ runner.temp }}/workerlet-win-providers/prefix
             ${{ runner.temp }}/vcpkg-archives
-          key: win-x64-providers-v2-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py') }}
+          key: win-x64-providers-v2-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}-${{ hashFiles('patches/native-providers/**', 'tools/apply-native-provider-patches.py', 'tools/record-native-provider-install.py', '.github/workflows/release.yml') }}
 
       - name: Build trimmed static OpenSSL 3.5.10, c-ares 1.34.9, and Boost headers for Windows
         shell: pwsh
@@ -1446,7 +1478,7 @@ jobs:
           $ctest_log = Join-Path $evidence_root 'ctest.log'
           $junit_path = Join-Path $evidence_root 'windows-junit.xml'
           ctest --test-dir build-windows `
-            --parallel 4 `
+            --parallel 2 `
             --no-tests=error `
             --output-on-failure `
             --output-junit $junit_path `
@@ -1476,6 +1508,48 @@ jobs:
             --junit $junit_path `
             --ctest-log $ctest_log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify DEBUGGER=ON Inspector build and suite on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $prefix = (Join-Path $env:RUNNER_TEMP 'workerlet-win-providers\prefix') -replace '\\', '/'
+          $vcpkgInstalled = (Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed\x64-windows-static') -replace '\\', '/'
+          $debuggerBuild = Join-Path $env:RUNNER_TEMP 'build-windows-debugger'
+          if (Test-Path -LiteralPath $debuggerBuild) {
+            Remove-Item -LiteralPath $debuggerBuild -Recurse -Force
+          }
+          cmake -S . -B $debuggerBuild `
+            -G Ninja `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DWORKERLET_BUILD_HOST=ON `
+            -DWORKERLET_BUILD_WORKER=ON `
+            -DWORKERLET_ENABLE_DEBUGGER=ON `
+            -DWORKERLET_STRICT_WARNINGS=ON `
+            -DWORKERLET_USE_MIMALLOC=OFF `
+            -DBUILD_TESTING=ON `
+            -DCMAKE_PREFIX_PATH="$prefix;$vcpkgInstalled" `
+            -DOPENSSL_ROOT_DIR="$prefix" `
+            -Dc-ares_DIR="$prefix/lib/cmake/c-ares" `
+            -DWORKERLET_CARES_PROVIDER_DIR="$prefix/include"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build $debuggerBuild --parallel 2 --target `
+            workerlet `
+            workerlet-core `
+            workerlet-compile `
+            test-inspector-preflush-shutdown `
+            test-module-worker-host-lifecycle `
+            test-inspector-service-security `
+            test-inspector-execution-isolation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir $debuggerBuild `
+            --no-tests=error `
+            --output-on-failure `
+            -R '^(inspector_cdp_e2e|inspector_preflush_shutdown|module_worker_host_lifecycle|inspector_service_security|inspector_execution_isolation)$'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath $debuggerBuild -Recurse -Force
 
       - name: Save Windows evidence
         if: always()

@@ -181,3 +181,46 @@ test('rejects release workflow_dispatch publishing bypass or unpinned providers'
     /Verify native package before upload cannot be conditional/,
   );
 });
+
+test('rejects OpenSSL no-* pruning flag drift or unkeyed provider cache in testing-validity.yml', async () => {
+  await expectReject(
+    {
+      ...baseSources,
+      'testing-validity.yml': baseSources['testing-validity.yml'].replace(
+        'no-ocb no-rc2 no-rc4 no-rc5',
+        'no-ocb no-rc2 no-rc5',
+      ),
+    },
+    /OpenSSL no-\* pruning flags drifted from release\.yml/,
+  );
+  await expectReject(
+    {
+      ...baseSources,
+      'testing-validity.yml': baseSources['testing-validity.yml'].replace(
+        'no-psk no-ssl3 no-tls1 no-tls1_1',
+        'no-psk no-ssl3 no-tls1',
+      ),
+    },
+    /OpenSSL no-\* pruning flags drifted from release\.yml/,
+  );
+  await expectReject(
+    {
+      ...baseSources,
+      'testing-validity.yml': baseSources['testing-validity.yml'].replace(
+        ", '.github/workflows/release.yml'",
+        '',
+      ),
+    },
+    /hashFiles\(\) must include \.github\/workflows\/release\.yml/,
+  );
+  await expectReject(
+    {
+      ...baseSources,
+      'testing-validity.yml': baseSources['testing-validity.yml'].replace(
+        '-${{ env.OPENSSL_SHA256 }}-${{ env.CARES_COMMIT }}',
+        '',
+      ),
+    },
+    /native provider cache key must include env\.OPENSSL_SHA256 and env\.CARES_COMMIT/,
+  );
+});

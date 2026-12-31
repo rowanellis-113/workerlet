@@ -39,7 +39,7 @@ function listenServer(handler) {
 
 async function main() {
   const { host: hostBin, worker: workerBin } = parseArgs(process.argv);
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-v060-w3-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-body-bytes-formdata-console-'));
 
   let unauthorizedHits = 0;
   const unauthorizedUpstream = await listenServer((_req, res) => {
@@ -538,7 +538,7 @@ export default {
     );
     assert(!stderr.includes('TOKEN LEAK'), `Unexpected TOKEN LEAK: ${stderr}`);
     assert(!stderr.includes('POISON'), `Unexpected POISON: ${stderr}`);
-    console.log('v060_stage_w3_contracts: ALL PASSED');
+    console.log('body_bytes_formdata_and_console: ALL PASSED');
   } finally {
     originUpstream.server.close();
     targetUpstream.server.close();

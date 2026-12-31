@@ -31,7 +31,11 @@ set(cases baseline missing-config wrong-version)
 file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${run}/baseline prefix")
 set(baseline "${run}/baseline prefix/${basename}")
 if(NOT DEFINED WORKERLET_PYTHON3_EXECUTABLE OR NOT WORKERLET_PYTHON3_EXECUTABLE)
-    find_program(WORKERLET_PYTHON3_EXECUTABLE NAMES python3 python REQUIRED)
+    if(CMAKE_HOST_WIN32)
+        find_program(WORKERLET_PYTHON3_EXECUTABLE NAMES python python3 REQUIRED)
+    else()
+        find_program(WORKERLET_PYTHON3_EXECUTABLE NAMES python3 python REQUIRED)
+    endif()
 endif()
 execute_process(
     COMMAND "${WORKERLET_PYTHON3_EXECUTABLE}" -B

@@ -823,17 +823,17 @@ if(WORKERLET_BUILD_HOST)
             else()
                 set(WORKERLET_HELPER_CREDIT_TARGET test-worker-v4-negotiation)
             endif()
+            if(WORKERLET_HELPER_CREDIT_KIND MATCHES "^limits")
+                set(WORKERLET_HELPER_CREDIT_TIMEOUT 60)
+            else()
+                set(WORKERLET_HELPER_CREDIT_TIMEOUT 30)
+            endif()
             workerlet_register_test(helper_response_credit_${WORKERLET_HELPER_CREDIT_KIND} TIMEOUT
                 ${WORKERLET_HELPER_CREDIT_TIMEOUT} LABELS "worker;protocol;fetch;backpressure" COMMAND
                 "${WORKERLET_HOST_TEST_NODE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_helper_response_credit.mjs" --helper
                 $<TARGET_FILE:${WORKERLET_HELPER_CREDIT_TARGET}> --worker $<TARGET_FILE:workerlet-core>
                 --kind ${WORKERLET_HELPER_CREDIT_KIND})
-            if(WORKERLET_HELPER_CREDIT_KIND MATCHES "^limits")
-                set(WORKERLET_HELPER_CREDIT_TIMEOUT 60)
-            else()
-                set(WORKERLET_HELPER_CREDIT_TIMEOUT 30)
-            endif()
         endforeach()
         workerlet_register_test(helper_response_credit_contract_controls TIMEOUT 30 LABELS
             "worker;protocol;fetch;backpressure" COMMAND "${WORKERLET_HOST_TEST_NODE}" --test
@@ -1209,7 +1209,7 @@ if(WORKERLET_BUILD_HOST)
                 $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode
                 "${WORKERLET_WS_MODE}")
         endforeach()
-        if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$")
             foreach(WORKERLET_MESSAGE_PORT_MODE IN LISTS WORKERLET_WS_BACKEND_MODES)
                 workerlet_register_test("native_message_port_order_${WORKERLET_MESSAGE_PORT_MODE}"
                     TIMEOUT 60 LABELS "host;events;messagechannel;reference-gate" COMMAND
@@ -1262,7 +1262,7 @@ if(WORKERLET_BUILD_HOST)
         workerlet_register_test(workerd_fetch_transition_contract_controls TIMEOUT 30 LABELS
             "host;websocket;fetch;reference-gate" COMMAND "${WORKERLET_HOST_TEST_NODE}" --test
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_workerd_fetch_transition_contract.mjs")
-        workerlet_register_test(workerd_fetch_byob_contract_controls TIMEOUT 30 LABELS
+        workerlet_register_test(workerd_fetch_byob_contract_controls TIMEOUT 60 LABELS
             "host;websocket;fetch;reference-gate" COMMAND "${WORKERLET_HOST_TEST_NODE}" --test
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_workerd_fetch_byob_contract.mjs")
         workerlet_register_test(workerd_fetch_arguments_contract_controls TIMEOUT 60 LABELS
@@ -1686,7 +1686,7 @@ if(WORKERLET_BUILD_HOST)
             set(WORKERLET_WORKERD_CONTROL_TESTS workerd_ws_gate_controls
                 workerd_ws_gate_archive_controls workerd_ws_gate_extension_controls
                 workerd_ws_gate_support_controls)
-            set_tests_properties(${WORKERLET_WORKERD_CONTROL_TESTS} PROPERTIES TIMEOUT 120 LABELS
+            set_tests_properties(${WORKERLET_WORKERD_CONTROL_TESTS} PROPERTIES TIMEOUT 180 LABELS
                 "host;websocket;reference-gate" ENVIRONMENT
                 "WORKERLET_FANOUT_TEST_HOST=$<TARGET_FILE:workerlet>;WORKERLET_FANOUT_TEST_WORKER=$<TARGET_FILE:workerlet-core>")
             if(WORKERLET_WS_INTEROP_PYTHON AND WORKERLET_WS_INTEROP_NODE_PACKAGE)

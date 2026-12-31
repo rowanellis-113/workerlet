@@ -23,6 +23,9 @@ workerlet_register_test(source_mirror_read_only_verify TIMEOUT 30 LABELS
 workerlet_register_test(release_package_architecture_controls TIMEOUT 10 LABELS
     "build;package;architecture;negative-controls" COMMAND "${WORKERLET_PYTHON3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_package_architecture.py")
+workerlet_register_test(package_sbom_unit_controls TIMEOUT 30 LABELS
+    "build;package;provenance;negative-controls" COMMAND "${WORKERLET_PYTHON3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_sbom.py")
 workerlet_register_test(release_package_provider_controls TIMEOUT 60 LABELS
     "build;package;provenance;negative-controls" COMMAND "${CMAKE_COMMAND}" -E env
     "WORKERLET_CMAKE_EXECUTABLE=${CMAKE_COMMAND}" "WORKERLET_TEST_GENERATOR=${CMAKE_GENERATOR}"
@@ -85,7 +88,8 @@ if(WORKERLET_BUILD_WORKER)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_freshness_controls.cmake")
         workerlet_register_test(package_reproducibility_controls TIMEOUT 30 LABELS "package;contract"
             COMMAND "${CMAKE_COMMAND}" "-DWORKERLET_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
-            "-DWORKERLET_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package-comparison-controls" -P
+            "-DWORKERLET_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package-comparison-controls"
+            "-DWORKERLET_PYTHON3_EXECUTABLE=${WORKERLET_PYTHON3_EXECUTABLE}" -P
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_repro_controls.cmake")
         workerlet_register_test(worker_install_tree TIMEOUT 300 COMMAND "${CMAKE_COMMAND}"
             "-DWORKERLET_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
@@ -104,7 +108,8 @@ if(WORKERLET_BUILD_WORKER)
             FIXTURES_REQUIRED workerlet_package COMMAND "${CMAKE_COMMAND}"
             "-DWORKERLET_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
             "-DWORKERLET_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
-            "-DWORKERLET_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package-metadata-controls" -P
+            "-DWORKERLET_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package-metadata-controls"
+            "-DWORKERLET_PYTHON3_EXECUTABLE=${WORKERLET_PYTHON3_EXECUTABLE}" -P
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_metadata_controls.cmake")
         workerlet_register_test(worker_package_smoke TIMEOUT 600 FIXTURES_REQUIRED workerlet_package
             DEPENDS worker_package_contents COMMAND "${CMAKE_COMMAND}"
@@ -121,6 +126,7 @@ if(WORKERLET_BUILD_WORKER)
             -DWORKERLET_HOST_TARGET=${WORKERLET_HOST_TARGET_PRESENT}
             -DWORKERLET_BUILD_BYTECODE_COMPILER=${WORKERLET_BUILD_BYTECODE_COMPILER}
             "-DWORKERLET_NODE_EXECUTABLE=${WORKERLET_NODE_EXECUTABLE}"
+            "-DWORKERLET_PYTHON3_EXECUTABLE=${WORKERLET_PYTHON3_EXECUTABLE}"
             "-DWORKERLET_HOST_FIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/host-single-worker.js"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/package_smoke.cmake")
         workerlet_register_test(worker_package_consumer_controls TIMEOUT 180 FIXTURES_REQUIRED
@@ -131,7 +137,8 @@ if(WORKERLET_BUILD_WORKER)
             "-DWORKERLET_C_COMPILER=${CMAKE_C_COMPILER}"
             "-DWORKERLET_CXX_COMPILER=${CMAKE_CXX_COMPILER}" "-DWORKERLET_SMOKE_BUILD_TYPE=$<CONFIG>"
             "-DWORKERLET_SMOKE_GENERATOR=${CMAKE_GENERATOR}"
-            "-DWORKERLET_SMOKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}" -P
+            "-DWORKERLET_SMOKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+            "-DWORKERLET_PYTHON3_EXECUTABLE=${WORKERLET_PYTHON3_EXECUTABLE}" -P
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_consumer_controls.cmake")
         if(DEFINED CMAKE_BUILD_PARALLEL_LEVEL AND NOT CMAKE_BUILD_PARALLEL_LEVEL STREQUAL "")
             set(WORKERLET_REPRO_PARALLEL "${CMAKE_BUILD_PARALLEL_LEVEL}")
@@ -160,7 +167,8 @@ if(WORKERLET_BUILD_WORKER)
             -DWORKERLET_BUILD_BYTECODE_COMPILER=${WORKERLET_BUILD_BYTECODE_COMPILER}
             -DWORKERLET_STRICT_WARNINGS=${WORKERLET_STRICT_WARNINGS}
             -DWORKERLET_ENABLE_FFI_CAPABILITY=${WORKERLET_ENABLE_FFI_CAPABILITY}
-            -DWORKERLET_ENABLE_RAW_SOCKET_CAPABILITY=${WORKERLET_ENABLE_RAW_SOCKET_CAPABILITY} -P
+            -DWORKERLET_ENABLE_RAW_SOCKET_CAPABILITY=${WORKERLET_ENABLE_RAW_SOCKET_CAPABILITY}
+            "-DWORKERLET_PYTHON3_EXECUTABLE=${WORKERLET_PYTHON3_EXECUTABLE}" -P
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reproducibility.cmake")
     endif()
 endif()

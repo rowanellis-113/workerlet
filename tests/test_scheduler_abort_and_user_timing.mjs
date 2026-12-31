@@ -527,12 +527,12 @@ export default {
 
 async function main() {
   const { host, worker } = parseArgs(process.argv);
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-v060-w2-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-scheduler-abort-user-timing-'));
   const upstream = await startSlowUpstream();
   try {
     await testStageW2AppV3(host, worker, tmpRoot, upstream.port);
     await testStageW2AppV2UnreffedTimeoutNoLeak(host, worker, tmpRoot);
-    console.log('v060_stage_w2_contracts: ALL PASSED');
+    console.log('scheduler_abort_and_user_timing: ALL PASSED');
   } finally {
     upstream.server.close();
     fs.rmSync(tmpRoot, { recursive: true, force: true });

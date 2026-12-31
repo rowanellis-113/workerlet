@@ -86,6 +86,53 @@ function checkCtestCommands(workflowName, doc) {
   return count;
 }
 
+function extractOpenSslNoFlagsFromSteps(steps, label) {
+  const matchedCommands = [];
+  for (const step of steps ?? []) {
+    if (typeof step.run !== 'string') continue;
+    const lines = step.run.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (!/(?:\.\/config\b|\bConfigure\s+VC-WIN64A\b)/.test(lines[i])) continue;
+      let cmd = lines[i];
+      while (/[\\`]\s*$/.test(lines[i]) && i + 1 < lines.length) {
+        cmd += ' ' + lines[++i];
+      }
+      matchedCommands.push(cmd);
+    }
+  }
+  assert.ok(matchedCommands.length > 0, `${label}: missing OpenSSL configure command`);
+  const parsedSets = matchedCommands.map((cmd) => {
+    const flags = new Set();
+    for (const raw of cmd.split(/\s+/)) {
+      const tok = raw.replace(/[\\`]+$/, '');
+      if (/^no-[a-z0-9_-]+$/.test(tok)) {
+        flags.add(tok);
+      }
+    }
+    return [...flags].sort();
+  });
+  return parsedSets;
+}
+
+function checkNativeProviderCacheKey(jobName, job) {
+  const cacheSteps = (job.steps ?? []).filter((s) =>
+    String(s.uses ?? '').startsWith('actions/cache@'),
+  );
+  assert.ok(cacheSteps.length >= 1, `${jobName}: missing native provider actions/cache step`);
+  const key = String(cacheSteps[0].with?.key ?? '');
+  assert.ok(
+    key.includes('${{ env.OPENSSL_SHA256 }}') && key.includes('${{ env.CARES_COMMIT }}'),
+    `${jobName}: native provider cache key must include env.OPENSSL_SHA256 and env.CARES_COMMIT`,
+  );
+  const hashFilesMatch = key.match(/hashFiles\(([^)]+)\)/);
+  assert.ok(hashFilesMatch, `${jobName}: native provider cache key must call hashFiles(...)`);
+  assert.ok(
+    hashFilesMatch[1].includes("'.github/workflows/release.yml'") ||
+      hashFilesMatch[1].includes('".github/workflows/release.yml"'),
+    `${jobName}: native provider cache key hashFiles() must include .github/workflows/release.yml`,
+  );
+}
+
 export async function auditWorkflowSources(sources, providerManifest) {
   const docs = {};
   for (const [name, content] of Object.entries(sources)) {
@@ -204,6 +251,61 @@ export async function auditWorkflowSources(sources, providerManifest) {
     }
   }
 
+  const releaseFlagSets = extractOpenSslNoFlagsFromSteps(
+    docs['release.yml'].jobs?.package?.steps,
+    'release.yml.package',
+  );
+  assert.equal(
+    releaseFlagSets.length,
+    4,
+    'release.yml.package must configure OpenSSL for musl, manylinux, macOS, and Windows',
+  );
+  const [releaseMuslFlags, releaseGnuFlags, releaseMacFlags, releaseWinFlags] = releaseFlagSets;
+  assert.ok(
+    releaseMuslFlags.length >= 30,
+    `release.yml must declare OpenSSL pruning flags, got ${releaseMuslFlags.length}`,
+  );
+  assert.deepEqual(
+    releaseGnuFlags,
+    releaseMuslFlags,
+    'release.yml manylinux OpenSSL no-* flags must match Alpine musl',
+  );
+  assert.deepEqual(
+    releaseMacFlags,
+    releaseMuslFlags,
+    'release.yml macOS OpenSSL no-* flags must match Alpine musl',
+  );
+  const releasePosixWithNoAsm = [...new Set([...releaseMuslFlags, 'no-asm'])].sort();
+  assert.deepEqual(
+    releaseWinFlags,
+    releasePosixWithNoAsm,
+    'release.yml Windows OpenSSL no-* flags must equal POSIX release flags plus no-asm',
+  );
+
+  for (const [jobName, expectedFlags] of [
+    ['release-wpt-and-delegated-sandbox', releaseMuslFlags],
+    ['sanitizers', releasePosixWithNoAsm],
+    ['posix-host-library', releaseMuslFlags],
+    ['windows-host-library', releaseWinFlags],
+  ]) {
+    const job = validity.jobs[jobName];
+    checkNativeProviderCacheKey(jobName, job);
+    const jobFlagSets = extractOpenSslNoFlagsFromSteps(
+      job.steps,
+      `testing-validity.yml.${jobName}`,
+    );
+    assert.equal(
+      jobFlagSets.length,
+      1,
+      `testing-validity.yml.${jobName} must have exactly one OpenSSL configure command`,
+    );
+    assert.deepEqual(
+      jobFlagSets[0],
+      expectedFlags,
+      `testing-validity.yml.${jobName} OpenSSL no-* pruning flags drifted from release.yml`,
+    );
+  }
+
   for (const jobName of [
     'release-wpt-and-delegated-sandbox',
     'posix-host-library',
@@ -212,6 +314,7 @@ export async function auditWorkflowSources(sources, providerManifest) {
     const jobText = JSON.stringify(validity.jobs[jobName].steps);
     for (const required of [
       '-DWORKERLET_ENABLE_DEBUGGER=OFF',
+      '-DWORKERLET_ENABLE_DEBUGGER=ON',
       'WORKERLET_WPT_ROOT',
       'apply-native-provider-patches.py',
       'record-native-provider-install.py',

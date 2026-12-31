@@ -111,6 +111,7 @@ const portable = [
   'host_eviction_three_surface_reason_parity',
   'native_message_port_order_single-worker',
   'native_message_port_order_static-pool',
+  'native_message_port_order_managed',
   'host_websocket_session_lifecycle',
   'worker_js_stack_limits_default',
   'worker_js_stack_limits_262144',

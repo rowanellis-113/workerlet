@@ -44,6 +44,10 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-tags: true
+      - name: Fetch release baseline commit for documentation diff checks
+        run: |
+          base_rev=$(python3 -c "import json; d=json.load(open('docs/data/release-status.json')); p=d.get('prerelease') or d['stable']; print(p['sourceCommit'])")
+          git cat-file -e "${base_rev}^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "${base_rev}"
       - name: Check generated documentation and site status
         run: python3 tools/refresh-documentation-data.py --check
       - name: Check README charts

@@ -337,11 +337,8 @@ RawHttpResponse http_get(std::uint16_t port, const std::string& target) {
 // (Linux-only: the worker-death case is not registered on Windows, where
 // the child-pid scan would need Toolhelp and SIGKILL has no portable
 // form; see docs/guides/build-on-windows.md.)
+#if !defined(_WIN32)
 pid_t find_worker_child_pid(const char* worker_path) {
-#if defined(_WIN32)
-    (void)worker_path;
-    return static_cast<pid_t>(0);
-#else
     const pid_t self = getpid();
     DIR* directory = opendir("/proc");
     require(directory != nullptr, "cannot open /proc to find the worker");
@@ -378,8 +375,8 @@ pid_t find_worker_child_pid(const char* worker_path) {
     }
     closedir(directory);
     return found;
-#endif
 }
+#endif
 
 pid_t kill_worker_child(const char* worker_path) {
 #if defined(_WIN32)

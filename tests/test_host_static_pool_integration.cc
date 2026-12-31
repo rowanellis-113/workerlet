@@ -54,6 +54,7 @@ void require(bool condition, const std::string& message) {
     }
 }
 
+#if !defined(_WIN32)
 std::uint16_t reserve_test_port() {
     const int fd = workerlet::win32::create_tcp_socket_fd();
     require(fd >= 0, "cannot create integration port socket");
@@ -155,12 +156,7 @@ const std::vector<std::uint8_t>& fixture_bundle() {
 void write_all(int fd, const std::string& bytes) {
     std::size_t offset = 0;
     while (offset < bytes.size()) {
-#if defined(_WIN32)
-        const ssize_t count =
-            write(fd, bytes.data() + offset, static_cast<unsigned int>(bytes.size() - offset));
-#else
         const ssize_t count = write(fd, bytes.data() + offset, bytes.size() - offset);
-#endif
         require(count > 0, "cannot write delayed worker wrapper");
         offset += static_cast<std::size_t>(count);
     }
@@ -178,6 +174,7 @@ std::string shell_quote(const std::string& value) {
     quoted.push_back('\'');
     return quoted;
 }
+#endif // !defined(_WIN32)
 
 void test_activation_barrier(const char* real_worker_path) {
 #if defined(_WIN32)

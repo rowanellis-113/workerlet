@@ -9,6 +9,7 @@
 #include "common/win32_compat.h"
 #endif
 
+#if defined(__linux__) || defined(_WIN32)
 namespace {
 
 void require(bool condition, const char* message) {
@@ -19,6 +20,7 @@ void require(bool condition, const char* message) {
 }
 
 } // namespace
+#endif
 
 int main(int argc, char** argv) {
 #if defined(__linux__)

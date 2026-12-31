@@ -36,8 +36,11 @@ jobs:
       - name: Make the original documentation captures available to CTest
         shell: bash
         run: |
-          revision=ed1acd2f01dde20d8faddd5b851e695474125789
-          git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          py_bin=$(command -v python3 || command -v python)
+          base_rev=$("$py_bin" -c "import json; d=json.load(open('docs/data/release-status.json')); p=d.get('prerelease') or d['stable']; print(p['sourceCommit'])")
+          for revision in ed1acd2f01dde20d8faddd5b851e695474125789 "$base_rev"; do
+            git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          done
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -513,8 +516,11 @@ jobs:
       - name: Make the original documentation captures available to CTest
         shell: bash
         run: |
-          revision=ed1acd2f01dde20d8faddd5b851e695474125789
-          git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          py_bin=$(command -v python3 || command -v python)
+          base_rev=$("$py_bin" -c "import json; d=json.load(open('docs/data/release-status.json')); p=d.get('prerelease') or d['stable']; print(p['sourceCommit'])")
+          for revision in ed1acd2f01dde20d8faddd5b851e695474125789 "$base_rev"; do
+            git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          done
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -876,8 +882,11 @@ jobs:
       - name: Make the original documentation captures available to CTest
         shell: bash
         run: |
-          revision=ed1acd2f01dde20d8faddd5b851e695474125789
-          git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          py_bin=$(command -v python3 || command -v python)
+          base_rev=$("$py_bin" -c "import json; d=json.load(open('docs/data/release-status.json')); p=d.get('prerelease') or d['stable']; print(p['sourceCommit'])")
+          for revision in ed1acd2f01dde20d8faddd5b851e695474125789 "$base_rev"; do
+            git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          done
 
       - name: Install macOS Host dependencies
         run: brew install boost ninja
@@ -1148,8 +1157,11 @@ jobs:
       - name: Make the original documentation captures available to CTest
         shell: bash
         run: |
-          revision=ed1acd2f01dde20d8faddd5b851e695474125789
-          git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          py_bin=$(command -v python3 || command -v python)
+          base_rev=$("$py_bin" -c "import json; d=json.load(open('docs/data/release-status.json')); p=d.get('prerelease') or d['stable']; print(p['sourceCommit'])")
+          for revision in ed1acd2f01dde20d8faddd5b851e695474125789 "$base_rev"; do
+            git cat-file -e "$revision^{commit}" 2>/dev/null || git fetch --depth=1 --no-tags origin "$revision"
+          done
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -1259,6 +1271,7 @@ jobs:
 
           if (-not ((Test-Path -LiteralPath $opensslReport) -and (Test-Path -LiteralPath $caresReport))) {
             New-Item -ItemType Directory -Force -Path $share | Out-Null
+            $systemTar = Join-Path $env:SystemRoot 'System32\tar.exe'
 
             $opensslTar = Join-Path $work 'openssl-3.5.10.tar.gz'
             curl.exe -sSL -o $opensslTar https://www.openssl.org/source/openssl-3.5.10.tar.gz
@@ -1266,7 +1279,7 @@ jobs:
             if ((Get-FileHash -Algorithm SHA256 $opensslTar).Hash.ToLowerInvariant() -ne $env:OPENSSL_SHA256) {
               throw 'OpenSSL 3.5.10 archive SHA-256 mismatch'
             }
-            tar -xzf $opensslTar -C $work
+            & $systemTar -xzf $opensslTar -C $work
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $opensslSrc = Join-Path $work 'openssl-3.5.10'
             $opensslPrep = Join-Path $work 'openssl-source.json'
@@ -1280,7 +1293,7 @@ jobs:
             if ((Get-FileHash -Algorithm SHA256 $caresTar).Hash.ToLowerInvariant() -ne $env:CARES_SHA256) {
               throw 'c-ares 1.34.9 archive SHA-256 mismatch'
             }
-            tar -xzf $caresTar -C $work
+            & $systemTar -xzf $caresTar -C $work
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $caresSrc = Join-Path $work "c-ares-$env:CARES_COMMIT"
             $caresPrep = Join-Path $work 'cares-source.json'

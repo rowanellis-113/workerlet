@@ -74,6 +74,7 @@ bool is_readable_nonempty_regular_file(const char* path) {
     return in.good();
 }
 
+#if !defined(_WIN32) && !defined(__APPLE__)
 bool is_nonempty_directory(const char* path) {
     if (path == nullptr || path[0] == '\0')
         return false;
@@ -84,6 +85,7 @@ bool is_nonempty_directory(const char* path) {
     std::filesystem::directory_iterator it(fs_path, ec);
     return !ec && it != std::filesystem::directory_iterator();
 }
+#endif
 } // namespace
 
 TlsTrustStoreResult configure_tls_trust_store(SSL_CTX* ctx) {

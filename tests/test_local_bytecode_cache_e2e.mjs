@@ -214,13 +214,16 @@ assert.ok(
     const keysDir = path.join(rotRoot, 'keys');
     fs.mkdirSync(keysDir, { mode: 0o700 });
     if (process.platform === 'win32') {
-      const whoamiCsv = execFileSync('whoami', ['/user', '/fo', 'csv', '/nh'], {
+      const system32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+      const whoamiExe = path.join(system32, 'whoami.exe');
+      const icaclsExe = path.join(system32, 'icacls.exe');
+      const whoamiCsv = execFileSync(whoamiExe, ['/user', '/fo', 'csv', '/nh'], {
         encoding: 'utf8',
       }).trim();
       const sidMatch = whoamiCsv.match(/"(S-1-[^"]+)"/);
       assert.ok(sidMatch, `unable to parse current user SID from whoami: ${whoamiCsv}`);
       execFileSync(
-        'icacls',
+        icaclsExe,
         [
           keysDir,
           '/inheritance:r',

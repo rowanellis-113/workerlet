@@ -151,6 +151,51 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Scrub local source/build directory prefixes from __FILE__ and debug metadata
+# across all compiled targets (including vendor overlays) so packaged release
+# binaries never leak developer/CI paths (enforced by worker_package_smoke).
+file(REAL_PATH "${CMAKE_SOURCE_DIR}" _workerlet_real_source_dir)
+file(REAL_PATH "${CMAKE_BINARY_DIR}" _workerlet_real_binary_dir)
+if(MSVC)
+    file(TO_NATIVE_PATH "${CMAKE_SOURCE_DIR}" _workerlet_native_source_dir)
+    file(TO_NATIVE_PATH "${CMAKE_BINARY_DIR}" _workerlet_native_binary_dir)
+    add_compile_options(
+        "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${_workerlet_native_source_dir}>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${_workerlet_native_binary_dir}>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${CMAKE_SOURCE_DIR}>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${CMAKE_BINARY_DIR}>"
+    )
+    if(NOT _workerlet_real_source_dir STREQUAL CMAKE_SOURCE_DIR)
+        file(TO_NATIVE_PATH "${_workerlet_real_source_dir}" _workerlet_native_real_source_dir)
+        add_compile_options(
+            "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${_workerlet_native_real_source_dir}>"
+            "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${_workerlet_real_source_dir}>"
+        )
+    endif()
+    if(NOT _workerlet_real_binary_dir STREQUAL CMAKE_BINARY_DIR)
+        file(TO_NATIVE_PATH "${_workerlet_real_binary_dir}" _workerlet_native_real_binary_dir)
+        add_compile_options(
+            "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${_workerlet_native_real_binary_dir}>"
+            "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${_workerlet_real_binary_dir}>"
+        )
+    endif()
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+    add_compile_options(
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${CMAKE_SOURCE_DIR}=workerlet>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${CMAKE_BINARY_DIR}=workerlet-build>"
+    )
+    if(NOT _workerlet_real_source_dir STREQUAL CMAKE_SOURCE_DIR)
+        add_compile_options(
+            "$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${_workerlet_real_source_dir}=workerlet>"
+        )
+    endif()
+    if(NOT _workerlet_real_binary_dir STREQUAL CMAKE_BINARY_DIR)
+        add_compile_options(
+            "$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${_workerlet_real_binary_dir}=workerlet-build>"
+        )
+    endif()
+endif()
+
 # Alpine Linux musl ships standalone fortify-headers (/usr/include/fortify/stdio.h)
 # whose extern always_inline wrappers (e.g. vsnprintf passed by pointer in
 # libstdc++ __to_xstring) fail GCC LTO WPA inlining with:

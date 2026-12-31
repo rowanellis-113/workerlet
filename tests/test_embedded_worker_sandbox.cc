@@ -415,16 +415,24 @@ void check_win32_compile_trampoline(const char* sidecar_worker) {
             "run_win32_compile_trampoline positive compile failed (exit=" +
                 std::to_string(pos_exit) + ")");
 
+    int64_t ro_source = -1;
+    require_ok(workerlet_immutable_source_create(reinterpret_cast<const uint8_t*>(pos_js.data()),
+                                                 pos_js.size(), &ro_source),
+               "workerlet_immutable_source_create trampoline");
+
     workerlet_protocol_options opts;
     require_ok(workerlet_protocol_options_init(&opts, sizeof(opts)), "opts trampoline load");
-    opts.descriptor_version = WORKERLET_PROTOCOL_DESCRIPTOR_VERSION_2;
+    opts.descriptor_version = WORKERLET_PROTOCOL_DESCRIPTOR_VERSION_3;
     opts.capabilities = WORKERLET_PROTOCOL_CAP_MODULE_WORKER;
+    opts.borrowed_source_handle = ro_source;
+    opts.borrowed_source_size = static_cast<uint64_t>(pos_js.size());
     workerlet_worker_config cfg;
     workerlet_worker_config_init(&cfg);
     cfg.worker_path = sidecar_worker;
     cfg.strict_sandbox = 1u;
     workerlet_worker* worker = NULL;
     require_ok(workerlet_worker_spawn_ex(&cfg, &opts, &worker), "spawn worker for trampoline bc");
+    workerlet_immutable_source_close(ro_source);
     require_ok(workerlet_worker_load_trusted_bytecode_named(
                    worker, &pos_bytecode[0], pos_bytecode.size(), "file:///trampoline-test.js"),
                "load trampoline-compiled bytecode");

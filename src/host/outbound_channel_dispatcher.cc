@@ -53,6 +53,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string_view>
 #include <thread>
@@ -551,7 +552,7 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
               protocols(event.dial_extra ? std::move(event.dial_extra->protocols)
                                          : std::vector<std::string>{}),
               max_message(event.channel_max_message), refused(event.dial_refused),
-              refused_reason(event.channel_flags), resolver(owner->strand), timer(owner->strand) {
+              refused_reason(event.channel_flags), resolver(*owner->strand), timer(*owner->strand) {
             fetch = event.channel_kind == protocol::kChannelKindFetchUpgrade;
             url = std::move(event.text);
             if (event.dial_extra) {
@@ -691,7 +692,7 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
                     return;
                 }
                 secure = std::make_shared<asio::ssl::stream<beast::tcp_stream>>(
-                    owner->strand, owner->tls_context->impl().tls);
+                    *owner->strand, owner->tls_context->impl().tls);
                 secure->set_verify_mode(asio::ssl::verify_peer);
                 secure->set_verify_callback(asio::ssl::host_name_verification(target.host));
                 Error numeric_error;
@@ -705,7 +706,7 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
                     return;
                 }
             } else {
-                plain = std::make_shared<beast::tcp_stream>(owner->strand);
+                plain = std::make_shared<beast::tcp_stream>(*owner->strand);
             }
             phase(DialPhase::kTcp);
             asio::async_connect(
@@ -884,7 +885,7 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
                 return;
             }
             auto network = std::make_shared<WebSocketSession::Network>();
-            network->executor = owner->strand;
+            network->executor = *owner->strand;
             if (secure) {
                 auto stream = secure;
                 network->read = [stream](asio::mutable_buffer bytes,
@@ -1049,8 +1050,8 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
     OutboundEndpointOptions network_options;
     std::function<bool(Command)> sender;
     std::function<void(size_t)> release;
-    asio::strand<asio::io_context::executor_type> strand;
-    asio::steady_timer retry;
+    std::optional<asio::strand<asio::io_context::executor_type>> strand;
+    std::optional<asio::steady_timer> retry;
     bool attached_to_io = false;
     std::atomic<bool> stopping{false};
     std::mutex mutex;
@@ -1072,7 +1073,7 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
           std::function<void(size_t)> release_cb, OutboundEndpointOptions opts)
         : dispatcher(std::move(disp)), tls_context(std::move(tls)), authority(std::move(policy)),
           limits(channel_limits), network_options(std::move(opts)), sender(std::move(send_cb)),
-          release(std::move(release_cb)), strand(asio::make_strand(io)), retry(strand),
+          release(std::move(release_cb)), strand(asio::make_strand(io)), retry(*strand),
           attached_to_io(true) {
         if (!network_options.budget)
             network_options.budget = default_channel_budget();
@@ -1088,9 +1089,9 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
     void pump_commands() {
         while (!stopping && !commands.empty() && sender && sender(commands.front()))
             commands.pop_front();
-        if (!commands.empty() && !stopping) {
-            retry.expires_after(std::chrono::milliseconds(5));
-            retry.async_wait([self = shared_from_this()](Error error) {
+        if (!commands.empty() && !stopping && retry.has_value()) {
+            retry->expires_after(std::chrono::milliseconds(5));
+            retry->async_wait([self = shared_from_this()](Error error) {
                 if (!error && !self->stopping)
                     self->pump_commands();
             });
@@ -1253,7 +1254,7 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
         bool wake = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (stopping) {
+            if (stopping || !attached_to_io || !strand.has_value()) {
                 immediate_release = release;
             } else {
                 if (event.type == WorkerEvent::Type::kChannelCredit) {
@@ -1268,14 +1269,15 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
                 }
                 wake = events.empty();
                 events.push_back(std::move(event));
+                if (wake) {
+                    asio::post(*strand,
+                               [self = shared_from_this()] { self->drain_events_on_strand(); });
+                }
             }
         }
         if (immediate_release) {
             immediate_release(event.channel_charge);
             return;
-        }
-        if (wake && attached_to_io) {
-            asio::post(strand, [self = shared_from_this()] { self->drain_events_on_strand(); });
         }
     }
 
@@ -1284,7 +1286,9 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
             return;
         }
         teardown_ran = true;
-        retry.cancel();
+        if (retry.has_value()) {
+            retry->cancel();
+        }
         commands.clear();
         auto pending = std::move(dials);
         channels.clear();
@@ -1325,11 +1329,26 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
         if (stopping.exchange(true)) {
             return;
         }
-        if (attached_to_io) {
-            asio::post(strand, [self = shared_from_this()] { self->teardown_on_strand(); });
-        } else {
+        bool posted = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (attached_to_io && strand.has_value()) {
+                asio::post(*strand, [self = shared_from_this()] { self->teardown_on_strand(); });
+                posted = true;
+            }
+        }
+        if (!posted) {
             teardown_on_strand();
         }
+    }
+
+    void destroy_io_objects_after_join() {
+        stopping.store(true);
+        teardown_on_strand();
+        std::lock_guard<std::mutex> lock(mutex);
+        attached_to_io = false;
+        retry.reset();
+        strand.reset();
     }
 
     void notify_io_threads_joined() { teardown_cv.notify_all(); }
@@ -1457,14 +1476,18 @@ void OutboundChannelDispatcher::stop_and_join() {
             thread.join();
         }
     }
+    // Destroy all Asio I/O objects (retry timers, strands, dials) bound to
+    // impl_->io BEFORE resetting impl_->io so no io_object_impl destructor
+    // ever touches a destroyed deadline_timer_service.
+    for (const auto& ep : live_endpoints) {
+        ep->destroy_io_objects_after_join();
+    }
+    live_endpoints.clear();
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->io_threads_joined = true;
         impl_->io.reset();
         impl_->tls_context.reset();
-    }
-    for (const auto& ep : live_endpoints) {
-        ep->notify_io_threads_joined();
     }
 }
 

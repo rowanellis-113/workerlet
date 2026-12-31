@@ -23,7 +23,6 @@ const host = path.resolve(args.get('--host')),
   worker = path.resolve(args.get('--worker'));
 const mode = args.get('--mode');
 assert.ok(['single-worker', 'static-pool', 'managed'].includes(mode));
-assert.ok(mode !== 'managed' || process.platform === 'linux', 'managed backend requires Linux');
 const fixture = fileURLToPath(new URL('./fixtures/workerd-ws/api-compat.mjs', import.meta.url));
 const digest = (value) => crypto.createHash('sha256').update(value).digest('hex');
 assert.equal(

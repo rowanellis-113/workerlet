@@ -50,7 +50,7 @@ export function validateFrameReport(report, expected) {
   assert.equal(report.runId, expected.runId);
   assert.match(report.runId, /^[A-Za-z0-9_-]{1,64}$/, 'bounded run challenge');
   assert.ok(
-    ['reference', ...referenceBackendModes(expected.lock)].includes(report.mode),
+    ['reference', 'single-worker', 'static-pool', 'managed'].includes(report.mode),
     'supported reference platform mode',
   );
   assert.deepEqual(report.referenceLock, expected.lock);

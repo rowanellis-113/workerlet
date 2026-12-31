@@ -400,14 +400,46 @@ inline bool create_win32_af_unix_socket_file(const std::string& path) {
     }
     struct sockaddr_un addr = {};
     addr.sun_family = AF_UNIX;
-    if (path.size() >= sizeof(addr.sun_path)) {
+    if (path.size() < sizeof(addr.sun_path)) {
+        std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+        const bool bound =
+            bind(s, reinterpret_cast<const struct sockaddr*>(&addr), sizeof(addr)) == 0;
+        closesocket(s);
+        return bound;
+    }
+    // Path exceeds Winsock sockaddr_un::sun_path (108 bytes). Bind under a
+    // short same-volume temp path and atomically rename into place.
+    static std::atomic<std::uint64_t> short_seq{0};
+    std::error_code ec;
+    const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+    if (ec || base.empty()) {
         closesocket(s);
         return false;
     }
-    std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+    const std::string tmp_sock =
+        (base / ("wlu-" + std::to_string(current_pid()) + "-" +
+                 std::to_string(short_seq.fetch_add(1, std::memory_order_relaxed)) + ".s"))
+            .string();
+    if (tmp_sock.size() >= sizeof(addr.sun_path)) {
+        closesocket(s);
+        return false;
+    }
+    std::memcpy(addr.sun_path, tmp_sock.c_str(), tmp_sock.size() + 1);
     const bool bound = bind(s, reinterpret_cast<const struct sockaddr*>(&addr), sizeof(addr)) == 0;
     closesocket(s);
-    return bound;
+    if (!bound) {
+        return false;
+    }
+    std::wstring wide_src;
+    std::wstring wide_dst;
+    const bool moved =
+        workerlet::win32::utf8_to_wide(tmp_sock, &wide_src) &&
+        workerlet::win32::utf8_to_wide(path, &wide_dst) &&
+        MoveFileExW(wide_src.c_str(), wide_dst.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    if (!moved && !wide_src.empty()) {
+        (void)DeleteFileW(wide_src.c_str());
+    }
+    return moved;
 }
 
 inline bool is_win32_af_unix_socket_path(const std::string& path) {

@@ -236,6 +236,12 @@ std::string drip_exchange(const workerlet::host::AdminHttpOptions& options,
     }
     const auto started = std::chrono::steady_clock::now();
     for (const char byte : drip_bytes) {
+        workerlet_pollfd pfd = {};
+        pfd.fd = client;
+        pfd.events = POLLIN;
+        if (workerlet::win32::workerlet_poll(&pfd, 1, 0) > 0) {
+            break;
+        }
 #if defined(MSG_NOSIGNAL)
         const ssize_t count = workerlet::win32::send_fd(client, &byte, 1, MSG_NOSIGNAL);
 #else
@@ -244,7 +250,12 @@ std::string drip_exchange(const workerlet::host::AdminHttpOptions& options,
         if (count != 1) {
             break;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        workerlet_pollfd wait_pfd = {};
+        wait_pfd.fd = client;
+        wait_pfd.events = POLLIN;
+        if (workerlet::win32::workerlet_poll(&wait_pfd, 1, 40) > 0) {
+            break;
+        }
     }
     const std::string response = receive_to_eof(client);
     *elapsed = std::chrono::steady_clock::now() - started;

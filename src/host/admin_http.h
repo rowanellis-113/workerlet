@@ -36,7 +36,8 @@ struct AdminHttpOptions {
 // HTTP deadlines. Transport failures return false with a static redacted
 // error text; backend failures never leak internals.
 bool serve_accepted_admin_http_connection(int fd, const AdminHttpOptions& options,
-                                          AdminBackend* backend, std::string* error);
+                                          AdminBackend* backend, std::string* error,
+                                          int stop_fd = -1);
 
 // Accepts one Unix-stream connection from listener_fd with CLOEXEC set
 // atomically on Linux (accept4(..., SOCK_CLOEXEC)) and via fcntl on other

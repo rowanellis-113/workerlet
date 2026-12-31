@@ -246,13 +246,18 @@ export async function startWorkerlet(
     // workerlet-ready-v1 on fd 3. On macOS and Windows with real workerlet,
     // bind an ephemeral loopback port and use --ready-fd 3 --stop-fd 4.
     port = useManagedPipeControl ? await getFreeTcpPort() : 0;
-    const realDir = fs.realpathSync(dir);
+    const realDir = isDiagnosticFakeHost ? dir : fs.realpathSync(dir);
     const applicationsRoot = path.join(realDir, 'apps'),
       stateRoot = path.join(realDir, 'state'),
       secrets = path.join(realDir, 'secrets');
-    const shortRun = prepareShortRunRoot(realDir, 'wl-ws-');
-    externalRunRoot = shortRun.externalRunRoot;
-    socketPath = shortRun.socketPath;
+    if (isDiagnosticFakeHost) {
+      socketPath = path.join(realDir, 'run', 'admin.sock');
+      secureOwnerOnlyDir(path.dirname(socketPath));
+    } else {
+      const shortRun = prepareShortRunRoot(realDir, 'wl-ws-');
+      externalRunRoot = shortRun.externalRunRoot;
+      socketPath = shortRun.socketPath;
+    }
     for (const root of [
       realDir,
       applicationsRoot,

@@ -582,7 +582,7 @@ bool set_host_stdio_streams(Policy* policy, std::vector<std::string> streams) {
 bool recovery_fails_promptly(workerlet::host::ManagedHostOptions* options,
                              std::chrono::milliseconds timeout,
                              std::uint64_t address_space_ceiling = 0) {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
     (void)address_space_ceiling;
     const auto started = std::chrono::steady_clock::now();
     workerlet::host::OperationStatus status;

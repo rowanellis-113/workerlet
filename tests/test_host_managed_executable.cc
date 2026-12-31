@@ -1853,23 +1853,66 @@ export default {
 
         struct SilentStream {
             int fd = -1;
+#if defined(_WIN32)
+            SOCKET raw_socket = INVALID_SOCKET;
+#endif
             std::string wire;
             Clock::time_point started;
             Clock::time_point first_chunk;
         };
 
-        auto open_silent = [&](const std::string& expected_gen,
-                               const std::string& kind) -> SilentStream {
+        auto open_silent = [&](const std::string& expected_gen, const std::string& kind,
+                               bool raw_win32_for_rst = false) -> SilentStream {
             const auto started = Clock::now();
-            const int fd = start_tcp_request(
-                port, "GET /@workerlet/orders/silent?kind=" + kind +
-                          " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            const std::string req = "GET /@workerlet/orders/silent?kind=" + kind +
+                                    " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            int fd = -1;
+#if defined(_WIN32)
+            SOCKET raw_sock = INVALID_SOCKET;
+            if (raw_win32_for_rst) {
+                require(workerlet::win32::ensure_winsock(), "cannot init Winsock");
+                raw_sock = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
+                                      WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+                require(raw_sock != INVALID_SOCKET, "cannot create raw TCP socket for RST");
+                const DWORD rcv_ms = 10000;
+                require(setsockopt(raw_sock, SOL_SOCKET, SO_RCVTIMEO,
+                                   reinterpret_cast<const char*>(&rcv_ms), sizeof(rcv_ms)) == 0,
+                        "cannot set raw TCP recv timeout");
+                struct sockaddr_in address = {};
+                address.sin_family = AF_INET;
+                address.sin_port = htons(static_cast<std::uint16_t>(port));
+                require(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1,
+                        "cannot build loopback addr");
+                require(connect(raw_sock, reinterpret_cast<const struct sockaddr*>(&address),
+                                sizeof(address)) == 0,
+                        "cannot connect raw TCP socket");
+                std::size_t sent = 0;
+                while (sent < req.size()) {
+                    const int n =
+                        send(raw_sock, req.data() + sent, static_cast<int>(req.size() - sent), 0);
+                    require(n > 0, "cannot send raw TCP silent request");
+                    sent += static_cast<std::size_t>(n);
+                }
+            } else {
+                fd = start_tcp_request(port, req);
+            }
+#else
+            (void)raw_win32_for_rst;
+            fd = start_tcp_request(port, req);
+#endif
             std::string wire;
             char buf[512];
             const std::string marker = kind == "sse" ? ("data: " + expected_gen + ":silent0\n\n")
                                                      : (expected_gen + ":silent0\n");
             while (wire.find(marker) == std::string::npos) {
+#if defined(_WIN32)
+                const ssize_t n = raw_sock != INVALID_SOCKET
+                                      ? static_cast<ssize_t>(
+                                            recv(raw_sock, buf, static_cast<int>(sizeof(buf)), 0))
+                                      : workerlet::win32::recv_fd(fd, buf, sizeof(buf), 0);
+#else
                 const ssize_t n = workerlet::win32::recv_fd(fd, buf, sizeof(buf), 0);
+#endif
                 require(n > 0, "did not receive silent Binding v2 first chunk: " + wire);
                 wire.append(buf, static_cast<std::size_t>(n));
             }
@@ -1877,29 +1920,46 @@ export default {
             require(wire.find("\r\n0\r\n\r\n") == std::string::npos,
                     "silent stream unexpectedly delivered terminal 0-chunk right after chunk 0: " +
                         wire);
+#if defined(_WIN32)
+            return SilentStream{fd, raw_sock, std::move(wire), started, Clock::now()};
+#else
             return SilentStream{fd, std::move(wire), started, Clock::now()};
+#endif
         };
 
-        auto poll_stream = [](int fd, int timeout_ms) -> int {
+        auto poll_stream = [](const SilentStream& stream, int timeout_ms) -> int {
 #if defined(_WIN32)
             WSAPOLLFD pfd = {};
-            pfd.fd = static_cast<SOCKET>(_get_osfhandle(fd));
+            pfd.fd = stream.raw_socket != INVALID_SOCKET
+                         ? stream.raw_socket
+                         : static_cast<SOCKET>(_get_osfhandle(stream.fd));
             pfd.events = POLLRDNORM;
             return WSAPoll(&pfd, 1, timeout_ms);
 #else
             struct pollfd pfd = {};
-            pfd.fd = fd;
+            pfd.fd = stream.fd;
             pfd.events = POLLIN | POLLHUP | POLLERR;
             return poll(&pfd, 1, timeout_ms);
 #endif
         };
 
-        auto recv_stream_nonblocking = [](int fd, char* buf, std::size_t len) -> ssize_t {
+        auto recv_stream_nonblocking = [](const SilentStream& stream, char* buf,
+                                          std::size_t len) -> ssize_t {
 #if defined(_WIN32)
-            (void)workerlet::win32::set_socket_nonblocking(fd);
-            return workerlet::win32::recv_fd(fd, buf, len, 0);
+            if (stream.raw_socket != INVALID_SOCKET) {
+                u_long mode = 1;
+                (void)ioctlsocket(stream.raw_socket, FIONBIO, &mode);
+                const int n = recv(stream.raw_socket, buf, static_cast<int>(len), 0);
+                if (n == SOCKET_ERROR) {
+                    workerlet::win32::map_winsock_errno();
+                    return -1;
+                }
+                return static_cast<ssize_t>(n);
+            }
+            (void)workerlet::win32::set_socket_nonblocking(stream.fd);
+            return workerlet::win32::recv_fd(stream.fd, buf, len, 0);
 #else
-            return recv(fd, buf, len, MSG_DONTWAIT);
+            return recv(stream.fd, buf, len, MSG_DONTWAIT);
 #endif
         };
 
@@ -1917,12 +1977,12 @@ export default {
                                      "app=\"orders\",generation=\"" +
                                      old_gen + "\"}") == std::string::npos,
                     label + ": generation_drained emitted before disconnect/timeout");
-            const int ready = poll_stream(stream.fd, 80);
+            const int ready = poll_stream(stream, 80);
             require(ready >= 0, label + ": poll on silent stream failed");
             if (ready > 0) {
                 char buf[512];
                 for (;;) {
-                    const ssize_t n = recv_stream_nonblocking(stream.fd, buf, sizeof(buf));
+                    const ssize_t n = recv_stream_nonblocking(stream, buf, sizeof(buf));
                     if (n > 0) {
                         stream.wire.append(buf, static_cast<std::size_t>(n));
                         continue;
@@ -1949,12 +2009,12 @@ export default {
             bool saw_close = false;
             char buf[512];
             while (!saw_close && std::chrono::steady_clock::now() < close_deadline) {
-                const int ready = poll_stream(stream.fd, 50);
+                const int ready = poll_stream(stream, 50);
                 require(ready >= 0, label + ": poll waiting for timeout close failed");
                 if (ready == 0) {
                     continue;
                 }
-                const ssize_t n = recv_stream_nonblocking(stream.fd, buf, sizeof(buf));
+                const ssize_t n = recv_stream_nonblocking(stream, buf, sizeof(buf));
                 if (n > 0) {
                     stream.wire.append(buf, static_cast<std::size_t>(n));
                 } else if (n == 0) {
@@ -1985,7 +2045,7 @@ export default {
         require(v1_workers.size() == 1, "expected 1 v1 worker");
         const long v1_pid = v1_workers.front();
 
-        SilentStream v1_stream = open_silent("v1", "chunked");
+        SilentStream v1_stream = open_silent("v1", "chunked", true);
         wait_active(fixture, deploy(fixture, "orders", "v2"));
         const std::string v2_gen = active_generation(fixture);
         require_http(http_exchange_tcp(port, "GET /@workerlet/orders/ping HTTP/1.1\r\n"
@@ -1995,15 +2055,20 @@ export default {
 
         struct linger rst = {1, 0};
 #if defined(_WIN32)
-        require(setsockopt(static_cast<SOCKET>(_get_osfhandle(v1_stream.fd)), SOL_SOCKET, SO_LINGER,
+        // Call closesocket() directly on the raw SOCKET so Winsock honors
+        // SO_LINGER{1,0} and emits a genuine TCP RST (CRT _close() uses
+        // CloseHandle(), which bypasses Winsock's abortive linger path).
+        require(setsockopt(v1_stream.raw_socket, SOL_SOCKET, SO_LINGER,
                            reinterpret_cast<const char*>(&rst), sizeof(rst)) == 0,
                 "cannot set SO_LINGER for abortive RST");
+        closesocket(v1_stream.raw_socket);
+        v1_stream.raw_socket = INVALID_SOCKET;
 #else
         require(setsockopt(v1_stream.fd, SOL_SOCKET, SO_LINGER, &rst, sizeof(rst)) == 0,
                 "cannot set SO_LINGER for abortive RST");
-#endif
         workerlet::test_fs::close_fd(v1_stream.fd);
         v1_stream.fd = -1;
+#endif
 
         // Use the same /proc snapshot to check the drain and identify the successor.
         auto wait_for_successor = [](long previous, const char* failure) {
@@ -3319,9 +3384,9 @@ export default {
         replace_file(
             fixture.host_config,
             "{\"apiVersion\":\"workerlet/host-v3\",\"paths\":{\"applications\":\"" +
-                fixture.applications_root + "\",\"state\":\"" + fixture.state_root +
-                "\",\"secrets\":\"" + fixture.secret_root + "/{application}\"}," +
-                "\"admin\":{\"unix\":\"" + fixture.socket_path + "\"}," +
+                jesc(fixture.applications_root) + "\",\"state\":\"" + jesc(fixture.state_root) +
+                "\",\"secrets\":\"" + jesc(fixture.secret_root) + "/{application}\"}," +
+                "\"admin\":{\"unix\":\"" + jesc(fixture.socket_path) + "\"}," +
                 "\"listeners\":[{\"name\":\"public\",\"tcp\":\"127.0.0.1:" + std::to_string(port) +
                 "\",\"routing\":{\"mode\":\"path\"}}]," + "\"capacity\":{\"workersTotal\":4}," +
                 "\"tenancy\":{\"overrides\":{\"shared\":{\"hardMemory\":\"1MiB\"}}}}");

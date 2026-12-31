@@ -136,11 +136,9 @@ export async function unixAdminRequest(socketPath, target, body = undefined, met
     return failure;
   };
   if (process.platform === 'win32') {
-    if (!fs.existsSync(socketPath)) {
-      const missing = new Error(`connect ENOENT ${socketPath}`);
-      missing.code = 'ENOENT';
-      throw wrapError(missing);
-    }
+    // Do not pre-check fs.existsSync(socketPath): on Windows, Node's
+    // fs.existsSync returns false for AF_UNIX reparse points
+    // (IO_REPARSE_TAG_AF_UNIX). Let curl.exe --unix-socket connect directly.
     const args = [
       '--silent',
       '--show-error',
@@ -169,7 +167,7 @@ export async function unixAdminRequest(socketPath, target, body = undefined, met
             const detail = (stderr || error.message || '').trim();
             const wrapped = new Error(detail || 'curl --unix-socket failed', { cause: error });
             if (error.code === 7 || /connect|refused|socket/i.test(detail)) {
-              wrapped.code = fs.existsSync(socketPath) ? 'ECONNREFUSED' : 'ENOENT';
+              wrapped.code = 'ECONNREFUSED';
             }
             reject(wrapError(wrapped));
             return;

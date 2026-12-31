@@ -14,7 +14,6 @@ for (let i = 2; i < process.argv.length; i += 2) {
   );
   args.set(process.argv[i], process.argv[i + 1]);
 }
-assert.equal(process.platform, 'linux');
 assert.ok(args.get('--host') && args.get('--worker'));
 const tool = fileURLToPath(new URL('../tools/run_managed_websocket_soak.mjs', import.meta.url));
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'c78-soak-'));

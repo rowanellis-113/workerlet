@@ -888,6 +888,9 @@ int run_managed(const ManagedRuntimeOptions& runtime_options) {
             draining_pools.clear();
         }
         for (const auto& pool : all) {
+            pool->request_stop();
+        }
+        for (const auto& pool : all) {
             pool->stop_and_join();
         }
         // Every producer has left its completion hook. Drain queued joins

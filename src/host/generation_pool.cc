@@ -311,7 +311,7 @@ void GenerationPool::request_drain(std::optional<std::chrono::milliseconds> dead
 void GenerationPool::request_stop() {
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        if (state_ == State::kDead || (state_ == State::kDraining && !quarantine_waiting_)) {
+        if (state_ == State::kDead) {
             return; // idempotent
         }
         quarantine_waiting_ = false;
@@ -321,7 +321,7 @@ void GenerationPool::request_stop() {
         stable_since_ms_ = 0;
         drain_until_ = SteadyClock::now();
         for (Slot& slot : slots_) {
-            if (slot.executor == nullptr) {
+            if (slot.executor == nullptr || slot.shutdown_issued) {
                 continue;
             }
             slot.shutdown_issued = true;

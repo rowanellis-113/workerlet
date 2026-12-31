@@ -2,7 +2,7 @@ name: Performance site
 
 on:
   push:
-    branches: [main, dev/v0.3.1, dev/v0.3.2, dev/v0.4.0, dev/v0.5.0, dev/v0.5.1, dev/v0.5.2, dev/v0.6.0, dev/v0.6.1]
+    branches: [main]
     paths: &perf_paths
       - 'perf-site/**'
       - 'bench/collect-perf-point.py'
@@ -40,7 +40,10 @@ jobs:
       # Reruns retain previous uploads under the same workflow run ID.
       PAGES_ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-tags: true
       - name: Check generated documentation and site status
         run: python3 tools/refresh-documentation-data.py --check
       - name: Check README charts

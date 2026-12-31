@@ -37,17 +37,6 @@ const char* kBundle = "export default { async fetch(request) {"
                       "  return new Response('v4-carriage', { status: 200 });"
                       "}};\n";
 
-std::vector<char> write_bundle() {
-    const char* path = "/tmp/workerlet-v4-negotiation-bundle.mjs";
-    FILE* file = std::fopen(path, "w");
-    if (!file) {
-        fail("bundle open");
-    }
-    std::fwrite(kBundle, 1, std::strlen(kBundle), file);
-    std::fclose(file);
-    return std::vector<char>(path, path + std::strlen(path) + 1);
-}
-
 struct Pump {
     workerlet_worker* worker;
 

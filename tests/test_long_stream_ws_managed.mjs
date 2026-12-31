@@ -14,6 +14,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
+import { secureOwnerOnlyDir, secureOwnerOnlyFile, stopHost } from './helpers/host_harness.mjs';
 
 function parseArgs(argv) {
   const out = {
@@ -246,11 +247,10 @@ async function startManagedHost(hostBin, workerBin, tmpRoot) {
     appSecretsRoot,
     runRoot,
   ]) {
-    if (!fs.existsSync(d)) fs.mkdirSync(d, { mode: 0o700 });
-    fs.chmodSync(d, 0o700);
+    secureOwnerOnlyDir(d);
   }
-  fs.writeFileSync(path.join(verDir, 'bundle.mjs'), makeWorkerBundle(), 'utf8');
-  fs.writeFileSync(
+  secureOwnerOnlyFile(path.join(verDir, 'bundle.mjs'), makeWorkerBundle());
+  secureOwnerOnlyFile(
     path.join(verDir, 'workerlet.json'),
     JSON.stringify({
       apiVersion: 'workerlet/app-v4',
@@ -258,7 +258,6 @@ async function startManagedHost(hostBin, workerBin, tmpRoot) {
       pool: { workers: 1, queueRequests: 64, queueTimeout: '10s' },
       request: { timeout: '600s', maxInflight: 64 },
     }),
-    'utf8',
   );
 
   const port = await new Promise((resolve) => {
@@ -270,7 +269,7 @@ async function startManagedHost(hostBin, workerBin, tmpRoot) {
   });
 
   const hostConfig = path.join(tmpRoot, 'host.json');
-  fs.writeFileSync(
+  secureOwnerOnlyFile(
     hostConfig,
     JSON.stringify({
       apiVersion: 'workerlet/host-v3',
@@ -957,12 +956,10 @@ async function main() {
       console.log(outText);
       if (!report.ok) process.exitCode = 1;
     } finally {
-      child.kill('SIGTERM');
-      await new Promise((r) => setTimeout(r, 300));
-      if (!child.killed) child.kill('SIGKILL');
+      await stopHost(child);
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

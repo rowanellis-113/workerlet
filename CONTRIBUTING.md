@@ -82,8 +82,9 @@ Keep test inputs, author names, captured output and archived bytes intact.
    and say which examples you ran.
 2. Link new pages from the relevant index. Link to the source record for
    measurements and release evidence.
-3. Update the [inventory](docs/data/documentation-coverage.json) with the
-   reviewed file hashes. Use canonical LF for prose and exact bytes for evidence.
+3. Register new pages in the [inventory](docs/data/documentation-coverage.json)
+   with their role and review summary. Exact byte hashes apply only to frozen
+   historical archives.
 4. Run the [documentation checks](docs/guides/run-tests.md#documentation-checks).
    For site changes, also [replay the original archives](perf-site/README.md).
 

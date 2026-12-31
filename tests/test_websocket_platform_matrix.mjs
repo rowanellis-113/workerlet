@@ -101,7 +101,7 @@ export function validatePlatformMatrix(inventory, system, node) {
       );
       required.push(name);
     }
-  if (system === 'Linux' || system === 'Windows') {
+  if (['Linux', 'Darwin', 'Windows'].includes(system)) {
     for (const [name, script, valuedFlag, optional] of [
       ['workerd_ws_reference', 'test_workerd_ws_fixtures.mjs', false, true],
       ['websocket_outbound_reference', 'test_websocket_outbound.mjs', false, true],

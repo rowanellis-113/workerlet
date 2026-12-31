@@ -92,10 +92,31 @@ message(STATUS "package smoke: ${WORKERLET_SMOKE_ARCHIVE_NAME} -> "
 # ---- §12.4 step 2a/2b: complete manifest and SBOM identity ------------------
 string(REGEX REPLACE "\\.(tar\\.gz|zip)$" "" WORKERLET_SMOKE_BASENAME
     "${WORKERLET_SMOKE_ARCHIVE_NAME}")
-include("${CMAKE_CURRENT_LIST_DIR}/../cmake/ValidatePackageMetadata.cmake")
-workerlet_validate_package_metadata("${WORKERLET_PACKAGE_ROOT}"
-    "${WORKERLET_SOURCE_DIR}" "${WORKERLET_SMOKE_BASENAME}")
-workerlet_read_verified_package_manifest("${WORKERLET_PACKAGE_ROOT}" WORKERLET_SMOKE_MANIFEST_ENTRIES)
+if(NOT DEFINED WORKERLET_PYTHON3_EXECUTABLE OR NOT WORKERLET_PYTHON3_EXECUTABLE)
+    find_program(WORKERLET_PYTHON3_EXECUTABLE NAMES python3 python REQUIRED)
+endif()
+execute_process(
+    COMMAND "${WORKERLET_PYTHON3_EXECUTABLE}" -B
+        "${WORKERLET_SOURCE_DIR}/tools/package_sbom.py" validate
+        --root "${WORKERLET_PACKAGE_ROOT}"
+        --source "${WORKERLET_SOURCE_DIR}"
+        --basename "${WORKERLET_SMOKE_BASENAME}"
+        --print-asan-runtime
+    RESULT_VARIABLE _sbom_val_rc
+    OUTPUT_VARIABLE WORKERLET_PACKAGE_ASAN_RUNTIME
+    ERROR_VARIABLE _sbom_val_err
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT _sbom_val_rc EQUAL 0)
+    message(FATAL_ERROR "package metadata validation failed:\n${_sbom_val_err}")
+endif()
+file(STRINGS "${WORKERLET_PACKAGE_ROOT}/share/workerlet/FILE-MANIFEST.txt" _raw_manifest_lines)
+set(WORKERLET_SMOKE_MANIFEST_ENTRIES)
+foreach(_mline IN LISTS _raw_manifest_lines)
+    if(NOT _mline STREQUAL "")
+        string(REGEX REPLACE "\t.*$" "" _mrel "${_mline}")
+        list(APPEND WORKERLET_SMOKE_MANIFEST_ENTRIES "${_mrel}")
+    endif()
+endforeach()
 list(LENGTH WORKERLET_SMOKE_MANIFEST_ENTRIES WORKERLET_SMOKE_MANIFEST_COUNT)
 if(WORKERLET_SMOKE_MANIFEST_COUNT LESS 10)
     message(FATAL_ERROR "FILE-MANIFEST.txt has only ${WORKERLET_SMOKE_MANIFEST_COUNT} entries")
@@ -107,7 +128,15 @@ set(WORKERLET_SMOKE_BUILD_INFO
 if(NOT EXISTS "${WORKERLET_SMOKE_BUILD_INFO}")
     message(FATAL_ERROR "package is missing build-info.txt")
 endif()
-workerlet_read_build_info_header("${WORKERLET_PACKAGE_ROOT}" WORKERLET_SMOKE_INFO_LINES)
+file(STRINGS "${WORKERLET_SMOKE_BUILD_INFO}" _raw_info_lines)
+list(POP_FRONT _raw_info_lines _info_schema)
+set(WORKERLET_SMOKE_INFO_LINES)
+foreach(_iline IN LISTS _raw_info_lines)
+    if(_iline MATCHES "^--- ")
+        break()
+    endif()
+    list(APPEND WORKERLET_SMOKE_INFO_LINES "${_iline}")
+endforeach()
 set(WORKERLET_SMOKE_VERSION)
 set(WORKERLET_SMOKE_COMMIT)
 set(WORKERLET_SMOKE_BUILD_ID)

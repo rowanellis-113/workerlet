@@ -392,8 +392,9 @@ int main() {
     test_four_class_heap_snapshot_ledger();
     std::cout << "PASS: [G-P3-ReallocModes] four-class heap snapshot allocator ledger verified"
               << std::endl;
+    return 0;
 #else
     std::cout << "SKIP: QJS_DEBUGGER disabled" << std::endl;
+    return 77;
 #endif
-    return 0;
 }

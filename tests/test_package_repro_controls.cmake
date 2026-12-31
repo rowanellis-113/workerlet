@@ -6,14 +6,12 @@ foreach(required WORKERLET_SOURCE_DIR WORKERLET_WORK_DIR)
     endif()
 endforeach()
 
+if(NOT DEFINED WORKERLET_PYTHON3_EXECUTABLE OR NOT WORKERLET_PYTHON3_EXECUTABLE)
+    find_program(WORKERLET_PYTHON3_EXECUTABLE NAMES python3 python REQUIRED)
+endif()
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef run_id)
 set(run_root "${WORKERLET_WORK_DIR}/run-${run_id}")
 file(MAKE_DIRECTORY "${run_root}")
-set(driver "${run_root}/compare.cmake")
-file(WRITE "${driver}"
-    "cmake_minimum_required(VERSION 3.20)\n"
-    "include(\"${WORKERLET_SOURCE_DIR}/cmake/ComparePackageReproducibility.cmake\")\n"
-    "workerlet_compare_package_trees(\"\${baseline}\" \"\${candidate}\" \"\${differences}\")\n")
 
 function(write_manifest root)
     file(GLOB_RECURSE files "${root}/*")
@@ -166,8 +164,12 @@ foreach(case identical binary-differences header identity sbom missing-file
         endforeach()
         set(expected "duplicate package manifest entry")
     endif()
-    execute_process(COMMAND "${CMAKE_COMMAND}" "-Dbaseline=${baseline}"
-        "-Dcandidate=${candidate}" "-Ddifferences=${differences}" -P "${driver}"
+    execute_process(
+        COMMAND "${WORKERLET_PYTHON3_EXECUTABLE}" -B
+            "${WORKERLET_SOURCE_DIR}/tools/package_sbom.py" compare-reproducibility
+            --baseline "${baseline}"
+            --candidate "${candidate}"
+            --differences "${differences}"
         RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
     file(WRITE "${run_root}/${case}/comparison.log" "${output}${error}")
     set(ok TRUE)

@@ -59,7 +59,7 @@ struct ScriptedWriterState {
     size_t total_sent;
 };
 
-ssize_t scripted_writer(const uint8_t* data, size_t size, void* opaque) {
+ssize_t scripted_writer(const uint8_t*, size_t size, void* opaque) {
     ScriptedWriterState* state = static_cast<ScriptedWriterState*>(opaque);
     if (state->next_stall) {
         state->next_stall = false;
@@ -103,7 +103,8 @@ void test_limit_high_water() {
             logical_high = buffer.logical_size();
         }
     }
-    require(logical_high == 63u * wire_per_frame, "logical queue equals the appended wire bytes");
+    require(logical_high == 63u * wire_per_frame && logical_high <= limit,
+            "logical queue equals the appended wire bytes within limit");
     require(buffer.logical_size() == 63u * wire_per_frame,
             "logical queue at the appended wire bytes");
     require(buffer.storage_size() == 63u * wire_per_frame,

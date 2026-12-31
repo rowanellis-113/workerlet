@@ -1,7 +1,6 @@
 {
   "schema": 1,
   "reviewedDate": "2026-12-30",
-  "sourceBaseline": "94e711ce413c745038b0797500c4471723b79b34",
   "meaning": "The review covers maintained claims and the status of historical material. It does not repeat each command or requalify historical measurements.",
   "counts": {
     "current-reference": 76,
@@ -15,256 +14,181 @@
       "path": "CONTRIBUTING.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "f4edfb79f393faf7a661f5ea64cfb22f3fe4391703fa75b9de588da21efecad5",
       "review": "How to prepare a clean checkout, change an API, check documentation and review a pull request."
     },
     {
       "path": "README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "bec79437e06792a885fd935d3387b4fa5168c9f6364e355dbd8d0aa7ea9a13b8",
-      "review": "Start a worker, configure app permissions and Node.js support, manage versions and interpret the Linux charts.",
-      "lineCount": 487
+      "review": "Start a worker, configure app permissions and Node.js support, manage versions and interpret the Linux charts."
     },
     {
       "path": "ROADMAP.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "ca619e26cf65f1ccea4ac0d7032c59d2793b0dcc787713bdd3512fa0ef3359dc",
-      "review": "Current v0.7 capabilities, proposed v0.8–v1.0 milestones, acceptance criteria and exclusions.",
-      "lineCount": 115
+      "review": "Current v0.7 capabilities, proposed v0.8–v1.0 milestones, acceptance criteria and exclusions."
     },
     {
       "path": "SECURITY.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "1247467f1b5b894ef3d281a55655d1b37a7f4c11ce7316a8a8faa32964e5cba2",
-      "review": "Private reporting, supported branches and deployment responsibilities for native strict mode and managed Linux hosting.",
-      "lineCount": 49
+      "review": "Private reporting, supported branches and deployment responsibilities for native strict mode and managed Linux hosting."
     },
     {
       "path": "bench/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "744fd4cdf8aff5ee956d475fb26c8e9aea52eedcf2eeaae855d1d26a845738f2",
-      "review": "Local benchmark entry points, including separate commands for independent applications and replicas of one application.",
-      "lineCount": 154
+      "review": "Local benchmark entry points, including separate commands for independent applications and replicas of one application."
     },
     {
       "path": "bench/SPEC.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "0ea18728526f0f43ebbc44bf56804287458ff922403a31a666e9cc427dbe7251",
-      "review": "Compare the schema 5 workloads, sampling rules and historical benchmark records.",
-      "lineCount": 388
+      "review": "Compare the schema 5 workloads, sampling rules and historical benchmark records."
     },
     {
       "path": "bench/app-density.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "7b9e6667ac27b767ece938d59c0fe80a5c447da90d25fd60b1897d72d6d62cb5",
-      "review": "Linux setup, the four workload families, staged requests and offline replay. Separates fixed-count PSS observations from the 2 GiB linear estimate.",
-      "lineCount": 150
+      "review": "Linux setup, the four workload families, staged requests and offline replay. Separates fixed-count PSS observations from the 2 GiB linear estimate."
     },
     {
       "path": "bench/perf-evidence.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "8dffcd46a2cff388188e17acbe1f1271ee6c5ed7fba02f626d9bbf09bc1ff4a1",
-      "review": "Collect and replay schema 5 Linux results. Track stream tests separately from the three release archives.",
-      "lineCount": 442
+      "review": "Collect and replay schema 5 Linux results. Track stream tests separately from the three release archives."
     },
     {
       "path": "docs/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "85c2cfc4ef3af8f6ac7ee1198856f1295661e4bcc37e8469324a47262163e162",
       "review": "Find the app, operator and Binding setup paths for workerlet 0.7."
     },
     {
       "path": "docs/design/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "12757ed8c55569e5f33ca4d66b5eda0d167ff9bb745289af81253baf9635a506",
       "review": "Where to find runtime, Host, Binding and debugger design decisions."
     },
     {
       "path": "docs/design/bindings/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "f222bed5ba7a26b202e13f418de98d6e97139f99beca167dc0c0ca00e20df573",
       "review": "How Binding packages, RPC and acceptance tests fit together."
     },
     {
       "path": "docs/design/bindings/architecture-and-sandbox.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "827f7eba5d597791ac90aa68c63b75aea1eaed81177f9c11feadba38fd0626b6",
       "review": "What a trusted package can access, how it runs and how the Host identifies each generation."
     },
     {
       "path": "docs/design/bindings/implementation-gates.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "feefa928d8dc5e1133159b8a596d8e7a5853c1ef09ce33e9d837d8690a2e7112",
       "review": "Which permanent tests check each Binding package, sandbox and lifecycle requirement."
     },
     {
       "path": "docs/design/bindings/rpc-v2.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "67c19f6469d0f2753236296e67b093b1ff3121abb42ed1e6ed768218ef3e0775",
-      "review": "How Binding RPC schedules calls, limits resources, proxies HTTP objects and disposes remote handles.",
-      "lineCount": 180
+      "review": "How Binding RPC schedules calls, limits resources, proxies HTTP objects and disposes remote handles."
     },
     {
       "path": "docs/design/debugger/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "060857849573de31e9e4ac4846f3e06f99f54faf1bd82595fb455a62570a2db8",
       "review": "Where to find debugger launch instructions, CDP behavior and implementation notes."
     },
     {
       "path": "docs/design/debugger/single-worker-cdp.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "161e1dc649e101dbc8a0725083728e38bca52065f4ebdeafe849bd1e1a65ee84",
-      "review": "Local inspector startup, CDP routing and session lifetime for one worker.",
-      "lineCount": 142
+      "review": "Local inspector startup, CDP routing and session lifetime for one worker."
     },
     {
       "path": "docs/design/host/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "213a4c70ddd113cc36c4e4e24d998920e1ec606b4f547d22f5ce4b1c75036489",
       "review": "Where to find Host ownership, schema, pool sizing and OS resource limits."
     },
     {
       "path": "docs/design/host/config-v2-schema.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "124a25a7014c06c51304e3619195ef044a269765c40eada79c29b824578e6d3b",
       "review": "Host v3 and app v4 fields, isolation blocks, defaults, limits and examples."
     },
     {
       "path": "docs/design/host/elastic-pools.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "6bd607489fe7d25b24ba879e0a4e612493571ef3415c6ddac2bc3f0a40803ac8",
-      "review": "Pool growth, idle reclamation, tenant budgets and worker selection under memory pressure.",
-      "lineCount": 114
+      "review": "Pool growth, idle reclamation, tenant budgets and worker selection under memory pressure."
     },
     {
       "path": "docs/design/host/host-architecture.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "9d3dd0f1e6a8027565bbc501783c1d26443d89d14119f8ca057fd44f66a22379",
       "review": "How the Host stages generations and distinguishes service readiness from successful deployment.",
-      "archivedSource": "docs/history/archives/2026-11-17/host-technical-design-review.md.txt",
-      "lineCount": 131
+      "archivedSource": "docs/history/archives/2026-11-17/host-technical-design-review.md.txt"
     },
     {
       "path": "docs/design/host/platform-resource-limits.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "f04dc1985e8d04de57ff9d866dc99a0ca12014b2155e82f70b6b890e96e91809",
       "review": "How worker memory, heap and file descriptor ceilings map to each operating system."
     },
     {
       "path": "docs/design/runtime/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "fcd46aab7b30594a103befee1fd291cf1e37d66ecf2b0f2237fcd29f5c6f50f0",
       "review": "Where to find startup behavior, engine updates, module workers and Web and Node.js APIs."
     },
     {
       "path": "docs/design/runtime/engine-foundation-upgrade.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "85471f458754c74442e812521b112431ac28a7c326e458ad569ef47873e9e474",
-      "review": "Pinned txiki.js and QuickJS-Turbo inputs, QBC v2 loading, GC behavior and upgrade checks.",
-      "lineCount": 101
+      "review": "Pinned txiki.js and QuickJS-Turbo inputs, QBC v2 loading, GC behavior and upgrade checks."
     },
     {
       "path": "docs/design/runtime/module-worker-runtime.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "2522050d694cfd5a1f1ad0525be11e5fd97fdd0b80021ae54275600231fa1000",
-      "review": "Module Worker arguments, lifetime and C ABI negotiation.",
-      "lineCount": 173
+      "review": "Module Worker arguments, lifetime and C ABI negotiation."
     },
     {
       "path": "docs/design/runtime/nodejs-compat.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "1481e8aae288cfbc6ee9f640440a54d71cfc919d0b33ee8b22f981bc81f3cdc7",
       "review": "Built-in lookup, request lifetime, Node timers, compression quotas and cryptographic operations."
     },
     {
       "path": "docs/design/runtime/runtime-architecture.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "f9697826b40849c60911ad91660bea23944c77be85c2b477a83c61e7adbdc2bc",
       "review": "Worker startup, QBC v2 loading, runtime ownership and platform controls."
     },
     {
       "path": "docs/design/runtime/web-api-standards.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "9845940e8e69c2200ffa2f697c667316ad9b159b71b66ca9932d49e25cc115a9",
       "review": "WebSocket, Fetch, URL, messaging and event semantics with current implementation paths."
     },
     {
       "path": "docs/design/runtime/web-platform-core.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "8f48e12a2901a1bf715c9a4a76d91ce5499255bcc2803d8c29a8f22de7a15e6b",
-      "review": "Request-local timers, User Timing, body and form conversions, console formatting and dynamic code policy.",
-      "lineCount": 83
+      "review": "Request-local timers, User Timing, body and form conversions, console formatting and dynamic code policy."
     },
     {
       "path": "docs/design/runtime/worker-sunk-cross-platform-sandbox.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "3243ec85312004d414cba5b10416642818ba9433d2cb97ddd48e5c3a3a606ea1",
-      "review": "Native worker launch modes, strict sandbox controls, compiler lifetime and SDK responsibilities.",
-      "lineCount": 103
+      "review": "Native worker launch modes, strict sandbox controls, compiler lifetime and SDK responsibilities."
     },
     {
       "path": "docs/evidence/v0.3.0/2026-11-12-byob-density/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "8ea72cc8bcb472f65aa3ed7c47ca8f1c5babbcecac479f7aedf7a474277351fe",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "d0933d8321260b280c6c6491e166b53df0bf0c10629cb8ecf80e6ec8fd20204e"
     },
@@ -272,17 +196,13 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-cold-settle-and-perf/prepared-current-qualification.txt",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
       "sourceSha256": "be489cd664e0cfd1cb9ee7b97b376b7241d85a4237c81f0d38600865dbeffb6d",
-      "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
-      "sha256": "04b0eb48c0cf6e17ed621267a6610410c094e0d0a96a087b399dc5ee52a20d77"
+      "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1."
     },
     {
       "path": "docs/evidence/v0.3.0/2026-11-12-cold-settle-and-perf/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "775ff09480f8f9ad757c107f94d040ce190c355466b7f69fcd64edce81149471",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "f06a63ca4cb62ce9462a16f4864de8e2d89bbde68bb11a5e5dee58015a1e6014"
     },
@@ -290,8 +210,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-darwin-ci-r2/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "def8252f67c9b79c1dc6992f273615379f13c6da645298f17ca5b0af21f4a8be",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "7e3da91b9c1d70f27ddab27092cfe1ab407d6d9ce68c3f262b911f2814fc7e41"
     },
@@ -299,8 +217,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-darwin-ci/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "def8252f67c9b79c1dc6992f273615379f13c6da645298f17ca5b0af21f4a8be",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "7e3da91b9c1d70f27ddab27092cfe1ab407d6d9ce68c3f262b911f2814fc7e41"
     },
@@ -308,8 +224,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-density-platform-controls/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "fa2a32b3c21453f10551b4dce0541595defa2b392fcce2fd1b160d6bb098f5a3",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "31f619b8c212a2ea1cdbe70363ae8b0f1c3a6bc1537bc3c6e99e7ca2c26a4413"
     },
@@ -317,8 +231,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-documentation-archive-and-native-pressure/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "3a342354a6447f91484699853eeed53fb743144d13810123ed62b487a6631b23",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "9f01e99fb960606bcfe38ceb153e1284c3c951cd197e4266ec24f731d1969e4b"
     },
@@ -326,8 +238,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-fixture-bytes/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "81fcecd299d8ded34db5108a91692d2a53f843fef908aca7ed80995e604db497",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "1b7ebeeaa1f6335a40dbc530446024cf384972f5b511a8cd20534092e3521e0a"
     },
@@ -335,8 +245,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-forced-reap-integration/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "42333578fed0e11fd8a771a8ecdcc6bfd9bfe978aee26a7e8e7526cc05e5d521",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "fc374a498be76f4e66cc1a234ab42192e3db2bc580bc689df215bdd3ce6b7908"
     },
@@ -344,8 +252,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-forced-reap-review/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "5e6499f74cd66cc6fa55109b95f319446d17e4efac362c9efc3dae084d8e5242",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "b02894eba22ad86378170eb45aed2f9d189ca48cda2b48f25e87f4f16630f69a"
     },
@@ -353,8 +259,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-fuzz-setup-recovery/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "dca18cbb1077b08ac098f0bf30b7425b1fc513efde741aee378423083a72bab0",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "cece3fe618bf609b561b60ff0597cecd3ceaad17dcdf91b2722a11990bedc6de"
     },
@@ -362,8 +266,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-hosted-native-terminals/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "4c995013a3d6ed363ce0e57bb91310196467bbcaecc5a693c0cbc9a273568a59",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "1c8dac4058f388a36ace22383f11f8d67d8f50ad9f9f65f676f680d75796663b"
     },
@@ -371,8 +273,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-linux-terminal-writer-pressure/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "9111079457c810aa67fade7d4888a185301438faeb9609aa5877c3da1e62534f",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "a555f631f6ddeba16e2b2a6a93abc67d5dab94775d63f3616952a0a6d3cc8f13"
     },
@@ -380,8 +280,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-model-head-boundary/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "3fed88b191ef33da5ba9f4d73a7d2f543d9e5b0a0d55aca112d9d92e8863a870",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "5e9a43a7692378947ccd1c366f9f9e05dd3c4d55e6c885dd3120d57e4688a9c1"
     },
@@ -389,8 +287,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-native-close-recovery/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "d6ca5d5825eb3cd0d405a1bb9e8e984047ca804d342eef28040eb00c76d38af7",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "dbbe0494ee60278d33617b32b656d3c431df7db37ef040ceab22f827e0dd89fb"
     },
@@ -398,8 +294,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-native-poll-interest/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "4c99bdb7f65b82f28ec547c2714d6981d236603c3137979a809bc3eb5d935d7d",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "acb6993cbf2651a0bcd1c1cef4ac85238d302a333e43d202f8c701964e81e787"
     },
@@ -407,8 +301,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-native-request-targets/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "f2c34d2d8eb296a95bcdf06d5741412b7b45f7425c4f7d312ff9ed3c5862b852",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "3acce1fa81a3ccacae4a8ba7aa282fc2c4a0ce58eae31f386dc3fb63dfc18fc3"
     },
@@ -416,8 +308,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-native-terminal-review/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "bec7d9373a946175775c9a4e087854ad54b548c6d406c393e1cc08c631fc483a",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "a3df2513f572a7835613fa073a769672868f4be401263162885a3881f76acc61"
     },
@@ -425,8 +315,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-owner-hosted/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "74bf87c2a93a750ce2eb847916be3c6bc0e09caa7cc2dc2702990261da2323f6",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "9ac39c8a582bcc710d893e317f23900bb456c639ca77993b3287ab85d87cb97c"
     },
@@ -434,8 +322,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-pressure-dns/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "c5f2b5ea060fde059d653ccf26b1c38b8dfbb070b0cf33d29e4bd877554252ac",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "5b9ea9e5fe10ff317b82f113cb0fab8c25296fb80c7188614e3fd1c8f3df71c1"
     },
@@ -443,8 +329,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-producer-locks/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "5c053d024ac0e036c965eda1f8245785ebf656b225a4589e5d5b013d455dc75b",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "251895fc32e38b54fbeab8d74d4756bd6c8302fd1e6a37784f24dbabf227ad4d"
     },
@@ -452,8 +336,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-queued-http-handshake/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "519530e82820ee288035e42e6f3ee40e03dd5400ddfef7839cf7022430625ac9",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "2f62cb9a6f9bcc0ebaddbf15bdf700b7b4d0f6b70634030d6e61128d53c86844"
     },
@@ -461,8 +343,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-session-anchor/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "5bbcca3ee27d2bd81e74107d4a89f97f4e90348938c8b7e9fb7dcbbbe0568960",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "335a79c5cf2ffe9cf475369400cf036026d2e8ff1ec920b429b8f91732852dee"
     },
@@ -470,8 +350,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-12-startup-and-archive/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "f098560a2ebfec752ff8fdb7602e99c71cf832aa471b8c5acebf4af7dee9fe6f",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "4e90673c1d5116a374eefdde921d66ad8b2972e22ffcbcc4b70776232e4300e6"
     },
@@ -479,8 +357,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-13-checkout-and-density-capacity-review/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "32c0411feec7c20593df11a28281bc7f8754d655e6ef49504ba2a75eb47de4e2",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "25bbd073c9fdc2496857198bbf9ab94d9f2d971077d21de1d9f1f54d52bf9fbf"
     },
@@ -488,17 +364,13 @@
       "path": "docs/evidence/v0.3.0/2026-11-13-ci-resumption/qualification-before-native11-user-reference.md.txt",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
       "sourceSha256": "3d903b81630b73646efb012bfc762ad3a2228bd62a1e9ccbf53fdd781a4d2157",
-      "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
-      "sha256": "b90004ecaff353fc993ab781a92e697cd1ac13083def43c8f71508478e94089a"
+      "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1."
     },
     {
       "path": "docs/evidence/v0.3.0/2026-11-13-ci-resumption/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "8ce2e62abde1f6070c2bcb2e4dafec7801aeff2cc4d524f3b99613be1b45d5da",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "6c58260456acae6cf2bda5c091b3624faf3d7fa8e6cb571de548bb70a27378e8"
     },
@@ -506,8 +378,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-13-current-platform-matrices/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "118890bc86b258b0a129af32de240a394a7c120a4b32956218893a8409f2bdfb",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "353879acb0868841670d5e5dea9138557a2c3895081528f4c6667a73f5dd3309"
     },
@@ -515,8 +385,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-13-final17-platform-and-frame-review/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "b67e0ffa15c13ae18fa9f35f58c7ab4ebb5dd56157fb6d392b540095ea346cd4",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "92fff4dff751d1b1a04bdb4bf56032582e10c197108d2380e92300fc72b57192"
     },
@@ -524,8 +392,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-13-frame-optimized-and-directory-review/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "bddf477159d7cbb03fc5caab17e8c8e4326305d693b066684f557b375766c888",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "89aa69d6f0960e515c2c5e8d6cd16921bba264aebae48c38aa1854220cfe0a6c"
     },
@@ -533,8 +399,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-13-listener-and-tsan-review/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "333c5331348f43154e9323aa86e84ff140971e7afddf086e0c2bd9978972fa89",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "de04ddd75ea13ce3b9a71a4be9fbd4a4cec794873aec46eccb5a6b3add256ebf"
     },
@@ -542,8 +406,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-13-managed-directory-and-density-correctness/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "538da439e11293c1b20121bd9d9d935857dde18783c086108edeb66e0e5da2c5",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "29ec9a6585900df6947c0b1772bd938b1ddb565606460848f599e9485b0ccf80"
     },
@@ -551,8 +413,6 @@
       "path": "docs/evidence/v0.3.0/2026-11-13-native-prerequisite-and-density-review/qualification-before.md",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "b2de73f175bd14f1348c56cb5d136b0db3fa47229a225c91153aa69c490e62a9",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "0eccffd02cb1b22d2e859700aeb6b49d843c56f8754fb6fe446cc7ee1852ffae"
     },
@@ -560,83 +420,60 @@
       "path": "docs/evidence/v0.6.2/2026-12-18-compiler-review.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "6fc7f9e3b96fa38b31a80e872344a1ca758bd4cf4c02de085ea58787c5147989",
       "review": "Local baseline comparison, permanent assertions, contract counts and outstanding release evidence."
     },
     {
       "path": "docs/guides/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "7cfcccaa41b564ab08cbb66dad98ece6a7b63543c8d47d92104ef6aa93021af6",
       "review": "Guides grouped by application, integration and development task."
     },
     {
       "path": "docs/guides/build-from-source.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "b1d16fb15730ed6e83f154ddb57b92f33b63f28482154148e58d28df58a15bd0",
-      "review": "Build the v0.7.3 tag or check out the specific revision used for Linux performance measurements.",
-      "lineCount": 299
+      "review": "Build the v0.7.3 tag or check out the specific revision used for Linux performance measurements."
     },
     {
       "path": "docs/guides/build-on-windows.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "28a9636e8df8ef23d21cea28130c9e3d73cd36fa0395efbcc455540fc0636259",
       "review": "Native Windows build, static dependencies, process and permission checks and platform-specific tests."
     },
     {
       "path": "docs/guides/configure-application.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "0a4d7333ca4cffca798cd9cb3aac6e3259b06eaa49d8499e9985607975337029",
       "review": "Configure app v4 and Host v3, authorize resources and connect installed Binding v2 packages."
     },
     {
       "path": "docs/guides/deploy-managed.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "8e44dfe8599f73589d6d10569ed7fa40d39d86eeab88638eeb16ccae9f1d74af",
       "review": "Prepare a private data directory, deploy two versions, roll back and verify persistent retirement on a managed Host."
     },
     {
       "path": "docs/guides/format-source.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "review": "How to install the pinned formatters, run the checks and preserve exact-byte fixtures.",
-      "sha256": "5c3d310a29afb34110ea84a81af4884fbee9157403c4e2824e3abc9fa40e1d28"
+      "review": "How to install the pinned formatters, run the checks and preserve exact-byte fixtures."
     },
     {
       "path": "docs/guides/install-packages.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "ffb0f003f7ba5addb53220d0f0024c5b997f5b0aa56e786ead67ae93a957e5d6",
-      "review": "Install and verify v0.7.3 archives and select the matching Docker images for applications or benchmarks.",
-      "lineCount": 131
+      "review": "Install and verify v0.7.3 archives and select the matching Docker images for applications or benchmarks."
     },
     {
       "path": "docs/guides/run-application.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "2dfe37871d6e5d957f98dae041a18dbbb507d22477c1d682dc5af54cc5255eb0",
-      "review": "How to start a local Host, check readiness, send a request, enable strict mode and attach DevTools.",
-      "lineCount": 151
+      "review": "How to start a local Host, check readiness, send a request, enable strict mode and attach DevTools."
     },
     {
       "path": "docs/guides/run-tests.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "271cf7b0edd5cdb1d6e83c2930fcde5b8f98685f7fb8fe678ae74b9e653f5df5",
       "review": "Run documentation, stream, WebSocket, Node.js and platform checks. Distinguish delivery tests from the timed SSE measurement.",
       "archivedSource": "docs/history/archives/2026-11-17/testing.md.txt"
     },
@@ -644,42 +481,30 @@
       "path": "docs/guides/use-binding-rpc-v2.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "e33c9a74584e02251dd33d19c18e00e56c4a899d6977b28d53d7d910029b285c",
-      "review": "How to run the Web Crypto signer, pass deadlines, handle cancellation, transfer streams and use remote handles.",
-      "lineCount": 355
+      "review": "How to run the Web Crypto signer, pass deadlines, handle cancellation, transfer streams and use remote handles."
     },
     {
       "path": "docs/guides/use-nodejs-compat.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "8a7ecc6f0489de00e10587d6e452516f88c9a0eec2caf86979b3de3ad9adcc00",
       "review": "Use v0.7.3 to run Base64 and Brotli examples, select flags and bundle npm dependencies."
     },
     {
       "path": "docs/guides/use-websockets.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "21433fc2e83118bb8021e71455aea594ccbd705eb2073c45dd6d965ec8a37012",
-      "review": "How to accept, send and close WebSocket connections and grant outbound access.",
-      "lineCount": 158
+      "review": "How to accept, send and close WebSocket connections and grant outbound access."
     },
     {
       "path": "docs/history/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "8b1387993873d138d5f1e9514f7e6aaafd3844f0b1a959f4c2dbf3e5069e37bb",
       "review": "Versioned reviews, publication artifacts, journal provenance, and English translations of the v0.3.0 evidence records."
     },
     {
       "path": "docs/history/archives/2026-11-17/fetchrpc-v4.md.txt",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "9ae395d526c4aa3f74beba360f38fab07294d9169b9588b0fb682ed0845eb0d7",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "a522afeca477558afee0e62992bd40e825c80530da1f79df241cfbac4129d2c3"
     },
@@ -695,8 +520,6 @@
       "path": "docs/history/archives/2026-11-17/performance-benchmarks.md.txt",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "a709abbb02f50ed935cc2722e7be56e2ee23143d6622827332be5dbd85d44ad3",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "c5a0151ea14ed83eb6515b7c9cb068cdd42cc5648c01d79b1bd98b6d8278e4a8"
     },
@@ -704,8 +527,6 @@
       "path": "docs/history/archives/2026-11-17/testing.md.txt",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "82b1e0d34cc8b50e2b6eec55ef31fd7dfd5e65274dbe361787865218bf07850f",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "c832f4ed9f87939202c5048099bb96efad957e031e57591fa4ce09e29225f5a4"
     },
@@ -713,8 +534,6 @@
       "path": "docs/history/archives/2026-11-17/v0.3.0-current-qualification.md.txt",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "e68067e516c21f1ed536749c29094e35e772efc0c9abda2711d07a022554ed88",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "81c1ebb6521e4ae49cfc59e9bb4678b17d3ad62aec98df1a12140719bb5fc1c6"
     },
@@ -722,8 +541,6 @@
       "path": "docs/history/archives/2026-11-17/workerd-websocket-semantics.md.txt",
       "kind": "historical-translation",
       "reviewed": true,
-      "hashMode": "exact-bytes",
-      "sha256": "c1aa3184ad7c96dd1d9d19df27e5ee6eadc12400428f663e88918c3b63bebd94",
       "review": "English text at the original path. The source digest identifies the exact historical capture in v0.3.1-beta.1.",
       "sourceSha256": "f4e6b1535e714ecc80398a0bc3dbed3df77f0e5d3e3841968cdc93d931f0ca1f"
     },
@@ -731,80 +548,60 @@
       "path": "docs/history/bindings-v1/security-remediation-plan.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "045a82215bb319bf42ebfc1578dbce2221bdc539124a97da69ea54cf784c8007",
       "review": "Dated plan/review disposition checked; prominent current-context banner added. Original body/counts/failures/pending tasks are historical, not requalified."
     },
     {
       "path": "docs/history/v0.3.0/combined-review.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "bdb74d3037444e7d0b1bd8335b04b56cacd627b3fc81805a459a42e2b3d4f2b2",
       "review": "Dated plan/review disposition checked; prominent current-context banner added. Original body/counts/failures/pending tasks are historical, not requalified."
     },
     {
       "path": "docs/history/v0.3.0/continuation-handoff.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "3d97a35a8418933bca2fa03f303e9183748c5babf570087c45ef381c033e16e6",
       "review": "Dated plan/review disposition checked; prominent current-context banner added. Original body/counts/failures/pending tasks are historical, not requalified."
     },
     {
       "path": "docs/history/v0.3.0/delivery-plan.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "f74ae06daa5baf9aa8f68abf86d658765ea92bf658214af7c94b03eb4c0be6ca",
       "review": "Dated plan/review disposition checked; prominent current-context banner added. Original body/counts/failures/pending tasks are historical, not requalified."
     },
     {
       "path": "docs/history/v0.3.0/fetchrpc-v4-plan.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "2dd5f91eaabee8bc0c913631166623b6f26cd57b17bab8d713c62e92f51a174b",
       "review": "Dated plan/review disposition checked; prominent current-context banner added. Original body/counts/failures/pending tasks are historical, not requalified."
     },
     {
       "path": "docs/history/v0.3.0/fix-review.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "905111ef1df34b12104dbc0a0e0346e9b2a08995be1e3276abfada9c83ced93c",
       "review": "Dated plan/review disposition checked; prominent current-context banner added. Original body/counts/failures/pending tasks are historical, not requalified."
     },
     {
       "path": "docs/history/v0.3.0/implementation-design.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "16846bafef3d680aab3bf1fd99a713d91916f6997350fc4e4cc5252e74106e3c",
       "review": "Dated plan/review disposition checked; prominent current-context banner added. Original body/counts/failures/pending tasks are historical, not requalified."
     },
     {
       "path": "docs/history/v0.3.0/native-fetch-plan.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "b2de68abec9c08bf8de1f88a46aa0d465ade59b3d51d313b3bc928ff11256504",
       "review": "Dated plan/review disposition checked; prominent current-context banner added. Original body/counts/failures/pending tasks are historical, not requalified."
     },
     {
       "path": "docs/history/v0.3.0/next-steps-handoff.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "c8c0240321ca10f6420142f82d5e9ebb11cc97dfffb5cb664e62461c0a3f136e",
       "review": "Dated plan/review disposition checked; prominent current-context banner added. Original body/counts/failures/pending tasks are historical, not requalified."
     },
     {
       "path": "docs/history/v0.3.0/release-qualification.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "90687d73dbdef63521bf3e47028681a78c2f15094058647c1ad6af49cf3fe914",
       "review": "Published beta.5 source, CI attempt ledger, verified packages, prior unpublished beta.4 and retained historical records; no standards or performance inheritance.",
       "archivedSource": "docs/history/archives/2026-11-17/v0.3.0-current-qualification.md.txt"
     },
@@ -812,203 +609,151 @@
       "path": "docs/history/v0.3.0/review-brief.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "dab77b609c25f87b6fe302bfb3acdaef106a2439653e7fe06e6dd74ad064a12e",
       "review": "Dated plan/review disposition checked; prominent current-context banner added. Original body/counts/failures/pending tasks are historical, not requalified."
     },
     {
       "path": "docs/history/v0.3.0/rounds-5-7-review.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "53d2b7e0bbb59660d603effcc9391656830a6c150896adfbd918903a0c6a4a4a",
       "review": "Dated plan/review disposition checked; prominent current-context banner added. Original body/counts/failures/pending tasks are historical, not requalified."
     },
     {
       "path": "docs/history/v0.3.0/takeover-review.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "86ff7150c681cc73877a4048ec981d0e3f188291e6066abe4bff4fb100988343",
       "review": "Dated plan/review disposition checked; prominent current-context banner added. Original body/counts/failures/pending tasks are historical, not requalified."
     },
     {
       "path": "docs/history/v0.3.0/test-coverage-review.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "3ca3a89326fbea87ca8ad29c9514c3247bd393aec633326db957a87479e07ee5",
       "review": "Dated plan/review disposition checked; prominent current-context banner added. Original body/counts/failures/pending tasks are historical, not requalified."
     },
     {
       "path": "docs/history/v0.3.2/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "f9e1e666c875818a3afd26064ed2e63229566282f7938c91e5b396d347be2477",
       "review": "Version-scoped overview of three design fixes, observed regression results, remaining release gates and independent probes."
     },
     {
       "path": "docs/history/v0.3.2/design-review.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "c662e53fe2989fdcd94627fbe6b6c7eefd2865251673f29ffa388ebaf529762d",
       "review": "Design milestones A–C assessed against production paths, two reproducible policy counterexamples, Windows and Linux CTest, cgroup telemetry, and a same-artifact scale-to-zero run."
     },
     {
       "path": "docs/history/v0.3.2/regression-review.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "38b16098962e54d648ce5996fca33103a3814c70c776887f26c2577604167ca3",
       "review": "Independent recheck of the 85b9e1e working tree, including both platforms, sanitizer suites, release-blocking floor recovery, executor lifecycle and Web API counterexamples."
     },
     {
       "path": "docs/history/v0.3.2/review-brief.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "02529f256972c94a5b48c2222b74e7a94d7281f06b83c9b3d0c6a04ff6b69940",
       "review": "Historical reviewer instructions and original scoped claims for the v0.3.2 follow-up campaign."
     },
     {
       "path": "docs/history/v0.3.2/runtime-followup.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "56e6c920ee0cfa3b78f2227d17c1a3f8176eda56bc54186180c323904d00f9a3",
       "review": "Independent follow-up on the 85b9e1e worktree covering the thirteen prior findings, reproduced pool and Web API defects, targeted test evidence and open release gates."
     },
     {
       "path": "docs/history/v0.3.2/runtime-review.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "0c71d3a99821669cbe1d4942587c167ad23c38f37ba111151dbdabeadaf9fa1c",
       "review": "Engineering review of a7fd47e..e44d6ad with release blockers, verified accounting and policy counterexamples, scoped test results, and regression coverage gaps."
     },
     {
       "path": "docs/history/v0.4.2/implement-platform-and-web-api-fixes.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "4d4d4de8812269ea1a053e71fd2421d2d574ed6a949af282e7b4ac68ecdfeb9b",
       "review": "Historical v0.4.2 maintainer verification runbook for cross-platform worker resource limits and Web API standards fixes (archived from docs/guides/maintainers/)."
     },
     {
       "path": "docs/history/v0.4.3/execution-plan.md",
       "kind": "historical-plan-or-journal",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "e0414e577e45bfeb39fa18d8a3f0ec7db55c038bbe73389e418181d08e8d2bf9",
       "review": "Historical v0.4.3 execution plan, R1-R6 public API sign-off reviews, 54-file Fetch WPT classification, and long-stream memory verification records (archived from docs/guides/maintainers/)."
     },
     {
       "path": "docs/reference/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "dd31fefd1717def85bc9dc1d52c9f8bbd1996766323369cd09ef0270068ab562",
       "review": "Where to find API, Host, protocol, platform, permission and benchmark references."
     },
     {
       "path": "docs/reference/benchmarks.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "b29b467972eb5df6f33b283e647c476143eebf71ab6e0424e5ec21388168b7f8",
       "review": "Compare v0.7.3 Linux startup, memory and HTTP results, independent apps, SSE and WebSocket tests and separate module and size tests.",
-      "archivedSource": "docs/history/archives/2026-11-17/performance-benchmarks.md.txt",
-      "lineCount": 408
+      "archivedSource": "docs/history/archives/2026-11-17/performance-benchmarks.md.txt"
     },
     {
       "path": "docs/reference/embedding-api.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "35ffd04594a7bcf9808fdfc6fbf3bb3503a0b2bfb62442f30a6584e9d1ef9796",
-      "review": "C ABI v8 startup, request and event lifetimes, cancellation, resource limits and self-spawn options.",
-      "lineCount": 539
+      "review": "C ABI v8 startup, request and event lifetimes, cancellation, resource limits and self-spawn options."
     },
     {
       "path": "docs/reference/frameworks/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "b65f36f9c2199183be5e648dc39df0b5bd12baf15ab82e9355e4e65f14fcf505",
       "review": "The framework fixture matrix, pinned dependencies, focused tests and limits of each comparison."
     },
     {
       "path": "docs/reference/frameworks/elysia.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "bc002d74fc22d554cc3618789f12230cc4a7b5aa33d42d4c50434715227dec61",
       "review": "Elysia build settings, dynamic code requirements, plugin coverage and exclusions."
     },
     {
       "path": "docs/reference/frameworks/h3-v2.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "8544ca6a4f89c3423d5be32c8bddf1fd67e367e511faa5c45f20bbc9555b99dd",
       "review": "The H3 v2 Fetch handler, HTTP and streaming comparisons and excluded server adapters."
     },
     {
       "path": "docs/reference/frameworks/hono.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "f82228a4f6676c3773002ca7af1a15b847e84c045a87064b7685fcb9d480fcb0",
       "review": "Hono routing and response contracts, with separate functional tests and throughput measurements."
     },
     {
       "path": "docs/reference/frameworks/itty-router.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "5f10ae4a856d377cd8c51a1500a69b8da1598000904bf776b8a6881a1886fc3c",
       "review": "The itty-router entry point, pinned bundle and worker comparison tests."
     },
     {
       "path": "docs/reference/host-configuration.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "27c00c2cb6f288612e41d1cf7d7548637d6d7171b03353d577752477ba39d1c5",
       "review": "Compare the local and managed CLI, configure private storage, track deployments and interpret Admin responses."
     },
     {
       "path": "docs/reference/platform-support.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "3e722a96db46c352cad0f7ddf168140ca4319b15a697cf5c6cfdcf0c222a6ff6",
       "review": "Compare managed deployment, strict controls and resource accounting across Linux, macOS and Windows."
     },
     {
       "path": "docs/reference/protocol/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "63d004e5646b2043eeaa54965f408b7b51da2cc0106636e9567e508d4d03f748",
       "review": "Where to find FetchRPC framing, duplex channels and WebSocket behavior."
     },
     {
       "path": "docs/reference/protocol/fetchrpc-v4-channels.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "f0acbcc5e17a918cd8de58e583bfca28ec638965cd56bb1b93eb82fffa051da6",
       "review": "Duplex channel IDs, sequence rules, credits, frame layout and close behavior."
     },
     {
       "path": "docs/reference/protocol/fetchrpc-v4.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "474a2cb380471fdd9a7c137da723a854db6090497d6276119dd6cf14ec1e1571",
       "review": "FetchRPC v4 framing, HELLO negotiation, compatibility bits and upgrade metadata.",
       "archivedSource": "docs/history/archives/2026-11-17/fetchrpc-v4.md.txt"
     },
@@ -1016,334 +761,247 @@
       "path": "docs/reference/protocol/websocket-semantics.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "c05d82e84b86b21c7bfc837d4e019c3e9c170b8006bd0544baaff340426786e8",
       "review": "WebSocket state, message ownership, outbound connections and close behavior.",
-      "archivedSource": "docs/history/archives/2026-11-17/workerd-websocket-semantics.md.txt",
-      "lineCount": 233
+      "archivedSource": "docs/history/archives/2026-11-17/workerd-websocket-semantics.md.txt"
     },
     {
       "path": "docs/reference/release-status.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "6cf0d408140e8c77a6e67b7d516ef715812a142b893a2ebc9d4071bb509e1a31",
-      "review": "Install the v0.7.3 SDK, verify its version and distinguish the measured builds from release packages.",
-      "lineCount": 56
+      "review": "Install the v0.7.3 SDK, verify its version and distinguish the measured builds from release packages."
     },
     {
       "path": "docs/reference/runtime-behavior.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "dfa8536fbc9b8b71b237e04dd398199cb2fbf5ce6b9291657d09bc3c2fbaadfd",
       "review": "Observable behavior and checks for stream lifetime, Upgrade, compression and iterator storage."
     },
     {
       "path": "docs/reference/security/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "74c18567b1ed2c58bfc8ee0faa4cc5469e2d9f374b131e320ff6027133503b4e",
       "review": "Where to find sandbox requirements, Host policy, application permissions and Binding grants."
     },
     {
       "path": "docs/reference/security/binding-permissions.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "a5cc72e63f561168808346958d86c0fd223b5eae08d27242d516b4b37d03aaaa",
-      "review": "What a trusted Binding can request, which operations need grants and how resource limits apply.",
-      "lineCount": 468
+      "review": "What a trusted Binding can request, which operations need grants and how resource limits apply."
     },
     {
       "path": "docs/reference/security/capability-policy.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "a81a0c064d577f1f4708bdd056a01151c1c060c11912c003c9751c23b7f430f8",
       "review": "How the Host checks module imports, operations, network access and audit events."
     },
     {
       "path": "docs/reference/security/linux-sandbox.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "3eea47827fb0e9c7a76e42fe4d3aeda9cdf620b18234fefd91f1f67632c3fa7e",
       "review": "Linux prerequisites, READY flags, network rules and the limits of development mode."
     },
     {
       "path": "docs/reference/security/module-permissions.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "9aeeee2d136863daa4548e2e2807a09b247eaa71a59e07a0ffac6fde8ee265d2",
       "review": "How each of the twelve available modules maps to operations, grants and documented errors."
     },
     {
       "path": "docs/reference/web-conformance.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "cdf98d65009c698eadf8b6379c313476d3e5fd11e0e5cf4f442b5a03e0acabbf",
-      "review": "Web API reference profiles, exceptions and Node.js qualification results for source and release builds.",
-      "lineCount": 479
+      "review": "Web API reference profiles, exceptions and Node.js qualification results for source and release builds."
     },
     {
       "path": "examples/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "b30e7818ecb49dfb60f3589eb9935feb905f0f797b867a33de9e71a6103c6ae8",
       "review": "How to choose and run a worker showcase, framework fixture or SDK example."
     },
     {
       "path": "examples/binding-rpc-v2/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "f45b708bffd12132ed30611d9990b291ddbc95204192c7b88d7d966201aee367",
       "review": "How to run and verify the Binding RPC example and exercise its routes."
     },
     {
       "path": "examples/elysia-reference/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "d7a14c4c96b1275032345247724dbf6aa2d328d4001ea5484c634f270ef739df",
       "review": "Build and serve the locked Elysia fixture with its required app settings."
     },
     {
       "path": "examples/h3-v2-reference/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "efd58bb9d22054506dcafb12158b2a2004383c47716a0299c32b87ac66e3ee02",
       "review": "Build and serve the H3 v2 fixture and run its worker tests."
     },
     {
       "path": "examples/hono-reference/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "f6bb947762fbb73e7b3b1426dd07f1ce5fff2b6d723fea7dbb2ff0c78755927d",
       "review": "Build and serve the pinned Hono app and verify its entry point."
     },
     {
       "path": "examples/itty-router-reference/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "f36b6fedc45677c740879b0814c2c62bc9beb3f65695cec8177ab28a1e265a14",
       "review": "Build and serve the itty-router fixture and run its worker tests."
     },
     {
       "path": "examples/module-worker/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "abea44a91a486e62f849da0efe5a2e6b6713339161e31d5bfa39899383e2e2d7",
       "review": "Run a Module Worker, verify request context and test background tasks."
     },
     {
       "path": "examples/websocket-showcase/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "c69d13e19cd42adeeaef1f71b643d9be3ba00432a3cf7c99733b03e51599ca56",
       "review": "Run the WebSocket showcase and check its connections and message routes."
     },
     {
       "path": "perf-site/README.md",
       "kind": "current-reference",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "730b225835dbea9a01332b04506903649d7781005e00664ab86a60973fb79742",
-      "review": "Read fixed and selectable chart data, check the stream measurements and replay archived benchmarks.",
-      "lineCount": 172
+      "review": "Read fixed and selectable chart data, check the stream measurements and replay archived benchmarks."
     },
     {
       "path": "release-notes/v0.2.0-rc.07.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "cbf9eaf1df924f92afb86951241e6965693d5219af3759150c593c79e34aaad9",
       "review": "Dated release/source-time notes; stable/channel selection comes from current release guide. Beta.1 is explicitly marked unpublished with no valid asset URL."
     },
     {
       "path": "release-notes/v0.2.0.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "8733015277f339e30d286d939032fde2dc047c66c33971fc0d11ce0ee8f4586c",
       "review": "Dated release/source-time notes; stable/channel selection comes from current release guide. Beta.1 is explicitly marked unpublished with no valid asset URL."
     },
     {
       "path": "release-notes/v0.2.1.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "999a6181c9b6c17e75ac02576d5c7ec9eff3e2916154a5bd86b4c447829bcb14",
       "review": "Dated release/source-time notes; stable/channel selection comes from current release guide. Beta.1 is explicitly marked unpublished with no valid asset URL."
     },
     {
       "path": "release-notes/v0.2.2.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "867da6d8c2b8a662e8812adc13d9a2b55ca4a6cf435e6383cfba63dcc4f51196",
       "review": "Dated release/source-time notes; stable/channel selection comes from current release guide. Beta.1 is explicitly marked unpublished with no valid asset URL."
     },
     {
       "path": "release-notes/v0.3.0-beta.1.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "0aa05b761e28c7e76e539a869b067598429d28e8215f4de759c7be9ef4555292",
       "review": "Dated release/source-time notes; stable/channel selection comes from current release guide. Beta.1 is explicitly marked unpublished with no valid asset URL."
     },
     {
       "path": "release-notes/v0.3.0-beta.2.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "901883699976dd0b08a5317e820c79aea29e23d5ee6622a15377a2e0ba337b64",
       "review": "Dated v0.3.0-beta.2 release notes (now marked Pre-release); see the current release guide for beta channel selection."
     },
     {
       "path": "release-notes/v0.3.0-beta.3.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "ff6b929b1e985689ccfe82c9ff3fb70d9792cc17e9d25526145caca9cf767508",
       "review": "Preserved beta.3 release notes and original verification; GitHub Latest is recorded separately from current beta selection."
     },
     {
       "path": "release-notes/v0.3.0-beta.5.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "a8c9e425693e77b787ce06fa7cb1f0ecb105fb670a891c04ebec96541aad2265",
       "review": "Historical v0.3.0-beta.5 prerelease notes with canonical repository links, explicit tag selection, exact source and package hashes, and separate conformance and performance claims."
     },
     {
       "path": "release-notes/v0.3.1-beta.1.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "7024edb1ae00f3297033b595cbe3c62e5103bd7d0af9e06cb96849f12a7fc537",
       "review": "Historical v0.3.1-beta.1 release notes with quickjs-turbo v0.15.1-turbo.8 integration, exact source and five-platform SHA-256 table, and explicit conformance/benchmark boundaries."
     },
     {
       "path": "release-notes/v0.3.2-beta.1.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "67bb287141d4910c0b0c13e98ad18e52696021845e97252c60b471182849c9d5",
       "review": "Historical v0.3.2-beta.1 prerelease notes (Config v2, Elastic OS Process Pools, C ABI v8, and five-platform digests)."
     },
     {
       "path": "release-notes/v0.4.0.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "5d6291a59aae44585095789ad9ca8cf43d3cb072b4bbb32d24f7b15376e7d4cc",
       "review": "Historical official v0.4.0 release notes with verified 5-platform SHA-256 digests and CI provenance."
     },
     {
       "path": "release-notes/v0.4.1.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "e1bc807cc16997055e057d4a71c256d1591971ba48dfe08f59b42895ca5db436",
       "review": "Historical official v0.4.1 release notes (native HTTP/Fetch/URL/Encoding hot paths and verified five-platform digests)."
     },
     {
       "path": "release-notes/v0.4.2.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "e1cc84bc0f45373a025a8a552f65e770131035c0110fb8759f9e1813d3ec76bd",
       "review": "Historical official v0.4.2 release notes (cross-platform worker resource limits, Web API standards alignment, and verified five-platform digests)."
     },
     {
       "path": "release-notes/v0.4.3.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "86c15f42f9f9d049b3346ec2a4a87764c1f52280c73e39ded45ac2ddb7c9092d",
       "review": "Historical official v0.4.3 release notes (Fetch/Streams public API hardening, 0 B long-stream memory stability, Host CLI diagnostics, and verified five-platform digests)."
     },
     {
       "path": "release-notes/v0.5.0.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "5195b6162731cac8c5841b370460f4ca3e3242e9d09da7b7e6a11f28eb20ad0a",
       "review": "Official v0.5.0 release notes (txiki.js v26.11.0 + quickjs-turbo v0.17.0, Native Module Worker capsid/app-v3, EventSource, H1/H2 pooling, opt-in loopback CDP debugger, 7-platform manylinux_2_28 + musl matrix, GHCR images, and verified v0.5.0 benchmarks & stability)."
     },
     {
       "path": "release-notes/v0.5.1.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "cd3bb159c622181ec529c623a41685b681740f3c8c40a731648eb4eb02b4b667",
       "review": "Official v0.5.1 release notes (CDP loopback inspector accept/HTTP/reassembly/JSON-RPC id hardening, fail-closed safe_fd_read trailing growth probe, container --inspect*= relay and socat liveness check, and 4-layer Dockerfile caching)."
     },
     {
       "path": "release-notes/v0.5.2.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "73ccb0e226a15e5771e3f98a041fc6bf6744fd100265588ec3d1de886bb278ef",
       "review": "Official v0.5.2 release notes (zero-copy Binding secret memory scrubbing, JS_DefinePropertyValueUint32 array materialization, pure-C arbitrary-precision BigInt materialization without JS_Eval, strict port/path/secret-key grammars, hoisted Managed Host bindingsRoot scan, and per-worker reaping_credited eviction credit)."
     },
     {
       "path": "release-notes/v0.6.0.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "9d1bad10b299e5ce7fd3f51062a5080d34852fe8e801682a9b7fe31ff6f401e9",
       "review": "Official v0.6.0 release notes (Web Platform Core CAPSID-MIN-2025-subset-v1, Body/Blob .bytes(), scheduler.wait(), request-local User Timing Level 3, Console formatting, single-source AbortSignal/Blob/FormData/SubtleCrypto hardening, Unix Epoch performance.timeOrigin, top-level timer denial, CAPSID_PERMISSION_ENGINE eval/wasm gates, 175-file WPT suite, and 80-file ES2022-ES2025 Test262 workerd differential gate)."
     },
     {
       "path": "release-notes/v0.6.1.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "13503999ea23d21ea185cb1ec547295679de2232dca62e98a5e577cdbcf17f1f",
       "review": "Official v0.6.1 release notes (WAMR C-layer and prototype-chain permissions.engine.deny wasm enforcement, Binding Runtime User Timing scope isolation and immediate reclamation, Console/scheduler.wait()/FormData prototype-pollution and delay-clamping hardening, and Host Config v2 permissions.engine schema documentation)."
     },
     {
       "path": "release-notes/v0.7.0.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "436df1f618ba62f3f71c52859a7676e84e11853b05dd6becb76146bd4c0e2bc3",
       "review": "Changes in v0.7.0 across sandboxing, Node.js compatibility, embedding, runtime behavior, builds and measured Linux performance."
     },
     {
       "path": "release-notes/v0.7.1.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "92eb6235586f6d3ff35afc2386f71845f84cabc8bb16faa395e5c91050859103",
       "review": "Release notes for workerlet v0.7.1 full rename cutover."
     },
     {
       "path": "release-notes/v0.7.2.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "a64de8f22bccce0650b6d0a7a9e3aca3c2da6b5109ddcd955e728114926defe4",
       "review": "Release notes for workerlet v0.7.2 cross-platform --mode managed."
     },
     {
       "path": "release-notes/v0.7.3.md",
       "kind": "release-history",
       "reviewed": true,
-      "hashMode": "canonical-lf-text",
-      "sha256": "bb6e96ccf4912685e9e448adf7aac9ff90081131ee0c5d8ca08f85d5116ca87e",
       "review": "What changes for Web and Node.js applications, which Linux builds were measured and how to read the results."
     }
   ]

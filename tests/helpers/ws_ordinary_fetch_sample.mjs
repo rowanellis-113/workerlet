@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import {
   ordinaryFetchInputPaths,
   ordinaryFetchShards,
@@ -9,10 +10,11 @@ import { readLock } from '../../tools/workerd-reference.mjs';
 // here are synthetic controls and never qualify a live backend.
 export function readOrdinaryFetchSamples(lock = readLock()) {
   const archive = JSON.parse(
-    fs.readFileSync(
-      new URL('../fixtures/workerd-ordinary-fetch-report.json', import.meta.url),
-      'utf8',
-    ),
+    gunzipSync(
+      fs.readFileSync(
+        new URL('../fixtures/workerd-ordinary-fetch-report.json.gz', import.meta.url),
+      ),
+    ).toString('utf8'),
   );
   return ordinaryFetchShards.map((shard) => {
     const report = structuredClone(archive.reports[shard]);

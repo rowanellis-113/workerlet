@@ -33,18 +33,16 @@ set(original_guide_backup "${run}/original-install-packages.md")
 set(original_manifest_backup "${run}/original-FILE-MANIFEST.txt")
 configure_file("${installed_guide_path}" "${original_guide_backup}" COPYONLY)
 configure_file("${manifest_path}" "${original_manifest_backup}" COPYONLY)
-set(driver "${run}/validate.cmake")
-set(driver_body
-    "include(\"${WORKERLET_SOURCE_DIR}/cmake/ValidatePackageMetadata.cmake\")\n"
-    "workerlet_validate_package_metadata(\"${root}\" \"${WORKERLET_SOURCE_DIR}\" \"${basename}\")\n")
-list(JOIN driver_body "" driver_body)
+if(NOT DEFINED WORKERLET_PYTHON3_EXECUTABLE OR NOT WORKERLET_PYTHON3_EXECUTABLE)
+    find_program(WORKERLET_PYTHON3_EXECUTABLE NAMES python3 python REQUIRED)
+endif()
 
 set(failed)
 set(cases baseline package-name package-version package-id package-duplicate
         file-checksum file-inventory file-name file-duplicate file-id checksum-algorithm
         namespace created overlay relationship-missing relationship-wrong relationship-duplicate
         install-guide-stale install-guide-missing
-        reordered legacy-script-entry)
+        reordered)
 string(JSON package_count LENGTH "${original}" packages)
 math(EXPR last_package "${package_count} - 1")
 foreach(i RANGE 0 ${last_package})
@@ -90,11 +88,6 @@ if(EXISTS "${root}/share/workerlet/asan-runtime.json")
     endforeach()
 endif()
 foreach(case IN LISTS cases)
-    if(case STREQUAL "legacy-script-entry")
-        file(WRITE "${driver}" "${driver_body}")
-    else()
-        file(WRITE "${driver}" "cmake_minimum_required(VERSION 3.20)\n${driver_body}")
-    endif()
     set(sbom "${original}")
     set(expected "")
     if(case STREQUAL "package-name")
@@ -277,7 +270,12 @@ foreach(case IN LISTS cases)
         set(expected "package is missing installed guide")
     endif()
     file(WRITE "${sbom_path}" "${sbom}\n")
-    execute_process(COMMAND "${CMAKE_COMMAND}" -P "${driver}"
+    execute_process(
+        COMMAND "${WORKERLET_PYTHON3_EXECUTABLE}" -B
+            "${WORKERLET_SOURCE_DIR}/tools/package_sbom.py" validate
+            --root "${root}"
+            --source "${WORKERLET_SOURCE_DIR}"
+            --basename "${basename}"
         RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
     if(case STREQUAL "install-guide-stale" OR case STREQUAL "install-guide-missing")
         configure_file("${original_guide_backup}" "${installed_guide_path}" COPYONLY)

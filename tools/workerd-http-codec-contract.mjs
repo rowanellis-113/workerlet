@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { gunzipSync } from 'node:zlib';
 import {
   httpCodecCases,
   httpCodecCasesForShard,
@@ -51,10 +52,11 @@ function normalizedState(sample) {
   );
 }
 const archive = JSON.parse(
-  fs.readFileSync(
-    new URL('../tests/fixtures/workerd-http-codec-report.json', import.meta.url),
-    'utf8',
-  ),
+  gunzipSync(
+    fs.readFileSync(
+      new URL('../tests/fixtures/workerd-http-codec-report.json.gz', import.meta.url),
+    ),
+  ).toString('utf8'),
 );
 fields(archive, ['schema', 'provenance', 'reports'], 'codec reference archive');
 assert.equal(archive.schema, 'capsid-http-codec-reference-archive-v1');

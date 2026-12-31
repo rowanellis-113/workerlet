@@ -1,6 +1,6 @@
 # Compiler and sandbox review for v0.6.2
 
-This review compares the v0.6.1 source tag (`372b2987`), the parent of PR #12 (`6902733e`), the merge (`4d540c25`) and the [development snapshot](../../data/runtime-source-manifest.json). It covers local x86-64 builds on Linux under WSL2 and Windows. The [sandbox design](../../design/runtime/worker-sunk-cross-platform-sandbox.md) and [local Host policy](../../reference/host-configuration.md#local-bytecode-compilation) define the native contracts. No application JavaScript interface or workerd comparison changed.
+This review compares the v0.6.1 source tag (`372b2987`), the parent of PR #12 (`6902733e`), the merge (`4d540c25`) and the [status snapshot](../../data/current-status.json). It covers local x86-64 builds on Linux under WSL2 and Windows. The [sandbox design](../../design/runtime/worker-sunk-cross-platform-sandbox.md) and [local Host policy](../../reference/host-configuration.md#local-bytecode-compilation) define the native contracts. No application JavaScript interface or workerd comparison changed.
 
 ## Native observations and permanent checks
 

@@ -282,7 +282,7 @@ export function qualificationRequirements(options, manifest) {
     [p(node), '--test', sourceFile('tests/test_workerd_handler_error_contract.mjs')],
     10,
   );
-  if (system === 'Linux' || system === 'Windows') {
+  if (['Linux', 'Darwin', 'Windows'].includes(system)) {
     add(
       'workerd_ws_gate_controls',
       [p(node), '--test', sourceFile('tests/test_workerd_reference_gate.mjs')],

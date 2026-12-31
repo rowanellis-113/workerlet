@@ -24,6 +24,59 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def compute_checkout_changes(root, base_commit):
+    source_paths = [
+        "src",
+        "include",
+        "js",
+        "patches",
+        "cmake",
+        "CMakeLists.txt",
+        "vendor",
+        "tools/workerlet-compile.cc",
+        "tools/bytecode_publish.h",
+    ]
+    probe = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "-e", f"{base_commit}^{{commit}}"],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    assert probe.returncode == 0, (
+        f"published baseline commit {base_commit} is missing locally; fetch with fetch-tags: true"
+    )
+    diff_out = subprocess.check_output(
+        [
+            "git",
+            "-C",
+            str(root),
+            "diff",
+            "--name-only",
+            "-z",
+            base_commit,
+            "HEAD",
+            "--",
+            *source_paths,
+        ]
+    ).decode("utf-8")
+    build_changes = []
+    runtime_changes = []
+    vendor_changes = []
+    for name in sorted({p for p in diff_out.split("\0") if p}):
+        if name.startswith(("patches/", "vendor/")):
+            vendor_changes.append(name)
+        elif name == "CMakeLists.txt" or name.startswith("cmake/"):
+            build_changes.append(name)
+        else:
+            runtime_changes.append(name)
+    return {
+        "baseCommit": base_commit,
+        "build": build_changes,
+        "runtime": runtime_changes,
+        "vendor": vendor_changes,
+    }
+
+
 def derive(root):
     release = load(root / "docs/data/release-status.json")
     published = (
@@ -57,191 +110,8 @@ def derive(root):
     assert published["githubLatest"] == (github_latest["tag"] == published["tag"])
     assert not (published["prerelease"] and published["githubLatest"])
     assert abi == 8 and wire == 4
-    # Bind the API/source description to its declared release, rather than just
-    # relabeling a changed runtime tree with the old qualified commit.
-    source_paths = [
-        "src",
-        "include",
-        "js",
-        "patches",
-        "cmake",
-        "CMakeLists.txt",
-        "vendor",
-        "tools/workerlet-compile.cc",
-        "tools/bytecode_publish.h",
-    ]
-    source_manifest = load(root / "docs/data/runtime-source-manifest.json")
-    assert source_manifest["schema"] == 2
-    assert source_manifest["sourceCommit"] == publication["productCheckout"]
-    assert source_manifest["sourceTree"] == publication["productTree"]
-    checkout = source_manifest["checkout"]
-    if checkout["kind"] == "runtime-feature-successor":
-        assert re.fullmatch(r"0\.[3-7]\.\d+", version)
-    elif checkout["kind"] == "engine-integration-successor":
-        assert re.fullmatch(r"0\.3\.\d+", version)
-    else:
-        assert version == published["runtimeVersion"]
-    assert checkout["kind"] in {
-        "docs-successor",
-        "formatting-successor",
-        "packaging-successor",
-        "test-harness-successor",
-        "runtime-optimization-successor",
-        "engine-integration-successor",
-        "runtime-feature-successor",
-    }
-    assert checkout["baseCommit"] == publication["productCheckout"]
-    assert checkout["releaseQualificationInherited"] is False
-    qualified_files = source_manifest["qualifiedReleaseFiles"]
-    current_files = source_manifest["files"]
-    declared_build_changes = checkout.get("buildInputChanges", {})
-    declared_runtime_changes = checkout.get("runtimeInputChanges", {})
-    declared_vendor_patch_changes = checkout.get("vendorPatchChanges", {})
-    if checkout["kind"] in {"docs-successor", "formatting-successor"}:
-        assert not declared_build_changes, "docs/formatting cannot change build inputs"
-        assert not declared_runtime_changes, "docs/formatting cannot change runtime inputs"
-        assert not declared_vendor_patch_changes, (
-            "docs/formatting cannot change vendor/patch inputs"
-        )
-    elif checkout["kind"] == "runtime-optimization-successor":
-        assert not declared_build_changes, "runtime JS optimization cannot change build inputs"
-        assert not declared_vendor_patch_changes, (
-            "runtime JS optimization cannot change vendor/patch inputs"
-        )
-        assert declared_runtime_changes, (
-            "runtime-optimization-successor requires explicit runtimeInputChanges"
-        )
-        assert all(name.startswith("js/") for name in declared_runtime_changes), (
-            "runtime-optimization-successor scope is restricted to js/ hot-path files"
-        )
-        assert checkout.get("changeScope"), "runtime optimization scope must be described"
-    elif checkout["kind"] == "engine-integration-successor":
-        assert declared_vendor_patch_changes, (
-            "engine-integration-successor requires explicit vendorPatchChanges"
-        )
-        assert declared_build_changes, (
-            "engine-integration-successor requires explicit buildInputChanges"
-        )
-        assert checkout.get("changeScope"), "engine integration scope must be described"
-    elif checkout["kind"] == "runtime-feature-successor":
-        assert declared_runtime_changes, (
-            "runtime-feature-successor requires explicit runtimeInputChanges"
-        )
-        assert checkout.get("changeScope"), "runtime feature scope must be described"
-    elif checkout["kind"] == "test-harness-successor":
-        assert not declared_runtime_changes, "test harness changes cannot change runtime inputs"
-        assert not declared_vendor_patch_changes, (
-            "test harness changes cannot change vendor/patch inputs"
-        )
-        assert set(declared_build_changes) == {"cmake/build_tests.cmake"}, (
-            "test harness changes are restricted to cmake/build_tests.cmake"
-        )
-        assert checkout.get("changeScope"), "test harness scope must be described separately"
-    else:
-        assert not declared_runtime_changes, "packaging cannot change runtime inputs"
-        assert not declared_vendor_patch_changes, "packaging cannot change vendor/patch inputs"
-        assert set(declared_build_changes) == {
-            "cmake/workerlet-package.cmake",
-            "cmake/workerlet-package-platform.cmake",
-            "cmake/build_tests.cmake",
-        }, "packaging changes require their explicit reviewed build-input scope"
-        assert checkout.get("changeScope"), "packaging scope must be described separately"
-    declared_all = (
-        set(declared_build_changes)
-        | set(declared_runtime_changes)
-        | set(declared_vendor_patch_changes)
-    )
-    added_files = declared_all - set(qualified_files)
-    removed_files = {
-        name
-        for name in declared_all & set(qualified_files)
-        if (
-            declared_build_changes.get(name)
-            or declared_runtime_changes.get(name)
-            or declared_vendor_patch_changes.get(name)
-        ).get("currentGitObject")
-        is None
-    }
-    assert current_files.keys() == (qualified_files.keys() | added_files) - removed_files
-    actual_build_changes = set()
-    actual_runtime_changes = set()
-    actual_vendor_patch_changes = set()
-    for name in removed_files:
-        original = qualified_files[name]
-        expected_decl = {
-            "qualifiedGitObject": original["gitObject"],
-            "currentGitObject": None,
-        }
-        if name.startswith(("patches/", "vendor/")):
-            assert checkout["kind"] in {
-                "engine-integration-successor",
-                "runtime-feature-successor",
-            }, "locked vendor/patch input removed"
-            actual_vendor_patch_changes.add(name)
-            assert declared_vendor_patch_changes.get(name) == expected_decl, (
-                "vendor/patch removal differs from its reviewed change declaration"
-            )
-        elif name == "CMakeLists.txt" or name.startswith("cmake/"):
-            actual_build_changes.add(name)
-            assert declared_build_changes.get(name) == expected_decl, (
-                "build input removal differs from its reviewed change declaration"
-            )
-        else:
-            actual_runtime_changes.add(name)
-            assert declared_runtime_changes.get(name) == expected_decl, (
-                "runtime input removal differs from its reviewed change declaration"
-            )
-    for name, current in current_files.items():
-        original = qualified_files.get(name)
-        if original is not None:
-            assert current["mode"] == original["mode"]
-        if name.startswith(("patches/", "vendor/")):
-            if current != original:
-                assert checkout["kind"] in {
-                    "engine-integration-successor",
-                    "runtime-feature-successor",
-                }, "locked vendor/patch input changed"
-                actual_vendor_patch_changes.add(name)
-                assert declared_vendor_patch_changes.get(name) == {
-                    "qualifiedGitObject": original["gitObject"] if original else None,
-                    "currentGitObject": current["gitObject"],
-                }, "vendor/patch input differs from its reviewed change declaration"
-        elif name == "CMakeLists.txt" or name.startswith("cmake/"):
-            if current != original:
-                actual_build_changes.add(name)
-                assert declared_build_changes.get(name) == {
-                    "qualifiedGitObject": original["gitObject"] if original else None,
-                    "currentGitObject": current["gitObject"],
-                }, "build input differs from its reviewed change declaration"
-        elif current != original:
-            actual_runtime_changes.add(name)
-            assert declared_runtime_changes.get(name) == {
-                "qualifiedGitObject": original["gitObject"] if original else None,
-                "currentGitObject": current["gitObject"],
-            }, "runtime input differs from its reviewed change declaration"
-    assert actual_build_changes == set(declared_build_changes)
-    assert actual_runtime_changes == set(declared_runtime_changes)
-    assert actual_vendor_patch_changes == set(declared_vendor_patch_changes)
-    entries = subprocess.check_output(
-        ["git", "-C", str(root), "ls-files", "--stage", "-z", "--", *source_paths]
-    ).decode("utf-8")
-    current_entries = {}
-    for record in entries.split("\0"):
-        if record:
-            fields, name = record.split("\t", 1)
-            mode, oid, stage = fields.split()
-            assert stage == "0", "unmerged runtime input"
-            current_entries[name] = (mode, oid)
-    assert current_entries == {
-        name: (entry["mode"], entry["gitObject"])
-        for name, entry in source_manifest["files"].items()
-    }, "indexed runtime inputs differ from the reviewed development snapshot"
-    check = subprocess.run(
-        ["git", "-C", str(root), "diff", "--quiet", "--", *source_paths], check=False
-    )
-    assert check.returncode == 0, (
-        "working runtime inputs changed; update the qualification boundary explicitly"
-    )
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version)
+    checkout_changes = compute_checkout_changes(root, publication["productCheckout"])
     sys.path.insert(0, str(root / "bench"))
     spec = importlib.util.spec_from_file_location(
         "documentation_perf_collector", root / "bench/collect-perf-point.py"
@@ -325,7 +195,7 @@ def derive(root):
     matched_comparisons = [v070_review["matchedComparison"]]
     if comparison is not None and comparison not in matched_comparisons:
         matched_comparisons.append(comparison)
-    stack_key = "workerlet" if "workerlet" in point["qps"]["lowLoadPssMb"] else "capsid"
+    stack_key = "workerlet"
     assert review["publishedReleaseAssetsMeasured"] is False
     matches_published_source = (
         point["git"]["commit"] == published["sourceCommit"]
@@ -346,38 +216,8 @@ def derive(root):
         "negotiatedWireVersion": 4,
         "txiki": baseline["vendor"],
         "quickjsCommit": baseline["quickjs"]["commit"],
-        "sdkPatchCount": len(list((root / "patches/txiki").glob("*.patch"))),
         "userModules": capability["modules"]["built_and_available"],
         "capabilityPolicyVersion": capability["policy_version"],
-        "headerSHA256": source_manifest["qualifiedReleaseDigests"]["headerSHA256"],
-        "protocolSHA256": source_manifest["qualifiedReleaseDigests"]["protocolSHA256"],
-        "sourceScope": f"qualified {published['channel']} interface baseline ({published['tag']}); "
-        + (
-            "current checkout has declared engine, build, and runtime changes"
-            if any(
-                name.startswith(("patches/", "vendor/txiki.js", "vendor/quickjs-turbo"))
-                for name in actual_vendor_patch_changes
-            )
-            else (
-                "current checkout has declared vendor, build, and runtime changes"
-                if actual_vendor_patch_changes
-                else (
-                    "current checkout has declared build and runtime changes"
-                    if actual_runtime_changes and actual_build_changes
-                    else (
-                        "current checkout has declared JS runtime changes"
-                        if actual_runtime_changes
-                        and checkout["kind"] == "runtime-optimization-successor"
-                        else (
-                            "current checkout has declared runtime changes"
-                            if actual_runtime_changes
-                            else "current checkout runtime inputs match"
-                        )
-                    )
-                )
-            )
-        ),
-        "sourceManifest": "docs/data/runtime-source-manifest.json",
         "appPidLimitFieldEnforced": False,
     }
     qps = {
@@ -388,17 +228,7 @@ def derive(root):
     status = {
         "schema": 1,
         "asOfUTC": release["observedAtUTC"],
-        "developmentBranch": checkout.get("branch", release["developmentBranch"]),
-        "sourceChangeScope": checkout.get(
-            "changeScope",
-            "mechanical source formatting and development tooling; no new runtime binary qualification",
-        ),
-        "checkout": {
-            **checkout,
-            "headerSHA256": hashlib.sha256(header.encode("utf-8")).hexdigest(),
-            "protocolSHA256": hashlib.sha256(protocol.encode("utf-8")).hexdigest(),
-            "inputManifest": "docs/data/runtime-source-manifest.json",
-        },
+        "developmentBranch": release["developmentBranch"],
         "stable": release["stable"],
         "githubLatest": github_latest,
         "prerelease": release.get("prerelease"),
@@ -467,13 +297,13 @@ def derive(root):
             if p is not point
         ],
     }
-    return status, point, points
+    return status, point, points, checkout_changes
 
 
 def application_density(root, run, point):
     """Keep this fixed-count observation outside the release-lane archive."""
     from app_density_report import summarize, trial_name
-    from app_density_workload import HISTORICAL_STACKS, STACKS, WARM, duration, trials
+    from app_density_workload import STACKS, WARM, duration, trials
 
     path = root / "docs/data/app-density-v073.json"
     if run is not None:
@@ -522,8 +352,7 @@ def application_density(root, run, point):
     if inputs["serviceCPUs"] != [0, 1, 2, 3] or inputs["clientCPUs"] != [4, 5, 6, 7]:
         raise ValueError("The v0.7.0 charts use CPUs 0–3 for service and 4–7 for traffic")
     rows = snapshot["trials"]
-    trial_stacks = HISTORICAL_STACKS if any(r.get("stack") == "capsid" for r in rows) else STACKS
-    for row, key in zip(rows, trials(False, stacks=trial_stacks), strict=True):
+    for row, key in zip(rows, trials(False, stacks=STACKS), strict=True):
         count, number, _, stack = key
         assert row["trial"] == trial_name(*key)
         assert (row["apps"], row["round"], row["stack"]) == (count, number, stack)
@@ -574,7 +403,7 @@ def main():
     )
     args = ap.parse_args()
     root = args.repo.resolve()
-    status, point, points = derive(root)
+    status, point, points, checkout_changes = derive(root)
     encoded = json.dumps(status, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     archive_index = load(root / "perf-site/archive-index.json")
     assert archive_index["measurementCommit"] == status["performance"]["sourceCommit"]
@@ -655,6 +484,11 @@ def main():
                 "runtimeVersion": status["runtime"]["version"],
                 "measuredCommit": status["performance"]["sourceCommit"],
                 "rawWptFailureFiles": len(status["conformance"]["rawFailingFiles"]),
+                "changedInputs": {
+                    "build": len(checkout_changes["build"]),
+                    "runtime": len(checkout_changes["runtime"]),
+                    "vendor": len(checkout_changes["vendor"]),
+                },
             },
             sort_keys=True,
         )

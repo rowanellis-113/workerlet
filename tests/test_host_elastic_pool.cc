@@ -979,10 +979,15 @@ void run_drain_during_worker_start(const std::string& worker_path) {
     ledger.release_elastic("peer");
 }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 void run_cold_cycles_release_descriptors(const std::string& worker_path) {
     const auto open_fds = [] {
-        return std::distance(std::filesystem::directory_iterator("/proc/self/fd"),
+#if defined(__APPLE__)
+        const char* fd_dir = "/dev/fd";
+#else
+        const char* fd_dir = "/proc/self/fd";
+#endif
+        return std::distance(std::filesystem::directory_iterator(fd_dir),
                              std::filesystem::directory_iterator());
     };
     auto opts = cold_pool_options();
@@ -2018,7 +2023,7 @@ int main(int argc, char** argv) {
         run_ws_upgrade_pumps_parked_queue(worker_path);
         return 0;
     }
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     if (mode == "cold_cycles_release_descriptors") {
         run_cold_cycles_release_descriptors(worker_path);
         return 0;

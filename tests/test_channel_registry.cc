@@ -57,16 +57,6 @@ class RegistryTarget : public fetchrpc_sequences::SequenceTarget {
     workerlet::ChannelRegistry registry_;
 };
 
-workerlet::protocol::Frame parse_frame(const std::vector<uint8_t>& wire) {
-    workerlet::protocol::Parser parser;
-    workerlet::protocol::Frame frame;
-    parser.append(wire.data(), wire.size());
-    if (parser.next(&frame) != workerlet::protocol::kParseFrame) {
-        frame.type = 0;
-    }
-    return frame;
-}
-
 // negotiation shortcut for the unit tests
 void negotiate_full(workerlet::ChannelRegistry* registry, uint32_t capabilities = 15,
                     uint32_t max_channels = 128) {

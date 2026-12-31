@@ -56,7 +56,7 @@ struct HookLog {
     std::set<void*> revoked_origins;
 };
 
-int capture_hook(JSContext* ctx, void* opaque, void** out_job_context) {
+int capture_hook(JSContext*, void* opaque, void** out_job_context) {
     auto* log = static_cast<HookLog*>(opaque);
     ++log->captures;
     if (log->fail_captures > 0) {
@@ -76,7 +76,7 @@ int capture_hook(JSContext* ctx, void* opaque, void** out_job_context) {
     return 0;
 }
 
-void* enter_hook(JSContext* ctx, void* job_context, void* opaque) {
+void* enter_hook(JSContext*, void* job_context, void* opaque) {
     auto* log = static_cast<HookLog*>(opaque);
     ++log->enters;
     void* previous = log->active;
@@ -85,7 +85,7 @@ void* enter_hook(JSContext* ctx, void* job_context, void* opaque) {
     return previous;
 }
 
-void leave_hook(JSContext* ctx, void* previous_context, void* opaque) {
+void leave_hook(JSContext*, void* previous_context, void* opaque) {
     auto* log = static_cast<HookLog*>(opaque);
     ++log->leaves;
     log->active = previous_context;
@@ -100,9 +100,9 @@ void release_hook(void* job_context, void* opaque) {
     log->sequence.push_back("release:" + std::to_string(reinterpret_cast<uintptr_t>(job_context)));
 }
 
-JSValue noop_job(JSContext* ctx, int argc, JSValueConst* argv) { return JS_UNDEFINED; }
+JSValue noop_job(JSContext*, int, JSValueConst*) { return JS_UNDEFINED; }
 
-JSValue throw_job(JSContext* ctx, int argc, JSValueConst* argv) {
+JSValue throw_job(JSContext* ctx, int, JSValueConst*) {
     return JS_Throw(ctx, JS_NewString(ctx, "job boom"));
 }
 
@@ -163,7 +163,7 @@ const char kPromiseSettleScript[] = "globalThis.__resolveP(42);"
                                     "0";
 const char kPromiseObservedScript[] = "globalThis.__observed === true ? 1 : 0";
 
-JSValue promise_setup_job(JSContext* ctx, int argc, JSValueConst* argv) {
+JSValue promise_setup_job(JSContext* ctx, int, JSValueConst*) {
     JSValue result = JS_Eval(ctx, kPromiseSetupScript, sizeof(kPromiseSetupScript) - 1,
                              "<promise-capture>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(result)) {
@@ -174,7 +174,7 @@ JSValue promise_setup_job(JSContext* ctx, int argc, JSValueConst* argv) {
     return JS_UNDEFINED;
 }
 
-JSValue promise_settle_job(JSContext* ctx, int argc, JSValueConst* argv) {
+JSValue promise_settle_job(JSContext* ctx, int, JSValueConst*) {
     JSValue result = JS_Eval(ctx, kPromiseSettleScript, sizeof(kPromiseSettleScript) - 1,
                              "<promise-settle>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(result)) {

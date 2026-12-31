@@ -135,6 +135,10 @@ const portable = [
   'native_reader_context_matrix_gzip_pending_reflect',
   'host_qualification_matrix',
   'host_qualification_matrix_controls',
+  'workerd_ws_gate_controls',
+  'workerd_ws_gate_archive_controls',
+  'workerd_ws_gate_extension_controls',
+  'workerd_ws_gate_support_controls',
 ];
 const linuxOnly = [
   'host_managed_executable_deploy_overlaps_quarantine',
@@ -181,15 +185,7 @@ for (const system of ['Linux', 'Windows', 'Darwin'])
       const expected = [
         ...portable,
         ...(system === 'Linux' ? linuxOnly : []),
-        ...(['Linux', 'Windows'].includes(system)
-          ? [
-              'host_generation_pool_contract',
-              'workerd_ws_gate_controls',
-              'workerd_ws_gate_archive_controls',
-              'workerd_ws_gate_extension_controls',
-              'workerd_ws_gate_support_controls',
-            ]
-          : []),
+        ...(['Linux', 'Windows'].includes(system) ? ['host_generation_pool_contract'] : []),
         ...(system === 'Windows' ? ['worker_binding_ready_finite'] : []),
         ...(wptConfigured ? wptNames : []),
       ].sort();
@@ -358,7 +354,7 @@ for (const system of ['Linux', 'Windows', 'Darwin'])
         })),
       };
       const audit = (value) => auditQualificationMatrix(value, options, manifest);
-      if (system === 'Linux' || system === 'Windows')
+      if (['Linux', 'Darwin', 'Windows'].includes(system))
         for (const [name, shard] of [
           ['workerd_ws_gate_controls', 'primary'],
           ['workerd_ws_gate_archive_controls', 'archives'],
@@ -397,7 +393,7 @@ for (const system of ['Linux', 'Windows', 'Darwin'])
             );
           }
         }
-      if (system === 'Linux' || system === 'Windows') {
+      if (['Linux', 'Darwin', 'Windows'].includes(system)) {
         assertControlRegistrationGroups(inventory, {
           source: options.source,
           node: options.node,
@@ -509,15 +505,7 @@ for (const system of ['Linux', 'Windows', 'Darwin']) {
           ].includes(name),
       ),
       ...(system === 'Linux' ? linuxOnly : []),
-      ...(['Linux', 'Windows'].includes(system)
-        ? [
-            'host_generation_pool_contract',
-            'workerd_ws_gate_controls',
-            'workerd_ws_gate_archive_controls',
-            'workerd_ws_gate_extension_controls',
-            'workerd_ws_gate_support_controls',
-          ]
-        : []),
+      ...(['Linux', 'Windows'].includes(system) ? ['host_generation_pool_contract'] : []),
       ...(system === 'Windows' ? ['worker_binding_ready_finite'] : []),
     ].sort();
     assert.deepEqual(specs.map((spec) => spec.name).sort(), expected, 'reviewed TSan case list');

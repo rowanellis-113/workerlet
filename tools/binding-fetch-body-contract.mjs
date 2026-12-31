@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import {
   bindingFetchKinds,
   bindingFetchViewGroups,
@@ -135,10 +136,11 @@ assert.equal(
 );
 assertBindingFetchReferenceArchive(
   JSON.parse(
-    fs.readFileSync(
-      new URL('../tests/fixtures/workerd-binding-fetch-body-report.json', import.meta.url),
-      'utf8',
-    ),
+    gunzipSync(
+      fs.readFileSync(
+        new URL('../tests/fixtures/workerd-binding-fetch-body-report.json.gz', import.meta.url),
+      ),
+    ).toString('utf8'),
   ),
   hash(fixture),
 );

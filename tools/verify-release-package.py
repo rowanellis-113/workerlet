@@ -2,6 +2,7 @@
 from pathlib import Path, PurePosixPath
 import hashlib, json, os, re, subprocess, tarfile, tempfile, zipfile
 
+from package_sbom import validate_package_metadata
 from release_package_architecture import (
     native_release_platform,
     verify_linux_binary,
@@ -63,19 +64,7 @@ for archive in sorted(
         and "treeClean=true" in info
         and "version=" + expected_version in info
     )
-    script = scratch / "verify.cmake"
-    script.write_text(
-        'cmake_minimum_required(VERSION 3.20)\ninclude("'
-        + (source / "cmake/ValidatePackageMetadata.cmake").as_posix()
-        + '")\nworkerlet_validate_package_metadata("'
-        + root.as_posix()
-        + '" "'
-        + source.as_posix()
-        + '" "'
-        + stem
-        + '")\n'
-    )
-    subprocess.run(["cmake", "-P", str(script)], check=True)
+    validate_package_metadata(root, source, stem)
     facts = dict(line.split("=", 1) for line in info.splitlines() if "=" in line)
     compat = facts["compatibilityId"]
     assert compat.startswith("sha256:") and len(compat) == 71

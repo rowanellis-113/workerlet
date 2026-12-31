@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { gunzipSync } from 'node:zlib';
 import {
   nativeFetchLimitPlans,
   nativeFetchLimitShards,
@@ -20,10 +21,11 @@ function equal(actual, expected, label = 'complete typed state') {
   assert.ok(isDeepStrictEqual(actual, expected), label);
 }
 const archive = JSON.parse(
-  fs.readFileSync(
-    new URL('../tests/fixtures/workerd-native-fetch-limit-report.json', import.meta.url),
-    'utf8',
-  ),
+  gunzipSync(
+    fs.readFileSync(
+      new URL('../tests/fixtures/workerd-native-fetch-limit-report.json.gz', import.meta.url),
+    ),
+  ).toString('utf8'),
 );
 fields(archive, ['schema', 'provenance', 'reports'], 'primary native limit reference archive');
 assert.equal(archive.schema, 'capsid-native-fetch-limit-reference-v1');

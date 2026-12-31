@@ -27,20 +27,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
-
-function parseArgs(argv) {
-  const out = { host: '', worker: '' };
-  for (let i = 2; i + 1 < argv.length; i += 2) {
-    const k = argv[i];
-    const v = argv[i + 1];
-    if (k === '--host') out.host = v;
-    else if (k === '--worker') out.worker = v;
-    else throw new Error(`Unknown flag: ${k}`);
-  }
-  if (!out.host || !out.worker) throw new Error('--host and --worker are required');
-  return out;
-}
+import { httpGet, parseArgs, startHost, stopHost } from './helpers/host_harness.mjs';
 
 function startOriginServer() {
   const hits = [];
@@ -67,88 +54,6 @@ function startOriginServer() {
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       resolve({ server, port: server.address().port, hits });
-    });
-  });
-}
-
-function httpGet(port, reqPath) {
-  return new Promise((resolve, reject) => {
-    http
-      .get({ host: '127.0.0.1', port, path: reqPath, agent: false }, (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => {
-          resolve({
-            status: res.statusCode,
-            headers: res.headers,
-            body: Buffer.concat(chunks).toString('utf8'),
-          });
-        });
-      })
-      .on('error', reject);
-  });
-}
-
-function startHost(hostBin, workerBin, appDir, extraArgs = []) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      hostBin,
-      [
-        '--app-dir',
-        appDir,
-        '--worker',
-        workerBin,
-        '--listen',
-        '127.0.0.1:0',
-        '--ready-fd',
-        '1',
-        ...extraArgs,
-      ],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-    let port = 0;
-    let stderr = '';
-    const t = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(new Error(`host timeout: ${stderr}`));
-    }, 15000);
-    let out = '';
-    child.stdout.on('data', (d) => {
-      out += d.toString('utf8');
-      for (const l of out.split('\n')) {
-        try {
-          const obj = JSON.parse(l.trim());
-          if (obj.port) {
-            port = obj.port;
-            clearTimeout(t);
-            resolve({ child, port, getStderr: () => stderr });
-          }
-        } catch {}
-      }
-    });
-    child.stderr.on('data', (d) => {
-      stderr += d.toString('utf8');
-    });
-    child.on('exit', (code) => {
-      if (!port) {
-        clearTimeout(t);
-        reject(new Error(`host exited ${code}: ${stderr}`));
-      }
-    });
-  });
-}
-
-async function stopHost(child) {
-  if (!child || child.exitCode !== null) return;
-  child.kill('SIGTERM');
-  await new Promise((r) => {
-    const t = setTimeout(() => {
-      if (child.exitCode === null) child.kill('SIGKILL');
-      r();
-    }, 3000);
-    child.once('exit', () => {
-      clearTimeout(t);
-      r();
     });
   });
 }

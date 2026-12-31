@@ -29,110 +29,14 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
-
-function parseArgs(argv) {
-  const out = { host: '', worker: '' };
-  for (let i = 2; i + 1 < argv.length; i += 2) {
-    const k = argv[i];
-    const v = argv[i + 1];
-    if (k === '--host') out.host = v;
-    else if (k === '--worker') out.worker = v;
-    else throw new Error(`Unknown flag: ${k}`);
-  }
-  if (!out.host || !out.worker) {
-    throw new Error('Usage: test_v061_audit_contracts.mjs --host <bin> --worker <bin>');
-  }
-  return out;
-}
-
-function httpGet(port, reqPath) {
-  return new Promise((resolve, reject) => {
-    http
-      .get({ host: '127.0.0.1', port, path: reqPath, agent: false }, (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () =>
-          resolve({
-            status: res.statusCode,
-            headers: res.headers,
-            body: Buffer.concat(chunks).toString('utf8'),
-          }),
-        );
-      })
-      .on('error', reject);
-  });
-}
-
-function startHost(hostBin, workerBin, appDir, extraArgs = []) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      hostBin,
-      [
-        '--app-dir',
-        appDir,
-        '--worker',
-        workerBin,
-        '--listen',
-        '127.0.0.1:0',
-        '--ready-fd',
-        '1',
-        '--workers',
-        '1',
-        ...extraArgs,
-      ],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-    let stderr = '';
-    let stdout = '';
-    let readyPort = 0;
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(new Error(`Timed out waiting for workerlet ready: ${stderr}`));
-    }, 15000);
-    child.stdout.on('data', (d) => {
-      stdout += d.toString('utf8');
-      for (const line of stdout.split('\n')) {
-        if (!line.trim()) continue;
-        try {
-          const parsed = JSON.parse(line);
-          if (parsed.port) {
-            readyPort = parsed.port;
-            clearTimeout(timer);
-            resolve({ child, port: readyPort, getStderr: () => stderr });
-          }
-        } catch {}
-      }
-    });
-    child.stderr.on('data', (d) => {
-      stderr += d.toString('utf8');
-    });
-    child.on('exit', (code) => {
-      if (!readyPort) {
-        clearTimeout(timer);
-        reject(new Error(`host exited ${code}: ${stderr}`));
-      }
-    });
-  });
-}
-
-function stopHost(child) {
-  return new Promise((resolve) => {
-    if (!child || child.exitCode !== null || child.signalCode !== null) {
-      resolve();
-      return;
-    }
-    const killTimer = setTimeout(() => child.kill('SIGKILL'), 3000);
-    child.once('exit', () => {
-      clearTimeout(killTimer);
-      resolve();
-    });
-    child.kill('SIGTERM');
-  });
-}
+import {
+  httpGet,
+  parseArgs,
+  startSingleWorkerHost as startHost,
+  stopHost,
+} from './helpers/host_harness.mjs';
 
 // Minimal valid Wasm module: (module (func (export "answer") (result i32) i32.const 42))
 const VALID_WASM_BYTES = [

@@ -134,7 +134,7 @@ void observe(workerlet_worker* worker, Observations* observations) {
                 fail("duplicate response head for request " + std::to_string(event.request_id));
             }
             response.saw_head = true;
-            response.status = event.status;
+            response.status = static_cast<uint16_t>(event.status);
         } else if (event.type == WORKERLET_EVENT_RESPONSE_BODY &&
                    observations->remaining.count(event.request_id) != 0) {
             observations->responses[event.request_id].body.append(

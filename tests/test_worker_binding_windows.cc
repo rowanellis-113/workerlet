@@ -106,9 +106,10 @@ void run_binding_request(workerlet_worker* worker, std::string* body) {
             }
             if (event.type == WORKERLET_EVENT_RESPONSE_BODY) {
                 body->append(reinterpret_cast<const char*>(event.payload.data), event.payload.size);
-                require_result(workerlet_worker_grant_response_credit(worker, event.request_id,
-                                                                      event.payload.size),
-                               "grant response credit");
+                require_result(
+                    workerlet_worker_grant_response_credit(
+                        worker, event.request_id, static_cast<uint32_t>(event.payload.size)),
+                    "grant response credit");
                 continue;
             }
             if (event.type == WORKERLET_EVENT_RESPONSE_END) {

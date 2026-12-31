@@ -104,12 +104,12 @@ static void vector_check(const Vector* v, unsigned char* buffer) {
         REQUIRE(buffer[i] == expected);
     }
 #if defined(_WIN32)
-    REQUIRE(calls[0] == 1);
-    REQUIRE(calls[1] == (fail_stage == 1 ? 0 : 1));
-    REQUIRE(calls[2] == (fail_stage == 1 || fail_stage == 2 || v->size == 0 ? 0 : 1));
-    REQUIRE(calls[3] == (fail_stage && fail_stage < 4 ? 0 : 1));
-    REQUIRE(calls[4] == (fail_stage == 1 || fail_stage == 2 ? 0 : 1));
-    REQUIRE(calls[5] == (fail_stage == 1 ? 0 : 1));
+    REQUIRE(calls[0] == 1u);
+    REQUIRE(calls[1] == (fail_stage == 1 ? 0u : 1u));
+    REQUIRE(calls[2] == (fail_stage == 1 || fail_stage == 2 || v->size == 0 ? 0u : 1u));
+    REQUIRE(calls[3] == (fail_stage && fail_stage < 4 ? 0u : 1u));
+    REQUIRE(calls[4] == (fail_stage == 1 || fail_stage == 2 ? 0u : 1u));
+    REQUIRE(calls[5] == (fail_stage == 1 ? 0u : 1u));
 #endif
 }
 int main(void) {

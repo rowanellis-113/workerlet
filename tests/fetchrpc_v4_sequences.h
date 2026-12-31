@@ -88,15 +88,15 @@ inline bool synthesize(const json_t* make, workerlet::protocol::Frame* frame, st
         return false;
     }
     const std::string kind = string_value(kind_json);
-    const int channel = json_integer_value(
-        json_object_get(make, json_object_get(make, "channel") ? "channel" : "channel_id"));
+    const int channel = static_cast<int>(json_integer_value(
+        json_object_get(make, json_object_get(make, "channel") ? "channel" : "channel_id")));
     frame->flags = 0;
     frame->request_id = 0;
 
     if (kind == "hello" || kind == "ready") {
         const uint32_t caps =
             static_cast<uint32_t>(json_integer_value(json_object_get(make, "caps")));
-        frame->type = kind == "hello" ? p::kHello : p::kReady;
+        frame->type = static_cast<uint16_t>(kind == "hello" ? p::kHello : p::kReady);
         frame->version = p::kVersion;
         if (kind == "hello") {
             frame->payload = canonical_startup_payload();
@@ -215,10 +215,10 @@ inline bool synthesize(const json_t* make, workerlet::protocol::Frame* frame, st
         p::ChannelClosePayload close;
         close.channel_id = static_cast<uint32_t>(channel);
         const std::string kind_name = string_value(json_object_get(make, "kind_name"));
-        close.close_kind =
+        close.close_kind = static_cast<uint8_t>(
             kind_name == "observed"
                 ? p::kCloseObserved
-                : (kind_name == "transport" ? p::kCloseTransport : p::kCloseInitiated);
+                : (kind_name == "transport" ? p::kCloseTransport : p::kCloseInitiated));
         close.flags = p::kCloseFlagCodePresent;
         close.code = static_cast<uint16_t>(json_integer_value(json_object_get(make, "code")));
         close.reason = "done";

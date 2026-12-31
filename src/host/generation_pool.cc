@@ -8,6 +8,7 @@
 
 #include "host/managed_admin_backend.h"
 #include "host/metrics.h"
+#include "host/outbound_channel_dispatcher.h"
 #include "host/structured_log.h"
 #include "host/worker_cgroup.h"
 #include "host/worker_recovery.h"
@@ -111,6 +112,8 @@ struct WarmedWorkerGuard {
 std::shared_ptr<WorkerExecutor> GenerationPool::make_executor(bool run_configure_hook) {
     std::shared_ptr<WorkerExecutor> executor(new WorkerExecutor());
     executor->set_channel_budget(options_.channel_budget);
+    executor->set_outbound_dispatcher(options_.outbound_dispatcher ? options_.outbound_dispatcher
+                                                                   : owned_outbound_dispatcher_);
     executor->set_log_identity(options_.application_id, options_.generation_digest);
     // Capture a bare pointer: a temporary weak.lock() could become the last
     // owner and invoke ~GenerationPool on this executor thread, which then
@@ -125,6 +128,11 @@ std::shared_ptr<WorkerExecutor> GenerationPool::make_executor(bool run_configure
 GenerationPool::GenerationPool(GenerationPoolOptions options)
     : options_(std::move(options)), policy_(options_.recovery),
       min_ready_(options_.has_min_ready ? options_.min_ready : options_.workers) {
+    if (!options_.outbound_dispatcher) {
+        OutboundDispatcherOptions disp_opts;
+        disp_opts.io_threads = 1;
+        owned_outbound_dispatcher_ = OutboundChannelDispatcher::create(std::move(disp_opts));
+    }
     std::random_device rd;
     const std::uint64_t seed = (static_cast<std::uint64_t>(rd()) << 32U) ^
                                static_cast<std::uint64_t>(rd()) ^ steady_ms() ^
@@ -174,6 +182,10 @@ std::shared_ptr<GenerationPool> GenerationPool::create(GenerationPoolOptions opt
                 if (slot.executor != nullptr) {
                     slot.executor->stop_and_join();
                 }
+            }
+            if (pool->owned_outbound_dispatcher_) {
+                pool->owned_outbound_dispatcher_->stop_and_join();
+                pool->owned_outbound_dispatcher_.reset();
             }
             // The pump never started, so nothing will ever drive this pool
             // to kDead; the destructor's drain+wait must not block forever
@@ -234,6 +246,10 @@ GenerationPool::create_adopted(GenerationPoolOptions options, std::vector<worker
                 if (slot.executor != nullptr) {
                     slot.executor->stop_and_join();
                 }
+            }
+            if (pool->owned_outbound_dispatcher_) {
+                pool->owned_outbound_dispatcher_->stop_and_join();
+                pool->owned_outbound_dispatcher_.reset();
             }
             pool->state_ = State::kDead; // the pump never started
             return nullptr;
@@ -1941,6 +1957,10 @@ void GenerationPool::finalize_drain() {
     }
     for (const auto& executor : reaped) {
         executor->stop_and_join();
+    }
+    if (owned_outbound_dispatcher_) {
+        owned_outbound_dispatcher_->stop_and_join();
+        owned_outbound_dispatcher_.reset();
     }
     for (std::size_t k = 0; k < elastic_to_release && options_.release_elastic_slot; ++k) {
         options_.release_elastic_slot();

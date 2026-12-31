@@ -64,6 +64,7 @@ namespace workerlet::host {
 class StartupPermitCoordinator;
 class StructuredLog;
 class MetricsRegistry;
+class OutboundChannelDispatcher;
 class ServiceChannelBudget;
 class WorkerPoolCapacityLease;
 class GenerationPool;
@@ -85,6 +86,7 @@ struct GenerationPoolOptions {
     // thread-safe if concurrent pools share it.
     WorkerExecutor::WorkerFactory factory;
     std::shared_ptr<ServiceChannelBudget> channel_budget;
+    std::shared_ptr<OutboundChannelDispatcher> outbound_dispatcher;
     std::shared_ptr<WorkerPoolCapacityLease> capacity_lease;
     // Crash budget, backoff and startup-permit lane (§8.3). Requires
     // backoff_initial_ms > 0 and backoff_maximum_ms >= backoff_initial_ms
@@ -510,6 +512,7 @@ class GenerationPool : public std::enable_shared_from_this<GenerationPool> {
                                    const std::function<void()>& release_cb);
 
     GenerationPoolOptions options_;
+    std::shared_ptr<OutboundChannelDispatcher> owned_outbound_dispatcher_;
     WorkerRecoveryPolicy policy_; // validated copy
     GenerationRecoveryState recovery_state_;
     ServiceLifecycleState lifecycle_; // kActive for the pool's life

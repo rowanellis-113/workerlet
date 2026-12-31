@@ -54,15 +54,15 @@ int poll_ready(std::vector<PollFd>& fds) { return ::poll(fds.data(), fds.size(),
 #endif
 }
 struct AsyncResolver::Query : std::enable_shared_from_this<Query> {
-    asio::io_context& io;
+    asio::any_io_executor executor;
     asio::steady_timer timer;
     ares_channel channel = nullptr;
     Completion done;
     std::shared_ptr<Library> library_owner;
     std::map<ares_socket_t, short> sockets;
     bool canceled = false, completed = false;
-    explicit Query(asio::io_context& context, Completion callback)
-        : io(context), timer(context), done(std::move(callback)) {}
+    explicit Query(asio::any_io_executor exec, Completion callback)
+        : executor(std::move(exec)), timer(executor), done(std::move(callback)) {}
     ~Query() { cancel(); }
     static void socket_state(void* arg, ares_socket_t fd, int read, int write) {
         auto& self = *static_cast<Query*>(arg);
@@ -92,7 +92,7 @@ struct AsyncResolver::Query : std::enable_shared_from_this<Query> {
         completed = true;
         // c-ares can complete inline, under its channel lock. Leave that
         // callback before destroying the channel or calling the consumer.
-        asio::post(io,
+        asio::post(executor,
                    [self = shared_from_this(), error, endpoints = std::move(endpoints)]() mutable {
                        self->timer.cancel();
                        self->destroy_channel();
@@ -208,12 +208,13 @@ struct AsyncResolver::Query : std::enable_shared_from_this<Query> {
         });
     }
 };
-AsyncResolver::AsyncResolver(asio::io_context& io) : io_(io) {}
+AsyncResolver::AsyncResolver(asio::io_context& io) : executor_(io.get_executor()) {}
+AsyncResolver::AsyncResolver(asio::any_io_executor executor) : executor_(std::move(executor)) {}
 AsyncResolver::~AsyncResolver() { cancel(); }
 void AsyncResolver::resolve(const std::string& host, uint16_t port, Completion done,
                             const std::string& servers) {
     cancel();
-    query_ = std::make_shared<Query>(io_, std::move(done));
+    query_ = std::make_shared<Query>(executor_, std::move(done));
     query_->start(host, port, servers);
 }
 void AsyncResolver::cancel() {

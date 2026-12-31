@@ -8,6 +8,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const coreManagedFamilies = new Set([
+  'host_ws_upgrade_gates',
+  'websocket_outbound',
+  'websocket_frame_boundaries',
+  'websocket_throw_wire',
+  'websocket_budget',
+  'host_session_tracking',
+]);
+
 const families = [
   ['host_ws_upgrade_gates', 'test_host_ws_upgrade.mjs', true],
   ['workerd_ws_fixtures', 'test_workerd_ws_fixtures.mjs', true],
@@ -48,13 +57,14 @@ export function validatePlatformMatrix(inventory, system, node) {
     system === 'Linux'
       ? ['single-worker', 'static-pool', 'managed']
       : ['single-worker', 'static-pool'];
+  const coreModes = ['single-worker', 'static-pool', 'managed'];
   const normalize = (value) => {
     const result = path.resolve(value).replaceAll('\\', '/');
     return system === 'Windows' ? result.toLowerCase() : result;
   };
   const required = [];
   for (const [family, script, defaultName] of families)
-    for (const mode of modes) {
+    for (const mode of coreManagedFamilies.has(family) ? coreModes : modes) {
       const name = defaultName && mode === 'single-worker' ? family : `${family}_${mode}`;
       const test = byName.get(name);
       assert.ok(test, `${system}: missing required test ${name}`);
@@ -254,7 +264,7 @@ export function validatePlatformMatrix(inventory, system, node) {
     );
     required.push(name);
   }
-  if (system === 'Linux') {
+  {
     const name = 'websocket_managed_local_owner',
       entry = byName.get(name);
     assert.ok(entry, `${system}: missing required managed local owner test`);
@@ -304,8 +314,11 @@ export function validatePlatformMatrix(inventory, system, node) {
   if (system !== 'Linux')
     for (const name of byName.keys()) {
       assert.ok(
-        !families.some(([family]) => name === `${family}_managed`) &&
-          !name.startsWith('websocket_managed_'),
+        !families.some(
+          ([family]) => !coreManagedFamilies.has(family) && name === `${family}_managed`,
+        ) &&
+          !name.startsWith('websocket_managed_asan_resources_') &&
+          !name.startsWith('websocket_managed_tsan_resources_'),
         `${system}: Linux-only managed scenario registered: ${name}`,
       );
     }
@@ -340,7 +353,7 @@ export function validatePlatformMatrix(inventory, system, node) {
     );
     required.push(name);
   }
-  for (const mode of ['single-worker', 'static-pool'])
+  for (const mode of ['single-worker', 'static-pool', 'managed'])
     for (const scenario of [
       'idle',
       'parent-eof',
@@ -354,7 +367,7 @@ export function validatePlatformMatrix(inventory, system, node) {
       'stdio-fd',
       'malformed-fd',
       'file-fd',
-      ...(system === 'Windows' ? [] : ['signal']),
+      ...(system === 'Windows' ? (mode === 'managed' ? ['ctrl-break'] : []) : ['signal']),
     ]) {
       const name = `host_parent_stop_${mode}_${scenario}`,
         test = byName.get(name);

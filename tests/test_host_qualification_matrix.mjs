@@ -148,41 +148,37 @@ export function qualificationRequirements(options, manifest) {
       10,
     );
   }
-  if (system === 'Linux') {
-    for (const suffix of ['deploy_overlaps_quarantine', 'quarantine_releases_capacity']) {
-      const name = 'host_managed_executable_' + suffix;
-      add(name, [binary('test-host-managed-executable'), name, p(host), p(worker)], 40);
-    }
-    for (const suffix of [
-      'misconfigured_activation_capacity',
-      'prepare_failure_capacity',
-      'quarantine_aborted_generation',
-      'quarantine_expired_notifications',
-      'quarantine_pending_shutdown',
-      'quarantine_persist_failure',
-      'quarantine_prepared_generation_commits',
-      'quarantine_retire_stale',
-      'quarantine_same_generation_reactivation',
-      'quarantine_stale_generation',
-      'quarantine_stale_handles',
-    ]) {
-      const name = 'host_managed_' + suffix;
-      add(
-        name,
-        [
-          binary('test-host-managed'),
-          name,
-          p(worker),
-          binary('workerlet-compile'),
-          sourceFile('tests/fixtures/ipc-sync-response.js'),
-        ],
-        120,
-      );
-    }
+  for (const suffix of ['deploy_overlaps_quarantine', 'quarantine_releases_capacity']) {
+    const name = 'host_managed_executable_' + suffix;
+    add(name, [binary('test-host-managed-executable'), name, p(host), p(worker)], 40);
   }
-  for (const mode of system === 'Linux'
-    ? ['single-worker', 'static-pool', 'managed']
-    : ['single-worker', 'static-pool']) {
+  for (const suffix of [
+    'misconfigured_activation_capacity',
+    'prepare_failure_capacity',
+    'quarantine_aborted_generation',
+    'quarantine_expired_notifications',
+    'quarantine_pending_shutdown',
+    'quarantine_persist_failure',
+    'quarantine_prepared_generation_commits',
+    'quarantine_retire_stale',
+    'quarantine_same_generation_reactivation',
+    'quarantine_stale_generation',
+    'quarantine_stale_handles',
+  ]) {
+    const name = 'host_managed_' + suffix;
+    add(
+      name,
+      [
+        binary('test-host-managed'),
+        name,
+        p(worker),
+        binary('workerlet-compile'),
+        sourceFile('tests/fixtures/ipc-sync-response.js'),
+      ],
+      120,
+    );
+  }
+  for (const mode of ['single-worker', 'static-pool', 'managed']) {
     add(
       'gb18030_compatibility_' + mode,
       [p(node), sourceFile('tests/test_gb18030_compatibility.mjs'), p(host), p(worker), mode],
@@ -271,9 +267,7 @@ export function qualificationRequirements(options, manifest) {
       90,
     );
   }
-  for (const mode of system === 'Linux'
-    ? ['single-worker', 'static-pool', 'managed']
-    : ['single-worker', 'static-pool']) {
+  for (const mode of ['single-worker', 'static-pool', 'managed']) {
     add(
       'native_message_port_order_' + mode,
       [
@@ -337,9 +331,7 @@ export function qualificationRequirements(options, manifest) {
   );
   add('quickjs_call_dispatch', [binary('test-quickjs-call-dispatch')], 10);
   add('quickjs_iterator_storage', [binary('test-quickjs-iterator-storage')], 20);
-  for (const mode of system === 'Linux'
-    ? ['single-worker', 'static-pool', 'managed']
-    : ['single-worker', 'static-pool']) {
+  for (const mode of ['single-worker', 'static-pool', 'managed']) {
     add(
       'websocket_throw_wire_' + mode,
       [

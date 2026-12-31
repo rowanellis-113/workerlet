@@ -5,12 +5,14 @@
 #elif defined(__APPLE__)
 #include <libproc.h>
 #include <sys/proc_info.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #else
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -47,12 +49,26 @@ bool read_rss_kib(pid_t pid, std::uint64_t* rss_kib) {
     return true;
 }
 
-// PSS (proportional set size) has no Windows equivalent; the caller
-// falls back to RSS so the series never disappears.
+// Private committed memory + working set max on Windows so paged
+// private allocations are still accounted for by MemorySampler.
 bool read_pss_kib(pid_t pid, std::uint64_t* pss_kib) {
-    (void)pid;
-    (void)pss_kib;
-    return false;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (process == nullptr) {
+        return false;
+    }
+    PROCESS_MEMORY_COUNTERS_EX counters = {};
+    counters.cb = sizeof(counters);
+    const bool ok =
+        K32GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                                sizeof(counters)) != 0;
+    CloseHandle(process);
+    if (!ok) {
+        return false;
+    }
+    *pss_kib = static_cast<std::uint64_t>(
+                   std::max<SIZE_T>(counters.PrivateUsage, counters.WorkingSetSize)) /
+               1024ULL;
+    return true;
 }
 
 // CPU time of a process from GetProcessTimes (kernel + user time), in
@@ -92,9 +108,13 @@ bool read_rss_kib(pid_t pid, std::uint64_t* rss_kib) {
 }
 
 bool read_pss_kib(pid_t pid, std::uint64_t* pss_kib) {
-    (void)pid;
-    (void)pss_kib;
-    return false;
+    struct rusage_info_v4 ri = {};
+    if (proc_pid_rusage(static_cast<int>(pid), RUSAGE_INFO_V4,
+                        reinterpret_cast<rusage_info_t*>(&ri)) != 0) {
+        return false;
+    }
+    *pss_kib = static_cast<std::uint64_t>(ri.ri_phys_footprint) / 1024ULL;
+    return true;
 }
 
 bool read_cpu_seconds(pid_t pid, std::uint64_t* cpu_seconds) {

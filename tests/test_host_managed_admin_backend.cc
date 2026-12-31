@@ -1,33 +1,23 @@
-// Frozen M1D managed Admin adapter RED suite.
+// Frozen M1D managed Admin adapter RED suite (Linux, macOS, Windows).
 //
-// The HTTP layer may only expose the already-verified managed coordinator.
-// This suite freezes two distinct production roles:
+// Freezes two distinct production roles:
 //   1. ManagedAdminBackend maps an exact App ID to its ManagedHostOptions and
 //      calls the real managed_* coordinator functions.
 //   2. AsyncAdminBackend places deploy/retire work on a bounded background
 //      queue, returns an operation ID immediately, and owns observable
 //      validating -> terminal operation status without leaking inner errors.
 
-#include "host/managed_admin_backend.h"
+#include "host_win32_test_fs.h"
 
 #include "host/admin_api.h"
+#include "host/managed_admin_backend.h"
 #include "host/managed_host.h"
 #include "host/worker_executor.h"
 
-#include <fcntl.h>
-#if defined(_WIN32)
-#include "common/win32_compat.h"
-#else
-#include <sys/stat.h>
-#endif
-#if !defined(_WIN32)
-#include <unistd.h>
-#endif
-
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
-#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -162,25 +152,18 @@ struct StateFixture {
     std::string root;
 
     StateFixture() {
-        root = "/tmp/workerlet-managed-admin-XXXXXX";
-        require(mkdtemp(root.data()) != nullptr, "cannot create managed Admin state fixture");
-        require(mkdir((root + "/apps").c_str(), 0700) == 0,
+        root = workerlet::test_fs::create_secure_temp_dir("wl-mab");
+        require(!root.empty(), "cannot create managed Admin state fixture");
+        require(workerlet::test_fs::mkdir_owner_only(root + "/apps"),
                 "cannot create managed Admin apps directory");
-        require(mkdir((root + "/apps/orders").c_str(), 0700) == 0 &&
-                    mkdir((root + "/apps/payments").c_str(), 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(root + "/apps/orders") &&
+                    workerlet::test_fs::mkdir_owner_only(root + "/apps/payments"),
                 "cannot create managed Admin App directories");
         write_active("orders", "orders-v1", 'a');
         write_active("payments", "payments-v2", 'b');
     }
 
-    ~StateFixture() {
-        (void)unlink((root + "/apps/orders/active.json").c_str());
-        (void)unlink((root + "/apps/payments/active.json").c_str());
-        (void)rmdir((root + "/apps/orders").c_str());
-        (void)rmdir((root + "/apps/payments").c_str());
-        (void)rmdir((root + "/apps").c_str());
-        (void)rmdir(root.c_str());
-    }
+    ~StateFixture() { workerlet::test_fs::remove_tree_best_effort(root); }
 
     void write_active(const std::string& application, const std::string& version,
                       char digest_byte) {
@@ -189,29 +172,22 @@ struct StateFixture {
                                   "\",\"state\":\"active\",\"version\":\"" + version +
                                   "\",\"generation\":\"sha256:" + std::string(64, digest_byte) +
                                   "\"}";
-        const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        require(fd >= 0, "cannot create managed Admin active state");
-        std::size_t offset = 0;
-        while (offset < bytes.size()) {
-            const ssize_t count = write(fd, bytes.data() + offset, bytes.size() - offset);
-            if (count < 0 && errno == EINTR) {
-                continue;
-            }
-            require(count > 0, "cannot write managed Admin active state");
-            offset += static_cast<std::size_t>(count);
-        }
-        require(close(fd) == 0, "cannot close managed Admin active state");
+        require(workerlet::test_fs::write_file_owner_only(path, bytes),
+                "cannot write managed Admin active state");
     }
 
     std::string read_active(const std::string& application) const {
-        std::ifstream input(root + "/apps/" + application + "/active.json", std::ios::binary);
-        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        return workerlet::test_fs::read_file_bytes(root + "/apps/" + application + "/active.json");
     }
 };
 
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    require(workerlet::win32::ensure_winsock(), "cannot initialize Winsock");
+    workerlet::win32::set_binary_file_defaults();
+#endif
     require(argc == 2, "expected one managed Admin backend test mode");
     const std::string mode = argv[1];
 
@@ -334,10 +310,17 @@ int main(int argc, char** argv) {
         workerlet::host::AsyncAdminBackend backend(&managed, async_options);
 
         workerlet::host::AdminApiOptions api_options;
-        api_options.authorization.allowed_uid = static_cast<std::uint64_t>(geteuid());
         workerlet::host::AdminPeerCredentials peer;
+#if defined(_WIN32)
+        require(
+            workerlet::test_fs::query_current_user_sid(&api_options.authorization.allowed_user_sid),
+            "cannot query current Windows user SID");
+        peer.user_sid = api_options.authorization.allowed_user_sid;
+#else
+        api_options.authorization.allowed_uid = static_cast<std::uint64_t>(geteuid());
         peer.uid = static_cast<std::uint64_t>(geteuid());
         peer.gid = static_cast<std::uint64_t>(getegid());
+#endif
         workerlet::host::AdminRequest request;
         request.method = "GET";
         request.target = "/v1/apps/orders";

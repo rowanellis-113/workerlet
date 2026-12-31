@@ -1,12 +1,12 @@
-// Frozen M1D Unix Admin HTTP integration RED suite.
+// Frozen M1D Unix Admin HTTP integration RED suite (Linux, macOS, Windows).
 //
-// Unlike test_host_admin_api.cc's pure dispatcher tests, this suite sends
-// real HTTP/1 bytes over a connected AF_UNIX stream. The server boundary must
-// accept one connection, bind authorization to kernel peer credentials before
-// reading attacker-controlled bytes, use the Host's Boost.Beast framing
-// authority, enforce wire-level limits/timeouts, serialize one bounded JSON
-// response, close the accepted connection, and leave the listener owned by
-// the caller.
+// Sends real HTTP/1 bytes over a connected AF_UNIX stream. The server boundary
+// must accept one connection, bind authorization to kernel peer credentials
+// before reading attacker-controlled bytes, use Boost.Beast framing authority,
+// enforce wire-level limits/timeouts, serialize one bounded JSON response,
+// close the accepted connection, and leave the listener owned by the caller.
+
+#include "host_win32_test_fs.h"
 
 #if __has_include("host/admin_http.h")
 #include "host/admin_http.h"
@@ -18,14 +18,6 @@
 #include "host/admin_api.h"
 #include "host/metrics.h"
 #include "host/structured_log.h"
-
-#include <fcntl.h>
-#include <signal.h>
-#include <sys/socket.h>
-#include <sys/ioctl.h>
-#include <sys/time.h>
-#include <sys/un.h>
-#include <unistd.h>
 
 #include <atomic>
 #include <cerrno>
@@ -52,9 +44,11 @@ void require(bool condition, const std::string& message) {
     }
 }
 
+#if !defined(_WIN32)
 volatile sig_atomic_t sigpipe_count = 0;
 
 void record_sigpipe(int) { sigpipe_count = 1; }
+#endif
 
 #if WORKERLET_HAS_ADMIN_HTTP
 
@@ -108,8 +102,8 @@ struct ListenerFixture {
     int fd = -1;
 
     ListenerFixture() {
-        directory = "/tmp/workerlet-admin-http-XXXXXX";
-        require(mkdtemp(directory.data()) != nullptr, "cannot create Admin HTTP fixture directory");
+        directory = workerlet::test_fs::create_secure_temp_dir("wl-ah");
+        require(!directory.empty(), "cannot create Admin HTTP fixture directory");
         path = directory + "/admin.sock";
         workerlet::host::AdminSocketOptions socket_options;
         socket_options.path = path;
@@ -122,20 +116,23 @@ struct ListenerFixture {
 
     ~ListenerFixture() {
         if (fd >= 0) {
-            close(fd);
+            workerlet::test_fs::close_fd(fd);
         }
         if (!path.empty()) {
-            (void)unlink(path.c_str());
+            (void)workerlet::test_fs::unlink_path(path);
         }
-        if (!directory.empty()) {
-            (void)rmdir(directory.c_str());
-        }
+        workerlet::test_fs::remove_tree_best_effort(directory);
     }
 };
 
 workerlet::host::AdminHttpOptions http_options() {
     workerlet::host::AdminHttpOptions options;
+#if defined(_WIN32)
+    require(workerlet::test_fs::query_current_user_sid(&options.api.authorization.allowed_user_sid),
+            "cannot query current Windows user SID");
+#else
     options.api.authorization.allowed_uid = static_cast<std::uint64_t>(geteuid());
+#endif
     options.api.max_header_bytes = 1024;
     options.api.max_body_bytes = 1024;
     options.header_timeout_ms = 1000;
@@ -145,24 +142,16 @@ workerlet::host::AdminHttpOptions http_options() {
 }
 
 int connect_client(const std::string& path) {
-    const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    require(fd >= 0, "cannot create Admin HTTP client socket");
-    struct sockaddr_un address = {};
-    address.sun_family = AF_UNIX;
-    require(path.size() < sizeof(address.sun_path), "Admin HTTP fixture path is too long");
-    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-    require(connect(fd, reinterpret_cast<const struct sockaddr*>(&address), sizeof(address)) == 0,
-            "cannot connect Admin HTTP client");
-    const struct timeval timeout = {2, 0};
-    require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0,
-            "cannot bound Admin HTTP client receive");
+    const int fd = workerlet::test_fs::connect_af_unix_client(path, 2000);
+    require(fd >= 0, "cannot connect Admin HTTP client");
     return fd;
 }
 
 void send_all(int fd, const std::string& bytes) {
     std::size_t offset = 0;
     while (offset < bytes.size()) {
-        const ssize_t count = send(fd, bytes.data() + offset, bytes.size() - offset, 0);
+        const ssize_t count =
+            workerlet::win32::send_fd(fd, bytes.data() + offset, bytes.size() - offset, 0);
         if (count < 0 && errno == EINTR) {
             continue;
         }
@@ -175,7 +164,7 @@ std::string receive_to_eof(int fd) {
     std::string bytes;
     char buffer[4096];
     for (;;) {
-        const ssize_t count = recv(fd, buffer, sizeof(buffer), 0);
+        const ssize_t count = workerlet::win32::recv_fd(fd, buffer, sizeof(buffer), 0);
         if (count > 0) {
             bytes.append(buffer, static_cast<std::size_t>(count));
             require(bytes.size() <= 64U * 1024U, "Admin HTTP response exceeded the test ceiling");
@@ -220,10 +209,11 @@ std::string exchange(const workerlet::host::AdminHttpOptions& options, FakeAdmin
         send_all(client, request_bytes);
     }
     if (shutdown_request) {
-        require(shutdown(client, SHUT_WR) == 0, "cannot finish Admin HTTP request stream");
+        require(workerlet::test_fs::shutdown_write_fd(client) == 0,
+                "cannot finish Admin HTTP request stream");
     }
     const std::string response = receive_to_eof(client);
-    close(client);
+    workerlet::test_fs::close_fd(client);
     server.join();
     require(served, "Admin HTTP connection failed: " + server_error);
     return response;
@@ -247,9 +237,9 @@ std::string drip_exchange(const workerlet::host::AdminHttpOptions& options,
     const auto started = std::chrono::steady_clock::now();
     for (const char byte : drip_bytes) {
 #if defined(MSG_NOSIGNAL)
-        const ssize_t count = send(client, &byte, 1, MSG_NOSIGNAL);
+        const ssize_t count = workerlet::win32::send_fd(client, &byte, 1, MSG_NOSIGNAL);
 #else
-        const ssize_t count = send(client, &byte, 1, 0);
+        const ssize_t count = workerlet::win32::send_fd(client, &byte, 1, 0);
 #endif
         if (count != 1) {
             break;
@@ -258,27 +248,23 @@ std::string drip_exchange(const workerlet::host::AdminHttpOptions& options,
     }
     const std::string response = receive_to_eof(client);
     *elapsed = std::chrono::steady_clock::now() - started;
-    close(client);
+    workerlet::test_fs::close_fd(client);
     server.join();
     require(served, "Admin HTTP drip connection failed: " + server_error);
     return response;
 }
 
-// Wait for each fragment to leave the kernel receive queue before sending
-// the next. Unlike sleeps between writes, this forces separate transport
-// reads even on a busy runner. The accepted descriptor stays open until the
-// client finishes sending, including when the parser rejects a prefix.
 std::string fragmented_exchange(const workerlet::host::AdminHttpOptions& options,
                                 FakeAdminBackend* backend,
                                 const std::vector<std::string>& fragments,
                                 bool allow_early_response = false) {
     int sockets[2] = {-1, -1};
-    require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
-            "cannot create fragmented Admin HTTP fixture");
-    const struct timeval timeout = {2, 0};
-    require(setsockopt(sockets[1], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0,
+    require(workerlet::test_fs::create_af_unix_connected_pair(sockets),
+            "cannot create fragmented Admin HTTP AF_UNIX fixture");
+    require(workerlet::win32::setsockopt_recv_timeout_fd(sockets[1], 2000) == 0,
             "cannot bound fragmented Admin HTTP receive");
-    std::atomic<bool> finished{false}, sent{false};
+    std::atomic<bool> finished{false};
+    std::atomic<bool> sent{false};
     bool served = false;
     std::string server_error;
     std::thread server([&]() {
@@ -288,22 +274,9 @@ std::string fragmented_exchange(const workerlet::host::AdminHttpOptions& options
         while (!sent.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        // A rejection can race the next client write after FIONREAD became
-        // zero. The fixture owns this fd: discard those in-flight bytes only
-        // after SHUT_WR, without feeding them to the parser or dispatcher.
-        // Otherwise closing with unread bytes can reset a valid 400/413/431
-        // response. Backend and exact-response assertions remain unchanged.
-        char discarded[4096];
-        for (;;) {
-            const ssize_t count = recv(sockets[0], discarded, sizeof(discarded), MSG_DONTWAIT);
-            if (count > 0 || (count < 0 && errno == EINTR)) {
-                continue;
-            }
-            require(count == 0 || errno == EAGAIN || errno == EWOULDBLOCK,
-                    "cannot finish fragmented Admin HTTP fixture");
-            break;
-        }
-        close(sockets[0]);
+        require(workerlet::test_fs::drain_socket_nonblocking(sockets[0]),
+                "cannot finish fragmented Admin HTTP fixture");
+        workerlet::test_fs::close_fd(sockets[0]);
     });
     std::size_t fragments_sent = 0;
     for (const auto& fragment : fragments) {
@@ -312,17 +285,13 @@ std::string fragmented_exchange(const workerlet::host::AdminHttpOptions& options
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         for (;;) {
             int available = -1;
-            require(ioctl(sockets[0], FIONREAD, &available) == 0,
+            require(workerlet::test_fs::socket_fionread(sockets[0], &available),
                     "cannot observe Admin HTTP fragment consumption");
             if (available == 0 || finished.load()) {
                 break;
             }
             require(std::chrono::steady_clock::now() < deadline,
                     "Admin HTTP fragment was not consumed");
-            // Keep FIONREAD as the per-fragment read barrier, but do not
-            // make every byte pay for a timer. Darwin may coalesce short
-            // sleeps enough to exhaust the real HTTP phase deadline before
-            // this fixture has delivered the bytes that exercise a limit.
             std::this_thread::yield();
         }
         if (finished.load()) {
@@ -331,10 +300,11 @@ std::string fragmented_exchange(const workerlet::host::AdminHttpOptions& options
     }
     require(allow_early_response || fragments_sent == fragments.size(),
             "Admin HTTP accepted a request before all fragments were sent");
-    require(shutdown(sockets[1], SHUT_WR) == 0, "cannot finish fragmented Admin HTTP request");
+    require(workerlet::test_fs::shutdown_write_fd(sockets[1]) == 0,
+            "cannot finish fragmented Admin HTTP request");
     sent.store(true);
     const std::string response = receive_to_eof(sockets[1]);
-    close(sockets[1]);
+    workerlet::test_fs::close_fd(sockets[1]);
     server.join();
     require(served, "fragmented Admin HTTP connection failed: " + server_error);
     return response;
@@ -370,6 +340,10 @@ void require_json_http_response(const std::string& response, unsigned status) {
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    require(workerlet::win32::ensure_winsock(), "cannot initialize Winsock");
+    workerlet::win32::set_binary_file_defaults();
+#endif
     require(argc == 2, "expected one Admin HTTP test mode");
     const std::string mode = argv[1];
 
@@ -394,7 +368,6 @@ int main(int argc, char** argv) {
         require(response_body(response).find("op-http-1") != std::string::npos,
                 "Admin HTTP response omitted operation identity");
 
-        // Verify parameterized UTF-8 JSON Content-Type over real HTTP transport.
         const std::string charset_request = "POST /v1/deploy HTTP/1.1\r\n"
                                             "Host: localhost\r\n"
                                             "Content-Type: application/json; charset=utf-8\r\n"
@@ -405,7 +378,6 @@ int main(int argc, char** argv) {
         require(backend.deploy_calls == 2,
                 "Admin HTTP rejected application/json; charset=utf-8 deploy");
 
-        // Verify GET /metrics preserves Prometheus text/plain Content-Type.
         workerlet::host::MetricsRegistry metrics;
         workerlet::host::AdminHttpOptions metrics_options = http_options();
         metrics_options.api.metrics = &metrics;
@@ -443,8 +415,6 @@ int main(int argc, char** argv) {
 
     if (mode == "host_admin_http_chunked_requests") {
         const std::string body = "{\"app\":\"orders\",\"version\":\"v1\"}";
-        // 0x1f == 31 bytes. The extension and trailer exercise structured
-        // elements which Beast may leave unconsumed even without need_more.
         require(body.size() == 31, "chunk fixture length changed");
         const std::string request =
             "POST /v1/deploy HTTP/1.1\r\nHost: localhost\r\n"
@@ -525,8 +495,6 @@ int main(int argc, char** argv) {
                     backend.last_version == "v1",
                 "Admin buffer boundary changed deploy dispatch");
 
-        // An unfinished chunk extension is not decoded body data; its
-        // storage must be bounded even though the body ceiling is not hit.
         const std::string chunk_header =
             "POST /v1/deploy HTTP/1.1\r\n"
             "Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
@@ -534,8 +502,6 @@ int main(int argc, char** argv) {
         for (unsigned index = 0; index < 7; ++index) {
             fragments.push_back(std::string(512, 'x'));
         }
-        // Stop exactly at the wire-metadata ceiling, without leaving extra
-        // unread bytes which would make a Unix close reset the response.
         fragments.push_back(std::string(4096 - 6 - 7 * 512, 'x'));
         FakeAdminBackend rejected;
         require_json_http_response(fragmented_exchange(http_options(), &rejected, fragments, true),
@@ -547,15 +513,17 @@ int main(int argc, char** argv) {
 
     if (mode == "host_admin_http_peer_rejected_before_read") {
         workerlet::host::AdminHttpOptions options = http_options();
+#if defined(_WIN32)
+        options.api.authorization.allowed_user_sid = "S-1-5-18";
+#else
         options.api.authorization.allowed_uid = static_cast<std::uint64_t>(geteuid()) + 1U;
         options.api.authorization.allowed_gid = std::nullopt;
+#endif
         std::vector<std::string> log_lines;
         workerlet::host::StructuredLog log(
             [&](const std::string& line) { log_lines.push_back(line); });
         options.api.log = &log;
         FakeAdminBackend backend;
-        // Send no HTTP bytes. A 403 proves the accepted connection was bound
-        // to its kernel peer before the parser waited on attacker input.
         const std::string response = exchange(options, &backend, {}, false);
         log.flush();
         require_json_http_response(response, 403);
@@ -571,20 +539,28 @@ int main(int argc, char** argv) {
         require(saw_admin_auth_forbidden,
                 "unauthorized Admin HTTP peer did not emit control-plane admin_auth audit log");
 
-        // Also verify accept_admin_connection sets FD_CLOEXEC on accepted fds.
         ListenerFixture cloexec_listener;
         int accepted_fd = -1;
         std::thread acceptor(
             [&]() { accepted_fd = workerlet::host::accept_admin_connection(cloexec_listener.fd); });
         const int probe_client = connect_client(cloexec_listener.path);
         acceptor.join();
-        close(probe_client);
-        require(accepted_fd >= 0, "accept_admin_connection failed on valid Unix socket");
+        workerlet::test_fs::close_fd(probe_client);
+        require(accepted_fd >= 0, "accept_admin_connection failed on valid AF_UNIX socket");
+#if defined(_WIN32)
+        DWORD handle_flags = 0;
+        const bool info_ok =
+            GetHandleInformation(reinterpret_cast<HANDLE>(_get_osfhandle(accepted_fd)),
+                                 &handle_flags) != 0;
+        workerlet::test_fs::close_fd(accepted_fd);
+        require(info_ok && (handle_flags & HANDLE_FLAG_INHERIT) == 0,
+                "accept_admin_connection left accepted handle inheritable");
+#else
         const int fd_flags = fcntl(accepted_fd, F_GETFD);
         close(accepted_fd);
         require(fd_flags >= 0 && (fd_flags & FD_CLOEXEC) != 0,
                 "accept_admin_connection did not set FD_CLOEXEC on accepted fd");
-
+#endif
         std::cout << "PASS" << std::endl;
         return 0;
     }
@@ -670,13 +646,9 @@ int main(int argc, char** argv) {
     }
 
     if (mode == "host_admin_http_accepted_fd_remains_caller_owned") {
-        // The long-lived service owns active_fd until it clears the slot
-        // under its shutdown mutex. The accepted-connection transport must
-        // therefore never close the caller's descriptor behind its back;
-        // serve_one is the wrapper that owns and closes its accepted fd.
         int sockets[2] = {-1, -1};
-        require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
-                "cannot create accepted-fd ownership fixture");
+        require(workerlet::test_fs::create_af_unix_connected_pair(sockets),
+                "cannot create accepted-fd ownership AF_UNIX fixture");
         FakeAdminBackend backend;
         bool served = false;
         std::string server_error;
@@ -689,34 +661,30 @@ int main(int argc, char** argv) {
                                     "Content-Type: application/json\r\nContent-Length: " +
                                     std::to_string(body.size()) + "\r\n\r\n" + body;
         send_all(sockets[1], request);
-        require(shutdown(sockets[1], SHUT_WR) == 0, "cannot finish accepted-fd ownership request");
+        require(workerlet::test_fs::shutdown_write_fd(sockets[1]) == 0,
+                "cannot finish accepted-fd ownership request");
         server.join();
         require(served, "accepted-fd transport failed: " + server_error);
-        require(fcntl(sockets[0], F_GETFD) >= 0,
+        require(workerlet::test_fs::is_fd_open(sockets[0]),
                 "accepted-fd transport closed its caller-owned descriptor");
-        close(sockets[0]);
-        close(sockets[1]);
+        workerlet::test_fs::close_fd(sockets[0]);
+        workerlet::test_fs::close_fd(sockets[1]);
         std::cout << "PASS" << std::endl;
         return 0;
     }
 
     if (mode == "host_admin_http_closed_peer_does_not_raise_sigpipe") {
-        // A management client may disappear after sending a complete request
-        // but before reading the response. Exercise the transport under the
-        // process-default SIGPIPE disposition: Linux uses MSG_NOSIGNAL while
-        // platforms without that flag (notably macOS) must suppress SIGPIPE
-        // on the socket itself. A temporary handler lets the test observe
-        // any attempted SIGPIPE without allowing it to terminate CTest.
         int sockets[2] = {-1, -1};
-        require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
-                "cannot create Admin SIGPIPE fixture");
+        require(workerlet::test_fs::create_af_unix_connected_pair(sockets),
+                "cannot create Admin closed-peer AF_UNIX fixture");
         const std::string body = "{\"app\":\"orders\",\"version\":\"v1\"}";
         const std::string request = "POST /v1/deploy HTTP/1.1\r\nHost: local\r\n"
                                     "Content-Type: application/json\r\nContent-Length: " +
                                     std::to_string(body.size()) + "\r\n\r\n" + body;
         send_all(sockets[1], request);
-        close(sockets[1]);
+        workerlet::test_fs::close_fd(sockets[1]);
 
+#if !defined(_WIN32)
         struct sigaction action = {};
         action.sa_handler = record_sigpipe;
         sigemptyset(&action.sa_mask);
@@ -724,16 +692,21 @@ int main(int argc, char** argv) {
         require(sigaction(SIGPIPE, &action, &previous) == 0,
                 "cannot install Admin SIGPIPE observer");
         sigpipe_count = 0;
+#endif
         FakeAdminBackend backend;
         std::string server_error;
         const bool served = workerlet::host::serve_accepted_admin_http_connection(
             sockets[0], http_options(), &backend, &server_error);
+#if !defined(_WIN32)
         const sig_atomic_t observed = sigpipe_count;
         require(sigaction(SIGPIPE, &previous, nullptr) == 0,
                 "cannot restore Admin SIGPIPE disposition");
-        close(sockets[0]);
+#endif
+        workerlet::test_fs::close_fd(sockets[0]);
         require(!served, "closed Admin peer unexpectedly accepted a response");
+#if !defined(_WIN32)
         require(observed == 0, "closed Admin peer raised SIGPIPE in the Host");
+#endif
         std::cout << "PASS" << std::endl;
         return 0;
     }

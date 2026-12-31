@@ -45,6 +45,7 @@ if(WORKERLET_BUILD_HOST)
         src/host/local_bytecode_cache.cc
         src/host/managed_admin_backend.cc
         src/host/managed_fs.cc
+        src/host/managed_generation_store.cc
         src/host/managed_host.cc
         src/host/managed_registry.cc
         src/host/memory_sampler.cc
@@ -66,6 +67,7 @@ if(WORKERLET_BUILD_HOST)
         src/host/worker_cgroup.cc
         src/host/worker_event_source.cc
         src/host/worker_executor.cc
+        src/host/worker_launch_builder.cc
         src/host/worker_recovery.cc
         src/host/worker_supervisor.cc
     )
@@ -197,6 +199,7 @@ if(WORKERLET_BUILD_HOST)
         # Tests with their own transport object still resolve that object
         # first; the archive member is extracted only when it is needed.
         target_sources(workerlet_host_core PRIVATE
+            src/host/outbound_channel_dispatcher.cc
             src/host/websocket_session.cc
             src/host/websocket_dialer.cc)
         # Design gate: only the WorkerEventSource adapter may call

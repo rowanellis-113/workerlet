@@ -3,6 +3,9 @@
 // selection, policy/secret compilation, staging, worker warm-up with the
 // real workerlet-core, active.json persistence, retire and recovery.
 
+#include "host_win32_test_fs.h"
+
+#include "common/json_escape.h"
 #include "ed25519_test_helpers.h"
 #include "host/managed_fs.h"
 #include "host/managed_host.h"
@@ -23,26 +26,30 @@
 
 #include <algorithm>
 #include <atomic>
+#if !defined(_WIN32)
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
-#include <chrono>
 #include <barrier>
 #include <cerrno>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
-#include <poll.h>
 #include <set>
 #include <sstream>
 #include <string>
@@ -93,77 +100,85 @@ void require(bool condition, const std::string& message) {
 }
 
 void write_file(const std::string& path, const std::string& content) {
-    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    require(fd >= 0, "cannot create fixture file: " + path);
-    require(content.empty() ||
-                write(fd, content.data(), content.size()) == static_cast<ssize_t>(content.size()),
-            "cannot write fixture file");
-    close(fd);
+    require(workerlet::test_fs::write_file_owner_only(path, content),
+            "cannot write fixture file: " + path);
 }
 
 std::string read_file(const std::string& path) {
-    const int fd = open(path.c_str(), O_RDONLY);
-    require(fd >= 0, "cannot open file: " + path);
-    std::string out;
-    char buffer[4096];
-    for (;;) {
-        const ssize_t count = read(fd, buffer, sizeof(buffer));
-        if (count <= 0) {
-            break;
-        }
-        out.append(buffer, static_cast<std::size_t>(count));
-    }
-    close(fd);
-    return out;
+    std::ifstream in(std::filesystem::path(path), std::ios::binary);
+    require(in.is_open(), "cannot open file: " + path);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
 bool directory_has_entries(const std::string& path) {
-    DIR* directory = opendir(path.c_str());
-    require(directory != nullptr, "cannot open directory: " + path);
-    bool found = false;
-    for (;;) {
-        errno = 0;
-        dirent* entry = readdir(directory);
-        if (entry == nullptr) {
-            require(errno == 0, "cannot enumerate directory: " + path);
-            break;
-        }
-        if (std::strcmp(entry->d_name, ".") != 0 && std::strcmp(entry->d_name, "..") != 0) {
-            found = true;
-            break;
-        }
-    }
-    closedir(directory);
-    return found;
+    std::error_code ec;
+    std::filesystem::directory_iterator it(std::filesystem::path(path), ec);
+    require(!ec, "cannot open directory: " + path);
+    return it != std::filesystem::directory_iterator();
 }
 
 bool directory_files_contain(const std::string& path, const std::string& needle) {
-    DIR* directory = opendir(path.c_str());
-    require(directory != nullptr, "cannot open directory: " + path);
-    bool found = false;
-    for (;;) {
-        errno = 0;
-        dirent* entry = readdir(directory);
-        if (entry == nullptr) {
-            require(errno == 0, "cannot enumerate directory: " + path);
-            break;
-        }
-        if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0) {
-            continue;
-        }
-        const std::string file = path + "/" + entry->d_name;
-        struct stat metadata = {};
-        require(lstat(file.c_str(), &metadata) == 0, "cannot inspect generation file: " + file);
-        if (S_ISREG(metadata.st_mode) && read_file(file).find(needle) != std::string::npos) {
-            found = true;
-            break;
+    std::error_code ec;
+    std::filesystem::directory_iterator it(std::filesystem::path(path), ec);
+    require(!ec, "cannot open directory: " + path);
+    for (const auto& entry : it) {
+        const std::string file = entry.path().string();
+        if (workerlet::test_fs::is_regular_file_nofollow(file) &&
+            read_file(file).find(needle) != std::string::npos) {
+            return true;
         }
     }
-    closedir(directory);
-    return found;
+    return false;
 }
 
 std::string run_command(const std::vector<std::string>& argv) {
+    require(!argv.empty(), "empty command");
+#if defined(_WIN32)
+    std::wstring wide_exe;
+    require(workerlet::win32::utf8_to_wide(argv[0], &wide_exe), "cannot widen executable path");
+    std::wstring cmdline;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        if (i > 0) {
+            cmdline.push_back(L' ');
+        }
+        std::wstring wide_arg;
+        require(workerlet::win32::utf8_to_wide(argv[i], &wide_arg), "cannot widen arg");
+        workerlet::win32::append_windows_quoted_arg_w(&cmdline, wide_arg);
+    }
+    SECURITY_ATTRIBUTES sa = {};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE pipe_read = nullptr;
+    HANDLE pipe_write = nullptr;
+    require(CreatePipe(&pipe_read, &pipe_write, &sa, 0) != 0, "cannot create command pipe");
+    require(SetHandleInformation(pipe_read, HANDLE_FLAG_INHERIT, 0) != 0,
+            "cannot clear inherit on pipe read");
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = pipe_write;
+    si.hStdError = pipe_write;
+    PROCESS_INFORMATION pi = {};
+    const BOOL created = CreateProcessW(wide_exe.c_str(), cmdline.data(), nullptr, nullptr, TRUE, 0,
+                                        nullptr, nullptr, &si, &pi);
+    CloseHandle(pipe_write);
+    require(created != 0, "cannot spawn command: " + argv[0]);
+    CloseHandle(pi.hThread);
+    std::string output;
+    char buffer[4096];
+    DWORD read_now = 0;
+    while (ReadFile(pipe_read, buffer, sizeof(buffer), &read_now, nullptr) && read_now > 0) {
+        output.append(buffer, read_now);
+    }
+    CloseHandle(pipe_read);
+    require(WaitForSingleObject(pi.hProcess, 60000) == WAIT_OBJECT_0, "command timed out");
+    DWORD exit_code = 1;
+    require(GetExitCodeProcess(pi.hProcess, &exit_code) != 0, "cannot read command exit code");
+    CloseHandle(pi.hProcess);
+    require(exit_code == 0, "command failed: " + output);
+    return output;
+#else
     std::vector<char*> args;
     for (const std::string& argument : argv) {
         args.push_back(const_cast<char*>(argument.c_str()));
@@ -196,38 +211,65 @@ std::string run_command(const std::vector<std::string>& argv) {
     waitpid(pid, &status, 0);
     require(WIFEXITED(status) && WEXITSTATUS(status) == 0, "command failed: " + output);
     return output;
+#endif
 }
 
 struct Fixtures {
     std::string apps_root;
     std::string state_root;
     std::string secret_root;
+    std::string gate_root;
     workerlet::host::ManagedDir apps_dir;
     workerlet::host::ManagedDir secrets_dir;
+    std::string self_exe;
     std::string worker_path;
     std::string compiler_tool;
     std::string fixture_source;
     std::string vdir;
+
+    Fixtures() = default;
+    Fixtures(Fixtures&&) noexcept = default;
+    Fixtures& operator=(Fixtures&&) noexcept = default;
+    Fixtures(const Fixtures&) = delete;
+    Fixtures& operator=(const Fixtures&) = delete;
+
+    ~Fixtures() {
+        apps_dir.reset();
+        secrets_dir.reset();
+        workerlet::test_fs::remove_tree_best_effort(apps_root);
+        workerlet::test_fs::remove_tree_best_effort(state_root);
+        workerlet::test_fs::remove_tree_best_effort(secret_root);
+        workerlet::test_fs::remove_tree_best_effort(gate_root);
+    }
+
+    std::string ensure_gate_root() {
+        if (gate_root.empty()) {
+            gate_root = workerlet::test_fs::create_sandbox_accessible_gate_dir("wl-mg");
+            require(!gate_root.empty(), "cannot create gate worker root");
+        }
+        return gate_root;
+    }
 };
 
-Fixtures make_fixtures(const char* worker_path, const char* compiler_tool,
+Fixtures make_fixtures(const char* self_exe, const char* worker_path, const char* compiler_tool,
                        const char* fixture_source) {
     Fixtures f;
-    f.apps_root = "/tmp/workerlet-managed-apps-XXXXXX";
-    require(mkdtemp(&f.apps_root[0]) != nullptr, "cannot create apps root");
-    f.state_root = "/tmp/workerlet-managed-state-XXXXXX";
-    require(mkdtemp(&f.state_root[0]) != nullptr, "cannot create state root");
-    f.secret_root = "/tmp/workerlet-managed-secrets-XXXXXX";
-    require(mkdtemp(&f.secret_root[0]) != nullptr, "cannot create secret root");
+    f.self_exe = self_exe != nullptr ? self_exe : "";
+    f.apps_root = workerlet::test_fs::create_secure_temp_dir("wl-ma");
+    require(!f.apps_root.empty(), "cannot create apps root");
+    f.state_root = workerlet::test_fs::create_secure_temp_dir("wl-ms");
+    require(!f.state_root.empty(), "cannot create state root");
+    f.secret_root = workerlet::test_fs::create_secure_temp_dir("wl-mc");
+    require(!f.secret_root.empty(), "cannot create secret root");
     require(workerlet::host::ManagedDir::open_verified_root(f.apps_root, &f.apps_dir) &&
                 workerlet::host::ManagedDir::open_verified_root(f.secret_root, &f.secrets_dir),
             "cannot open fixture roots");
     f.worker_path = worker_path;
     f.compiler_tool = compiler_tool;
     f.fixture_source = fixture_source;
-    require(mkdirat(f.apps_dir.posix_fd(), "orders", 0700) == 0, "cannot create app dir");
+    require(workerlet::test_fs::mkdir_owner_only(f.apps_root + "/orders"), "cannot create app dir");
     f.vdir = f.apps_root + "/orders/v1";
-    require(mkdir(f.vdir.c_str(), 0700) == 0, "cannot create version dir");
+    require(workerlet::test_fs::mkdir_owner_only(f.vdir), "cannot create version dir");
     return f;
 }
 
@@ -249,7 +291,7 @@ const char* kThreeWorkerAppConfig =
 void create_version(const Fixtures& fixtures, const std::string& version, const std::string& config,
                     const std::string& bundle) {
     const std::string directory = fixtures.apps_root + "/orders/" + version;
-    require(mkdir(directory.c_str(), 0700) == 0, "cannot create version directory");
+    require(workerlet::test_fs::mkdir_owner_only(directory), "cannot create version directory");
     write_file(directory + "/workerlet.json", config);
     write_file(directory + "/bundle.mjs", bundle);
 }
@@ -360,17 +402,24 @@ struct ManagedPoolObservation {
             std::cout << '}' << std::endl;
             if (child.pid == killed_pid) {
                 ++killed;
+#if defined(_WIN32)
+                require(child.status.observed && !child.status.destroy_forced &&
+                            child.status.wait_error == 0 && !child.status.clean(),
+                        "a killed Managed Worker must retain its non-clean termination");
+#else
                 require(child.status.observed && !child.status.destroy_forced &&
                             child.status.wait_error == 0 && child.status.signal == SIGKILL &&
                             !child.status.clean(),
                         "a killed Managed Worker must retain its actual signal");
+#endif
             } else {
                 require(child.status.clean(),
                         "natural Managed drain must retain actual OS exit zero");
             }
-            // This probe runs after pool.wait() joined the sole reaper.
-            // ECHILD proves the product already reaped it; a zombie that
-            // this test itself reaps must fail, even if its exit was zero.
+#if defined(_WIN32)
+            require(!workerlet::test_fs::is_process_alive(child.pid),
+                    "Managed product reaper must reclaim every owned child before return");
+#else
             int status = 0;
             pid_t waited;
             do {
@@ -378,6 +427,7 @@ struct ManagedPoolObservation {
             } while (waited < 0 && errno == EINTR);
             require(waited == -1 && errno == ECHILD,
                     "Managed product reaper must reclaim every owned child before return");
+#endif
         }
         require(killed == (killed_pid > 0 ? 1U : 0U), "exact killed Worker identity");
     }
@@ -530,12 +580,27 @@ bool set_host_stdio_streams(Policy* policy, std::vector<std::string> streams) {
 // case deterministic without allowing the old unbounded reader to consume
 // the machine's memory.
 bool recovery_fails_promptly(workerlet::host::ManagedHostOptions* options,
-                             std::chrono::milliseconds timeout, rlim_t address_space_ceiling = 0) {
+                             std::chrono::milliseconds timeout,
+                             std::uint64_t address_space_ceiling = 0) {
+#if defined(_WIN32)
+    (void)address_space_ceiling;
+    const auto started = std::chrono::steady_clock::now();
+    workerlet::host::OperationStatus status;
+    const workerlet::host::DeployOutcome recovered =
+        workerlet::host::managed_recover(options, &status);
+    for (workerlet_worker* worker : recovered.workers) {
+        workerlet_worker_destroy(worker);
+    }
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    return !recovered.ok && status.state == workerlet::host::OperationState::kFailed &&
+           elapsed < timeout;
+#else
     const pid_t child = fork();
     require(child >= 0, "cannot fork recovery boundary probe");
     if (child == 0) {
         if (address_space_ceiling != 0) {
-            const struct rlimit limit = {address_space_ceiling, address_space_ceiling};
+            const struct rlimit limit = {static_cast<rlim_t>(address_space_ceiling),
+                                         static_cast<rlim_t>(address_space_ceiling)};
             if (setrlimit(RLIMIT_AS, &limit) != 0) {
                 _exit(3);
             }
@@ -569,6 +634,7 @@ bool recovery_fails_promptly(workerlet::host::ManagedHostOptions* options,
     require(waitpid(child, &child_status, 0) == child,
             "cannot reap blocked recovery boundary probe");
     return false;
+#endif
 }
 
 // Worker request helper (same contract as the other worker tests).
@@ -611,10 +677,17 @@ std::string run_request(workerlet_worker* worker) {
         if (std::chrono::steady_clock::now() >= deadline) {
             fail("request timeout");
         }
+#if defined(_WIN32)
+        WSAPOLLFD descriptor = {};
+        descriptor.fd = static_cast<SOCKET>(_get_osfhandle(workerlet_worker_fd(worker)));
+        descriptor.events = POLLRDNORM;
+        WSAPoll(&descriptor, 1, 50);
+#else
         struct pollfd descriptor = {};
         descriptor.fd = workerlet_worker_fd(worker);
         descriptor.events = POLLIN;
         poll(&descriptor, 1, 50);
+#endif
     }
 }
 
@@ -878,10 +951,22 @@ void install_compatibility_mismatch(const Fixtures& fixtures, const TestKey& key
 }
 
 std::size_t open_directory_handles(const std::string& path) {
+#if defined(_WIN32)
+    (void)path;
+    DWORD handle_count = 0;
+    require(GetProcessHandleCount(GetCurrentProcess(), &handle_count) != 0,
+            "query Win32 process handle count");
+    return static_cast<std::size_t>(handle_count);
+#else
     struct stat expected{};
     require(stat(path.c_str(), &expected) == 0 && S_ISDIR(expected.st_mode),
             "stat observed App state directory");
-    DIR* descriptors = opendir("/proc/self/fd");
+#if defined(__APPLE__)
+    const char* fd_dir = "/dev/fd";
+#else
+    const char* fd_dir = "/proc/self/fd";
+#endif
+    DIR* descriptors = opendir(fd_dir);
     require(descriptors != nullptr, "open own descriptor inventory");
     std::size_t count = 0;
     while (const auto* entry = readdir(descriptors)) {
@@ -896,6 +981,7 @@ std::size_t open_directory_handles(const std::string& path) {
     }
     require(closedir(descriptors) == 0, "close own descriptor inventory");
     return count;
+#endif
 }
 
 void test_quarantine_ordering(const std::string& mode, Fixtures& fixtures) {
@@ -987,7 +1073,8 @@ void test_quarantine_ordering(const std::string& mode, Fixtures& fixtures) {
                 !request->completed.load() && !exited_pending && !target->exit_status().observed,
                 "App lock holds persistence; quarantine must not shut down its live target yet");
             if (aborted) {
-                require(remove(active_path.c_str()) == 0 && mkdir(active_path.c_str(), 0700) == 0,
+                require(workerlet::test_fs::unlink_path(active_path) &&
+                            workerlet::test_fs::mkdir_owner_only(active_path),
                         "deny the actual activation rename after prepare");
             }
         }
@@ -1006,6 +1093,13 @@ void test_quarantine_ordering(const std::string& mode, Fixtures& fixtures) {
     bool contract = true;
     if (scenario == "stale_handles") {
         const auto directory = fixtures.state_root + "/apps/orders";
+        // Warm one skipped call before baseline so one-time runtime handle
+        // caches (e.g. Win32 thread/token caches) are already initialized.
+        {
+            OperationStatus warmup_status;
+            (void)managed_quarantine(&options, first.generation_digest, &warmup_status,
+                                     [] { return false; });
+        }
         const auto before = open_directory_handles(directory);
         unsigned guard_calls = 0;
         for (unsigned i = 0; i < 100; ++i) {
@@ -1021,8 +1115,15 @@ void test_quarantine_ordering(const std::string& mode, Fixtures& fixtures) {
         std::cout << "QUARANTINE_DIRECTORY_HANDLES {\"attempts\":100,\"before\":" << before
                   << ",\"after\":" << after << ",\"guardCalls\":" << guard_calls << "}"
                   << std::endl;
+#if defined(_WIN32)
+        // Process-wide handle count can fluctuate by 1-2 for unrelated system
+        // handles, whereas a per-attempt leak across 100 iterations adds >= 100.
+        contract = contract && guard_calls == 100 && after <= before + 4 &&
+                   read_file(active_path) == active_before;
+#else
         contract = contract && guard_calls == 100 && before == after &&
                    read_file(active_path) == active_before;
+#endif
     } else if (stale || retire) {
         const std::weak_ptr<GenerationPool> identity = old_pool;
         request =
@@ -1067,7 +1168,9 @@ void test_quarantine_ordering(const std::string& mode, Fixtures& fixtures) {
         // An aborted candidate must be joinable before this App operation
         // returns, even while its queued management write awaits that lock.
         if (aborted) {
-            require(rmdir(active_path.c_str()) == 0, "remove persist-failure directory");
+            std::error_code rm_ec;
+            require(std::filesystem::remove(std::filesystem::path(active_path), rm_ec) && !rm_ec,
+                    "remove persist-failure directory");
             write_file(active_path, active_before);
             generation_round_trip(*old_pool, 17003);
         }
@@ -1088,6 +1191,49 @@ void test_quarantine_ordering(const std::string& mode, Fixtures& fixtures) {
             contract = contract && recovered.ok && recovered.workers.empty();
         }
     } else if (write_failure) {
+#if defined(_WIN32)
+        // Deny temp-file creation in apps/orders while keeping active.json
+        // readable and keeping ManagedDir owner-only DACL validation happy
+        // (ACCESS_DENIED_ACE_TYPE is allowed by ManagedDir).
+        const std::string orders_dir = fixtures.state_root + "/apps/orders";
+        const auto deny_dir_add_file = [&](const std::string& dir) {
+            std::wstring wide_dir;
+            require(workerlet::win32::utf8_to_wide(dir, &wide_dir), "widen orders dir");
+            std::string sid_str;
+            require(workerlet::test_fs::query_current_user_sid(&sid_str), "query user sid");
+            PSID user_sid = nullptr;
+            require(ConvertStringSidToSidA(sid_str.c_str(), &user_sid) != 0, "parse user sid");
+            PACL old_dacl = nullptr;
+            PSECURITY_DESCRIPTOR sd = nullptr;
+            require(GetNamedSecurityInfoW(wide_dir.c_str(), SE_FILE_OBJECT,
+                                          DACL_SECURITY_INFORMATION, nullptr, nullptr, &old_dacl,
+                                          nullptr, &sd) == ERROR_SUCCESS,
+                    "read orders dir dacl");
+            EXPLICIT_ACCESSW ea = {};
+            ea.grfAccessPermissions = FILE_ADD_FILE | FILE_WRITE_DATA;
+            ea.grfAccessMode = DENY_ACCESS;
+            ea.grfInheritance = NO_INHERITANCE;
+            ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+            ea.Trustee.TrusteeType = TRUSTEE_IS_USER;
+            ea.Trustee.ptstrName = reinterpret_cast<LPWSTR>(user_sid);
+            PACL new_dacl = nullptr;
+            const DWORD set_err = SetEntriesInAclW(1, &ea, old_dacl, &new_dacl);
+            LocalFree(sd);
+            LocalFree(user_sid);
+            require(set_err == ERROR_SUCCESS && new_dacl != nullptr, "build deny dacl");
+            const DWORD apply_err = SetNamedSecurityInfoW(wide_dir.data(), SE_FILE_OBJECT,
+                                                          DACL_SECURITY_INFORMATION |
+                                                              PROTECTED_DACL_SECURITY_INFORMATION,
+                                                          nullptr, nullptr, new_dacl, nullptr);
+            LocalFree(new_dacl);
+            require(apply_err == ERROR_SUCCESS, "apply deny dacl on orders dir");
+        };
+        exhaust(old_pool, [&] { deny_dir_add_file(orders_dir); });
+        const bool completed = wait_for([&] { return request->completed.load(); },
+                                        std::chrono::seconds(10 * kTestWaitScale));
+        require(workerlet::test_fs::apply_win32_owner_only_dacl_on_path(orders_dir),
+                "restore orders dir dacl");
+#else
         // Fail the real write (EFBIG), while active.json remains readable.
         struct rlimit saved{};
         require(getrlimit(RLIMIT_FSIZE, &saved) == 0, "read file-size limit");
@@ -1103,6 +1249,7 @@ void test_quarantine_ordering(const std::string& mode, Fixtures& fixtures) {
         require(setrlimit(RLIMIT_FSIZE, &saved) == 0,
                 "restore this test process's file-size limit");
         signal(SIGXFSZ, previous_handler);
+#endif
         require(completed, "failed durable write still completes its barrier");
         const auto outcome = request->result();
         contract = !outcome.ok && outcome.error.find("persist") != std::string::npos &&
@@ -1179,6 +1326,10 @@ void test_quarantine_ordering(const std::string& mode, Fixtures& fixtures) {
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    require(workerlet::win32::ensure_winsock(), "cannot initialize Winsock");
+    workerlet::win32::set_binary_file_defaults();
+#endif
     if (argc != 5) {
         fail("expected mode, worker path, compiler tool and fixture");
     }
@@ -1186,7 +1337,7 @@ int main(int argc, char** argv) {
     const char* worker_path = argv[2];
     const char* compiler_tool = argv[3];
     const char* fixture_source = argv[4];
-    Fixtures fixtures = make_fixtures(worker_path, compiler_tool, fixture_source);
+    Fixtures fixtures = make_fixtures(argv[0], worker_path, compiler_tool, fixture_source);
     write_file(fixtures.vdir + "/workerlet.json", kMinimalAppConfig);
     write_file(fixtures.vdir + "/bundle.mjs", kSourceBundle);
 
@@ -1197,12 +1348,12 @@ int main(int argc, char** argv) {
     if (mode == "host_managed_prepare_failure_capacity" ||
         mode == "host_managed_misconfigured_activation_capacity") {
         const bool misconfigured = mode == "host_managed_misconfigured_activation_capacity";
-        const auto pid_log = fixtures.vdir + "/prepare-owned-pids.log";
-        const auto wrapper = fixtures.vdir + "/prepare-real-worker";
-        write_file(wrapper, "#!/bin/sh\nprintf '%s\\n' \"$$\" >> '" + pid_log + "'\nexec '" +
-                                fixtures.worker_path + "' \"$@\"\n");
-        require(chmod(wrapper.c_str(), 0700) == 0,
-                "make real Worker PID observation wrapper executable");
+        const std::string gate_dir = fixtures.ensure_gate_root();
+        const std::string pid_log = gate_dir + "/prepare-owned-pids.log";
+        const std::string wrapper = workerlet::test_fs::install_gate_worker(
+            fixtures.self_exe.c_str(), gate_dir, "prepare-real-worker",
+            "mode=pid_log\npid_log=" + pid_log + "\n");
+        require(!wrapper.empty(), "install real Worker PID observation gate helper");
         auto options = make_options(fixtures);
         options.worker_path = wrapper;
         workerlet::host::WorkerCapacityLedger ledger(1, 1);
@@ -1243,13 +1394,17 @@ int main(int argc, char** argv) {
                 "failed prepare returns its held capacity after actual cleanup");
         if (misconfigured) {
             require(status.error == "activation transaction misconfigured" &&
-                        access(pid_log.c_str(), F_OK) == -1 && errno == ENOENT,
+                        !workerlet::test_fs::path_exists_nofollow(pid_log),
                     "missing transaction callback must fail before spawning");
         } else {
             std::istringstream pids(read_file(pid_log));
             std::int64_t pid = -1;
             pids >> pid;
             require(pid > 0, "failed activation really spawned a Worker");
+#if defined(_WIN32)
+            require(!workerlet::test_fs::is_process_alive(pid),
+                    "failed prepare's Worker was already collected by the product");
+#else
             int child_status = 0;
             pid_t child;
             do {
@@ -1257,6 +1412,7 @@ int main(int argc, char** argv) {
             } while (child < 0 && errno == EINTR);
             require(child == -1 && errno == ECHILD,
                     "failed prepare's Worker was already collected by the product");
+#endif
         }
         TransactionHarness harness;
         wire_admin_transactions(&options, &harness);
@@ -1487,12 +1643,11 @@ int main(int argc, char** argv) {
                 "a live Managed Worker must not report an observed exit");
         std::int64_t killed_pid = -1;
 
-#if defined(__linux__)
         // Kill one worker child: the pool must respawn it through the
         // GENERATION factory (the deploy's own artifact/config) and return
         // to full READY capacity.
         killed_pid = observation.pid_of(original);
-        require(kill(static_cast<pid_t>(killed_pid), SIGKILL) == 0,
+        require(workerlet::test_fs::kill_process_hard(killed_pid),
                 "cannot stop the specifically observed Managed Worker");
         require(wait_for(
                     [&] {
@@ -1504,7 +1659,6 @@ int main(int argc, char** argv) {
                 "full READY capacity with a distinct Worker after the original exit");
         require(generation_round_trip(*pool, 1002) != original,
                 "the replacement response came from the original Worker");
-#endif // __linux__
 
         pool->stop_and_join();
         observation.require_completed(4, killed_pid);
@@ -1803,24 +1957,22 @@ int main(int argc, char** argv) {
             read_file(fixtures.state_root + "/apps/orders/active.json");
 
         create_version(fixtures, "v2", kThreeWorkerAppConfig, kSourceBundle);
-        const std::string wrapper = fixtures.apps_root + "/fail-third-worker.sh";
-        const std::string slots = fixtures.apps_root + "/worker-slots";
-        require(mkdir(slots.c_str(), 0700) == 0, "cannot create worker wrapper state");
+        const std::string gate_dir = fixtures.ensure_gate_root();
+        const std::string slots = gate_dir + "/worker-slots";
+        std::error_code slots_ec;
+        require(std::filesystem::create_directory(std::filesystem::path(slots), slots_ec) &&
+                    !slots_ec,
+                "cannot create worker wrapper state");
+#if defined(_WIN32)
+        require(workerlet::test_fs::apply_win32_sandbox_accessible_acl(slots),
+                "cannot apply sandbox ACL on worker slots");
+#endif
         const std::string pid_log = slots + "/pids";
-        std::ostringstream script;
-        script << "#!/bin/sh\n"
-               << "if mkdir '" << slots << "/one' 2>/dev/null; then\n"
-               << "  printf '%s\\n' \"$$\" >> '" << pid_log << "'\n"
-               << "  exec '" << fixtures.worker_path << "' \"$@\"\n"
-               << "elif mkdir '" << slots << "/two' 2>/dev/null; then\n"
-               << "  printf '%s\\n' \"$$\" >> '" << pid_log << "'\n"
-               << "  exec '" << fixtures.worker_path << "' \"$@\"\n"
-               << "else\n"
-               << "  printf '%s\\n' \"$$\" >> '" << pid_log << "'\n"
-               << "  exit 42\n"
-               << "fi\n";
-        write_file(wrapper, script.str());
-        require(chmod(wrapper.c_str(), 0700) == 0, "cannot make worker failure wrapper executable");
+        const std::string wrapper = workerlet::test_fs::install_gate_worker(
+            fixtures.self_exe.c_str(), gate_dir, "fail-third-worker",
+            "mode=fail_on_nth\nslots_dir=" + slots + "\npid_log=" + pid_log +
+                "\nfail_index=3\nexit_code=42\n");
+        require(!wrapper.empty(), "cannot install worker failure gate helper");
         options.worker_path = wrapper;
 
         workerlet::host::OperationStatus failed_status;
@@ -1839,8 +1991,7 @@ int main(int argc, char** argv) {
         std::size_t pid_count = 0;
         while (pids >> pid) {
             ++pid_count;
-            errno = 0;
-            require(kill(static_cast<pid_t>(pid), 0) == -1 && errno == ESRCH,
+            require(!workerlet::test_fs::is_process_alive(pid),
                     "failed pool leaked a worker process");
         }
         require(pid_count == 3, "failure probe did not reach the third worker warm-up");
@@ -1972,14 +2123,12 @@ int main(int argc, char** argv) {
     // A deployment needs an owner before it can warm or persist a generation.
     if (mode == "host_managed_admin_requires_activation_transaction") {
         write_file(fixtures.vdir + "/workerlet.json", kThreeWorkerAppConfig);
-        const std::string pid_log = fixtures.vdir + "/deploy-pids.log";
-        std::ostringstream wrapper;
-        wrapper << "#!/bin/sh\n"
-                << "printf '%s\\n' \"$$\" >> '" << pid_log << "'\n"
-                << "exec '" << fixtures.worker_path << "' \"$@\"\n";
-        const std::string wrapper_path = fixtures.vdir + "/deploy-worker";
-        write_file(wrapper_path, wrapper.str());
-        require(chmod(wrapper_path.c_str(), 0700) == 0, "cannot make worker wrapper executable");
+        const std::string gate_dir = fixtures.ensure_gate_root();
+        const std::string pid_log = gate_dir + "/deploy-pids.log";
+        const std::string wrapper_path = workerlet::test_fs::install_gate_worker(
+            fixtures.self_exe.c_str(), gate_dir, "deploy-worker",
+            "mode=pid_log\npid_log=" + pid_log + "\n");
+        require(!wrapper_path.empty(), "cannot install worker gate helper");
         workerlet::host::ManagedHostOptions options = make_options(fixtures);
         options.host_policy.max_workers = 3;
         options.worker_path = wrapper_path;
@@ -1997,10 +2146,10 @@ int main(int argc, char** argv) {
             wait_admin_operation(&backend, deployment.operation_id);
         require(terminal.state == workerlet::host::OperationState::kFailed,
                 "deployment without activation callbacks succeeded");
-        require(access(pid_log.c_str(), F_OK) == -1 && errno == ENOENT,
+        require(!workerlet::test_fs::path_exists_nofollow(pid_log),
                 "deployment spawned a worker before validating its activation callbacks");
-        require(access((fixtures.state_root + "/apps/orders/active.json").c_str(), F_OK) == -1 &&
-                    errno == ENOENT,
+        require(!workerlet::test_fs::path_exists_nofollow(fixtures.state_root +
+                                                          "/apps/orders/active.json"),
                 "deployment persisted active state without an activation owner");
         std::cout << "PASS" << std::endl;
         return 0;
@@ -2109,7 +2258,7 @@ int main(int argc, char** argv) {
         // A provenance-valid compatibility fallback still carries verified
         // attestation metadata. It must not collapse to the same generation
         // identity as an otherwise identical source-only deployment.
-        Fixtures source_only = make_fixtures(worker_path, compiler_tool, fixture_source);
+        Fixtures source_only = make_fixtures(argv[0], worker_path, compiler_tool, fixture_source);
         write_file(source_only.vdir + "/workerlet.json", kMinimalAppConfig);
         write_file(source_only.vdir + "/bundle.mjs", kSourceBundle);
         workerlet::host::ManagedHostOptions source_options = make_options(source_only);
@@ -2186,7 +2335,7 @@ int main(int argc, char** argv) {
         require(json_string_field(artifact, "attestationDigest") != "",
                 "fallback artifact omits the verified attestation");
         // Positive control: the non-fallback path never records a reason.
-        Fixtures trusted_only = make_fixtures(worker_path, compiler_tool, fixture_source);
+        Fixtures trusted_only = make_fixtures(argv[0], worker_path, compiler_tool, fixture_source);
         write_file(trusted_only.vdir + "/workerlet.json", kMinimalAppConfig);
         write_file(trusted_only.vdir + "/bundle.mjs", kSourceBundle);
         std::vector<std::uint8_t> trusted_bytecode;
@@ -2466,15 +2615,12 @@ int main(int argc, char** argv) {
         // READY, the persist fails — abort recycles the new pool and the
         // old generation keeps serving with its active.json untouched.
         create_version(fixtures, "v2", kMinimalAppConfig, kSourceBundle);
-        const std::string pid_log = fixtures.vdir + "/abort-pids.log";
-        std::ostringstream wrapper;
-        wrapper << "#!/bin/sh\n"
-                << "printf '%s\\n' \"$$\" >> '" << pid_log << "'\n"
-                << "exec '" << fixtures.worker_path << "' \"$@\"\n";
-        const std::string wrapper_path = fixtures.vdir + "/abort-worker";
-        write_file(wrapper_path, wrapper.str());
-        require(chmod(wrapper_path.c_str(), 0700) == 0,
-                "cannot make abort worker wrapper executable");
+        const std::string gate_dir = fixtures.ensure_gate_root();
+        const std::string pid_log = gate_dir + "/abort-pids.log";
+        const std::string wrapper_path = workerlet::test_fs::install_gate_worker(
+            fixtures.self_exe.c_str(), gate_dir, "abort-worker",
+            "mode=pid_log\npid_log=" + pid_log + "\n");
+        require(!wrapper_path.empty(), "cannot install abort worker gate helper");
         workerlet::host::ManagedHostOptions options = make_options(fixtures);
         options.worker_path = wrapper_path;
         TransactionHarness harness;
@@ -2492,12 +2638,10 @@ int main(int argc, char** argv) {
             v1_pool = harness.active_pool;
         }
         generation_round_trip(*v1_pool, 7001);
-        // The persist's renameat(tmp, active.json) cannot overwrite a
-        // directory: the write path stays exactly as far as a real storage
-        // failure would take it (temp written, rename denied).
-        require(remove((fixtures.state_root + "/apps/orders/active.json").c_str()) == 0,
+        const std::string active_json_path = fixtures.state_root + "/apps/orders/active.json";
+        require(workerlet::test_fs::unlink_path(active_json_path),
                 "cannot remove active.json for the failure injection");
-        require(mkdir((fixtures.state_root + "/apps/orders/active.json").c_str(), 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(active_json_path),
                 "cannot replace active.json with a directory");
         workerlet::host::OperationStatus fail_status;
         const workerlet::host::DeployOutcome failed =
@@ -2506,10 +2650,7 @@ int main(int argc, char** argv) {
         require(failed.workers.empty(), "aborted deploy returned a worker");
         require(fail_status.error.find("persist") != std::string::npos,
                 "aborted deploy lost its persist diagnostic");
-        // The v1 fleet survives the failed v2, exactly as §9.6-2 requires.
         generation_round_trip(*v1_pool, 7002);
-        // The v2 worker warmed up (second spawn) but the abort must have
-        // recycled it: every worker of the aborted pool is destroyed.
         std::vector<std::int64_t> pids;
         std::istringstream first_pids(read_file(pid_log));
         std::int64_t pid = 0;
@@ -2517,17 +2658,11 @@ int main(int argc, char** argv) {
             pids.push_back(pid);
         }
         require(pids.size() == 2, "aborted deploy did not spawn its own pool");
-        errno = 0;
-        require(kill(static_cast<pid_t>(pids[0]), 0) == 0,
+        require(workerlet::test_fs::is_process_alive(pids[0]),
                 "v1 worker died with the aborted v2 deploy");
-        // The pool's drain is a signal; give the worker a bounded moment
-        // to exit, then require it is GONE (a live process after the drain
-        // is a leak). A zombie (kill 0 succeeds on a reaped-pending pid)
-        // counts as not-gone: it is still a process table entry.
         bool v2_gone = false;
         for (int attempt = 0; attempt < 100 && !v2_gone; ++attempt) {
-            errno = 0;
-            if (kill(static_cast<pid_t>(pids[1]), 0) == -1 && errno == ESRCH) {
+            if (!workerlet::test_fs::is_process_alive(pids[1])) {
                 v2_gone = true;
             }
             if (!v2_gone) {
@@ -2535,9 +2670,8 @@ int main(int argc, char** argv) {
             }
         }
         require(v2_gone, "aborted v2 pool leaked a worker process");
-        // Restore the state directory and prove the old active survives:
-        // an idempotent v1 redeploy revalidates and re-persists it.
-        require(rmdir((fixtures.state_root + "/apps/orders/active.json").c_str()) == 0,
+        std::error_code rm_ec;
+        require(std::filesystem::remove(std::filesystem::path(active_json_path), rm_ec) && !rm_ec,
                 "cannot restore the active state directory");
         workerlet::host::OperationStatus replay_status;
         const workerlet::host::DeployOutcome replay =
@@ -2571,7 +2705,7 @@ int main(int argc, char** argv) {
     if (mode == "host_managed_secret_snapshot") {
         // A secret file + an env request; the warmed worker receives the
         // value via workerlet:env and serves it.
-        require(mkdirat(fixtures.secrets_dir.posix_fd(), "orders", 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(fixtures.secret_root + "/orders"),
                 "cannot create secret app dir");
         write_file(fixtures.secret_root + "/orders/api-token", "secret-value-managed-1");
         write_file(fixtures.vdir + "/workerlet.json", kSecretAppConfig);
@@ -2617,27 +2751,33 @@ int main(int argc, char** argv) {
         require(outcome.workers.empty(), "oversized environment snapshot returned a worker");
         require(outcome.error.find("/permissions/env") != std::string::npos,
                 "secret snapshot compiler diagnostic lost its JSON Pointer");
-        struct stat mapping = {};
-        require(lstat((fixtures.state_root + "/apps/orders/versions/v1").c_str(), &mapping) != 0 &&
-                    errno == ENOENT,
+        require(!workerlet::test_fs::path_exists_nofollow(fixtures.state_root +
+                                                          "/apps/orders/versions/v1"),
                 "invalid environment froze a Version mapping before compile");
         std::cout << "PASS" << std::endl;
         return 0;
     }
 
     if (mode == "host_managed_secret_app_symlink_rejected") {
-        std::string escape_root = "/tmp/workerlet-managed-secret-escape-XXXXXX";
-        require(mkdtemp(&escape_root[0]) != nullptr, "cannot create secret escape fixture");
+        const std::string escape_root = workerlet::test_fs::create_secure_temp_dir("wl-mse");
+        require(!escape_root.empty(), "cannot create secret escape fixture");
         write_file(escape_root + "/api-token", "escaped-secret-value");
+#if defined(_WIN32)
+        require(workerlet::test_fs::create_win32_directory_junction(
+                    fixtures.secret_root + "/orders", escape_root),
+                "cannot create secret App junction");
+#else
         require(symlink(escape_root.c_str(), (fixtures.secret_root + "/orders").c_str()) == 0,
                 "cannot create secret App symlink");
+#endif
         write_file(fixtures.vdir + "/workerlet.json", kSecretAppConfig);
 
         workerlet::host::ManagedHostOptions options = make_options(fixtures);
         workerlet::host::OperationStatus status;
         const workerlet::host::DeployOutcome outcome =
             workerlet::test::deploy_for_test(options, "v1", &status);
-        require(!outcome.ok, "managed deploy followed the secret App directory symlink");
+        workerlet::test_fs::remove_tree_best_effort(escape_root);
+        require(!outcome.ok, "managed deploy followed the secret App directory symlink/junction");
         require(outcome.workers.empty(), "secret App symlink rejection returned a worker");
         std::cout << "PASS" << std::endl;
         return 0;
@@ -2645,7 +2785,7 @@ int main(int argc, char** argv) {
 
     if (mode == "host_managed_secret_value_not_persisted") {
         const std::string secret_value = "secret-value-must-never-enter-generation-metadata";
-        require(mkdirat(fixtures.secrets_dir.posix_fd(), "orders", 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(fixtures.secret_root + "/orders"),
                 "cannot create secret App directory");
         write_file(fixtures.secret_root + "/orders/api-token", secret_value);
         write_file(fixtures.vdir + "/workerlet.json", kSecretAppConfig);
@@ -2675,7 +2815,7 @@ int main(int argc, char** argv) {
         // and stays healthy through the redeploy; a redeploy with an
         // unchanged secret is idempotent and reuses the committed
         // generation (same digest, no new pool).
-        require(mkdirat(fixtures.secrets_dir.posix_fd(), "orders", 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(fixtures.secret_root + "/orders"),
                 "cannot create secret app dir");
         const std::string secret_file = fixtures.secret_root + "/orders/api-token";
         write_file(secret_file, "secret-rotation-v1");
@@ -2735,7 +2875,8 @@ int main(int argc, char** argv) {
         // Row 5: the provider's file-v1: revision also changes when the
         // file is replaced outright — a NEW device/inode, not just a
         // rewritten ctime/size. That must drive another rotation.
-        require(unlink(secret_file.c_str()) == 0, "cannot remove the secret file for replacement");
+        require(workerlet::test_fs::unlink_path(secret_file),
+                "cannot remove the secret file for replacement");
         write_file(secret_file, "secret-rotation-v3-replaced-inode");
         create_version(fixtures, "v3", kSecretAppConfig, bundle);
         const workerlet::host::DeployOutcome replaced =
@@ -2763,12 +2904,10 @@ int main(int argc, char** argv) {
             generation_third,
         };
         for (const std::string& generation_id : generation_ids) {
-            require(
-                access((generations_root +
-                        workerlet::host::generation_storage_dir_name(generation_id) + "/COMPLETE")
-                           .c_str(),
-                       F_OK) == 0,
-                "a committed generation was cleaned up by redeploy");
+            require(workerlet::test_fs::path_exists_nofollow(
+                        generations_root +
+                        workerlet::host::generation_storage_dir_name(generation_id) + "/COMPLETE"),
+                    "a committed generation was cleaned up by redeploy");
         }
 
         workerlet_worker_destroy(first.workers.at(0));
@@ -2780,7 +2919,7 @@ int main(int argc, char** argv) {
     }
 
     if (mode == "host_managed_recovery_accepts_large_valid_env_metadata") {
-        require(mkdirat(fixtures.secrets_dir.posix_fd(), "orders", 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(fixtures.secret_root + "/orders"),
                 "cannot create large-metadata secret directory");
         std::string config = "{\"apiVersion\":\"workerlet/app-v4\",\"entry\":\"bundle.mjs\","
                              "\"permissions\":{\"modules\":[\"workerlet:env\"],\"env\":{";
@@ -2845,7 +2984,7 @@ int main(int argc, char** argv) {
         require(recovered.ok, "recovery failed");
         // Re-deploy a new version reactivates.
         const std::string v2 = fixtures.apps_root + "/orders/v2";
-        require(mkdir(v2.c_str(), 0700) == 0, "cannot create v2");
+        require(workerlet::test_fs::mkdir_owner_only(v2), "cannot create v2");
         write_file(v2 + "/workerlet.json", kMinimalAppConfig);
         write_file(v2 + "/bundle.mjs", kSourceBundle);
         workerlet::host::OperationStatus deploy2_status;
@@ -2959,14 +3098,11 @@ int main(int argc, char** argv) {
             workerlet::test::deploy_for_test(options, "v1", &status);
         require(deployed.ok && deployed.workers.size() == 1, "deploy failed: " + deployed.error);
         workerlet_worker_destroy(deployed.workers.at(0));
-        struct stat canonical = {};
-        require(lstat((fixtures.state_root + "/apps/orders/versions/v1.json").c_str(),
-                      &canonical) == 0 &&
-                    S_ISREG(canonical.st_mode),
+        require(workerlet::test_fs::is_regular_file_nofollow(fixtures.state_root +
+                                                             "/apps/orders/versions/v1.json"),
                 "immutable Version mapping is not versions/<version>.json");
-        struct stat legacy = {};
-        require(lstat((fixtures.state_root + "/apps/orders/versions/v1").c_str(), &legacy) != 0 &&
-                    errno == ENOENT,
+        require(!workerlet::test_fs::path_exists_nofollow(fixtures.state_root +
+                                                          "/apps/orders/versions/v1"),
                 "legacy non-canonical Version mapping was published");
         std::cout << "PASS" << std::endl;
         return 0;
@@ -3014,9 +3150,8 @@ int main(int argc, char** argv) {
         require(!deployed.ok, "worker.memoryMax changed identity but was not enforced");
         require(status.state == workerlet::host::OperationState::kFailed,
                 "invalid worker memory limit did not fail deployment");
-        struct stat active = {};
-        require(stat((fixtures.state_root + "/apps/orders/active.json").c_str(), &active) != 0 &&
-                    errno == ENOENT,
+        require(!workerlet::test_fs::path_exists_nofollow(fixtures.state_root +
+                                                          "/apps/orders/active.json"),
                 "unenforced worker memory limit published active.json");
         std::cout << "PASS" << std::endl;
         return 0;
@@ -3051,7 +3186,7 @@ int main(int argc, char** argv) {
         const std::string first_generation = json_string_field(
             read_file(fixtures.state_root + "/apps/orders/active.json"), "generation");
 
-        Fixtures changed = make_fixtures(worker_path, compiler_tool, fixture_source);
+        Fixtures changed = make_fixtures(argv[0], worker_path, compiler_tool, fixture_source);
         write_file(changed.vdir + "/workerlet.json", kMinimalAppConfig);
         write_file(changed.vdir + "/bundle.mjs", kSourceBundle);
         workerlet::host::ManagedHostOptions changed_options = make_options(changed);
@@ -3089,12 +3224,18 @@ int main(int argc, char** argv) {
     }
 
     if (mode == "host_managed_multiple_rules_stable") {
-        write_file(
-            fixtures.vdir + "/workerlet.json",
-            R"json({"apiVersion":"workerlet/app-v4","entry":"bundle.mjs","permissions":{"fs":{"read":{"allow":["/tmp/workerlet-managed-a","/tmp/workerlet-managed-b"]}}},"pool":{"workers":1}})json");
+        const std::string read_a = fixtures.apps_root + "/read-a";
+        const std::string read_b = fixtures.apps_root + "/read-b";
+        require(workerlet::test_fs::mkdir_owner_only(read_a) &&
+                    workerlet::test_fs::mkdir_owner_only(read_b),
+                "cannot create fs read root fixtures");
+        write_file(fixtures.vdir + "/workerlet.json",
+                   "{\"apiVersion\":\"workerlet/app-v4\",\"entry\":\"bundle.mjs\","
+                   "\"permissions\":{\"fs\":{\"read\":{\"allow\":[\"" +
+                       workerlet::json_escape(read_a) + "\",\"" + workerlet::json_escape(read_b) +
+                       "\"]}}},\"pool\":{\"workers\":1}}");
         workerlet::host::ManagedHostOptions options = make_options(fixtures);
-        options.host_policy.fs_read_roots = {"/tmp/workerlet-managed-a",
-                                             "/tmp/workerlet-managed-b"};
+        options.host_policy.fs_read_roots = {read_a, read_b};
         workerlet::host::OperationStatus status;
         const workerlet::host::DeployOutcome deployed =
             workerlet::test::deploy_for_test(options, "v1", &status);
@@ -3185,73 +3326,92 @@ int main(int argc, char** argv) {
         require(outcome.workers.empty(), "worker compatibility mismatch returned a worker");
         require(status.state == workerlet::host::OperationState::kFailed,
                 "worker compatibility mismatch did not fail the operation");
-        struct stat active = {};
-        require(stat((fixtures.state_root + "/apps/orders/active.json").c_str(), &active) != 0 &&
-                    errno == ENOENT,
+        require(!workerlet::test_fs::path_exists_nofollow(fixtures.state_root +
+                                                          "/apps/orders/active.json"),
                 "worker compatibility mismatch published active.json");
         std::cout << "PASS" << std::endl;
         return 0;
     }
 
     if (mode == "host_managed_state_root_symlink_rejected") {
-        std::string escape_root = "/tmp/workerlet-managed-state-escape-XXXXXX";
-        require(mkdtemp(&escape_root[0]) != nullptr, "cannot create state escape fixture");
+        const std::string escape_root = workerlet::test_fs::create_secure_temp_dir("wl-mst");
+        require(!escape_root.empty(), "cannot create state escape fixture");
+#if defined(_WIN32)
+        require(workerlet::test_fs::create_win32_directory_junction(fixtures.state_root + "/apps",
+                                                                    escape_root),
+                "cannot create state apps junction");
+#else
         require(symlink(escape_root.c_str(), (fixtures.state_root + "/apps").c_str()) == 0,
                 "cannot create state apps symlink");
+#endif
 
         workerlet::host::ManagedHostOptions options = make_options(fixtures);
         workerlet::host::OperationStatus status;
         const workerlet::host::DeployOutcome outcome =
             workerlet::test::deploy_for_test(options, "v1", &status);
-        require(!outcome.ok, "managed deploy followed stateRoot/apps symlink");
+        const bool escaped_exists =
+            workerlet::test_fs::path_exists_nofollow(escape_root + "/orders/active.json");
+        workerlet::test_fs::remove_tree_best_effort(escape_root);
+        require(!outcome.ok, "managed deploy followed stateRoot/apps symlink/junction");
         require(outcome.workers.empty(), "stateRoot symlink rejection returned a worker");
-        struct stat escaped = {};
-        require(stat((escape_root + "/orders/active.json").c_str(), &escaped) != 0 &&
-                    errno == ENOENT,
-                "managed deploy published active state outside stateRoot");
+        require(!escaped_exists, "managed deploy published active state outside stateRoot");
         std::cout << "PASS" << std::endl;
         return 0;
     }
 
     if (mode == "host_managed_staging_symlink_rejected") {
-        std::string escape_root = "/tmp/workerlet-managed-staging-escape-XXXXXX";
-        require(mkdtemp(&escape_root[0]) != nullptr, "cannot create staging escape fixture");
+        const std::string escape_root = workerlet::test_fs::create_secure_temp_dir("wl-msg");
+        require(!escape_root.empty(), "cannot create staging escape fixture");
+#if defined(_WIN32)
+        require(workerlet::test_fs::create_win32_directory_junction(
+                    fixtures.state_root + "/staging", escape_root),
+                "cannot create staging junction");
+#else
         require(symlink(escape_root.c_str(), (fixtures.state_root + "/staging").c_str()) == 0,
                 "cannot create staging symlink");
+#endif
 
         workerlet::host::ManagedHostOptions options = make_options(fixtures);
         workerlet::host::OperationStatus status;
         const workerlet::host::DeployOutcome outcome =
             workerlet::test::deploy_for_test(options, "v1", &status);
-        require(!outcome.ok, "managed deploy followed the stateRoot/staging symlink");
+        workerlet::test_fs::remove_tree_best_effort(escape_root);
+        require(!outcome.ok, "managed deploy followed the stateRoot/staging symlink/junction");
         require(outcome.workers.empty(), "staging symlink rejection returned a worker");
-        struct stat active = {};
-        require(stat((fixtures.state_root + "/apps/orders/active.json").c_str(), &active) != 0 &&
-                    errno == ENOENT,
+        require(!workerlet::test_fs::path_exists_nofollow(fixtures.state_root +
+                                                          "/apps/orders/active.json"),
                 "staging symlink deploy published active.json");
         std::cout << "PASS" << std::endl;
         return 0;
     }
 
     if (mode == "host_managed_generations_symlink_rejected") {
-        std::string escape_root = "/tmp/workerlet-managed-generations-escape-XXXXXX";
-        require(mkdtemp(&escape_root[0]) != nullptr, "cannot create generations escape fixture");
-        require(mkdir((fixtures.state_root + "/apps").c_str(), 0700) == 0,
+        const std::string escape_root = workerlet::test_fs::create_secure_temp_dir("wl-mge");
+        require(!escape_root.empty(), "cannot create generations escape fixture");
+        require(workerlet::test_fs::mkdir_owner_only(fixtures.state_root + "/apps"),
                 "cannot create state apps directory");
-        require(mkdir((fixtures.state_root + "/apps/orders").c_str(), 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(fixtures.state_root + "/apps/orders"),
                 "cannot create App state directory");
+#if defined(_WIN32)
+        require(workerlet::test_fs::create_win32_directory_junction(
+                    fixtures.state_root + "/apps/orders/generations", escape_root),
+                "cannot create generations junction");
+#else
         require(symlink(escape_root.c_str(),
                         (fixtures.state_root + "/apps/orders/generations").c_str()) == 0,
                 "cannot create generations symlink");
+#endif
 
         workerlet::host::ManagedHostOptions options = make_options(fixtures);
         workerlet::host::OperationStatus status;
         const workerlet::host::DeployOutcome outcome =
             workerlet::test::deploy_for_test(options, "v1", &status);
-        require(!outcome.ok, "managed deploy accepted a symlinked generations directory");
+        const bool escaped_nonempty = directory_has_entries(escape_root);
+        workerlet::test_fs::remove_tree_best_effort(escape_root);
+        require(!outcome.ok,
+                "managed deploy accepted a symlinked/junctioned generations directory");
         require(outcome.workers.empty(), "generations symlink rejection returned a worker");
-        require(!directory_has_entries(escape_root),
-                "managed deploy published a generation outside stateRoot");
+        require(!escaped_nonempty, "managed deploy published a generation outside stateRoot");
         std::cout << "PASS" << std::endl;
         return 0;
     }
@@ -3260,21 +3420,31 @@ int main(int argc, char** argv) {
         const std::string app_state = fixtures.state_root + "/apps/orders";
         const std::string generation =
             "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        require(mkdir((fixtures.state_root + "/apps").c_str(), 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(fixtures.state_root + "/apps"),
                 "cannot create state apps directory");
-        require(mkdir(app_state.c_str(), 0700) == 0, "cannot create App state directory");
-        require(mkdir((app_state + "/generations").c_str(), 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(app_state),
+                "cannot create App state directory");
+        require(workerlet::test_fs::mkdir_owner_only(app_state + "/generations"),
                 "cannot create generations directory");
         const std::string generation_dir_name =
             workerlet::host::generation_storage_dir_name(generation);
-        require(mkdir((app_state + "/generations/" + generation_dir_name).c_str(), 0700) == 0,
-                "cannot create generation directory");
+        require(
+            workerlet::test_fs::mkdir_owner_only(app_state + "/generations/" + generation_dir_name),
+            "cannot create generation directory");
+        const std::string complete_path =
+            app_state + "/generations/" + generation_dir_name + "/COMPLETE";
+#if defined(_WIN32)
+        const std::string outside_dir = fixtures.state_root + "/outside";
+        require(workerlet::test_fs::mkdir_owner_only(outside_dir),
+                "cannot create outside junction target");
+        require(workerlet::test_fs::create_win32_directory_junction(complete_path, outside_dir),
+                "cannot create COMPLETE junction");
+#else
         const std::string outside_marker = fixtures.state_root + "/outside";
         write_file(outside_marker, "not-a-generation-marker");
-        require(
-            symlink(outside_marker.c_str(),
-                    (app_state + "/generations/" + generation_dir_name + "/COMPLETE").c_str()) == 0,
-            "cannot create COMPLETE symlink");
+        require(symlink(outside_marker.c_str(), complete_path.c_str()) == 0,
+                "cannot create COMPLETE symlink");
+#endif
         write_file(app_state + "/active.json",
                    "{\"schema\":\"workerlet-active-v1\",\"app\":\"orders\","
                    "\"state\":\"active\",\"version\":\"v1\",\"generation\":\"" +
@@ -3367,8 +3537,7 @@ int main(int argc, char** argv) {
         require(recovered.ok && recovered.workers.size() == 1,
                 "valid active state did not recover with a stale temp");
         workerlet_worker_destroy(recovered.workers.at(0));
-        struct stat stale_stat = {};
-        require(stat(stale.c_str(), &stale_stat) != 0 && errno == ENOENT,
+        require(!workerlet::test_fs::path_exists_nofollow(stale),
                 "startup recovery did not clean active.json.tmp.*");
         std::cout << "PASS" << std::endl;
         return 0;
@@ -3414,12 +3583,18 @@ int main(int argc, char** argv) {
         const std::string effective_path =
             fixtures.state_root + "/apps/orders/generations/" +
             workerlet::host::generation_storage_dir_name(generation) + "/effective.json";
-        require(unlink(effective_path.c_str()) == 0, "cannot remove committed effective snapshot");
+        require(workerlet::test_fs::unlink_path(effective_path),
+                "cannot remove committed effective snapshot");
+#if defined(_WIN32)
+        require(workerlet::test_fs::create_win32_af_unix_socket_file(effective_path),
+                "cannot install committed snapshot AF_UNIX fixture");
+#else
         require(mkfifo(effective_path.c_str(), 0600) == 0,
                 "cannot install committed snapshot FIFO");
+#endif
 
         require(recovery_fails_promptly(&options, std::chrono::milliseconds(1500)),
-                "recovery blocked on a committed snapshot FIFO");
+                "recovery blocked on a non-regular committed snapshot");
         std::cout << "PASS" << std::endl;
         return 0;
     }
@@ -3437,7 +3612,12 @@ int main(int argc, char** argv) {
         const std::string bytecode_path = fixtures.state_root + "/apps/orders/generations/" +
                                           workerlet::host::generation_storage_dir_name(generation) +
                                           "/bytecode.bin";
+#if defined(_WIN32)
+        require(workerlet::test_fs::create_win32_af_unix_socket_file(bytecode_path),
+                "cannot install optional snapshot AF_UNIX fixture");
+#else
         require(mkfifo(bytecode_path.c_str(), 0600) == 0, "cannot install optional snapshot FIFO");
+#endif
 
         require(recovery_fails_promptly(&options, std::chrono::milliseconds(1500)),
                 "recovery ignored or blocked on an invalid optional snapshot");
@@ -3447,11 +3627,6 @@ int main(int argc, char** argv) {
 
     if (mode == "host_managed_recovery_rejects_oversized_snapshot") {
 #if defined(__SANITIZE_ADDRESS__) || WORKERLET_TEST_TSAN_BUILD
-        // This oracle constrains its child with a finite RLIMIT_AS. Keep
-        // the existing GCC ASan exemption and handle TSan's shadow allocator
-        // explicitly: it can fail before recovery under that ceiling.
-        // Report unavailable coverage rather than PASS. Release, UBSan and
-        // the supported Clang ASan path retain the original bounded probe.
         std::cout << "SKIP: finite RLIMIT_AS recovery probe is unavailable "
                      "with this sanitizer runtime"
                   << std::endl;
@@ -3469,14 +3644,12 @@ int main(int argc, char** argv) {
         const std::string effective_path =
             fixtures.state_root + "/apps/orders/generations/" +
             workerlet::host::generation_storage_dir_name(generation) + "/effective.json";
-        const int fd = open(effective_path.c_str(), O_WRONLY | O_TRUNC);
-        require(fd >= 0, "cannot open committed snapshot for size probe");
-        constexpr off_t kOversizedSnapshotBytes = static_cast<off_t>(512) * 1024 * 1024;
-        require(ftruncate(fd, kOversizedSnapshotBytes) == 0,
-                "cannot create oversized sparse snapshot");
-        close(fd);
+        constexpr std::uint64_t kOversizedSnapshotBytes = 512ULL * 1024ULL * 1024ULL;
+        require(
+            workerlet::test_fs::set_file_sparse_and_size(effective_path, kOversizedSnapshotBytes),
+            "cannot create oversized sparse snapshot");
 
-        constexpr rlim_t kProbeAddressSpace = static_cast<rlim_t>(256) * 1024 * 1024;
+        constexpr std::uint64_t kProbeAddressSpace = 256ULL * 1024ULL * 1024ULL;
         require(
             recovery_fails_promptly(&options, std::chrono::milliseconds(3000), kProbeAddressSpace),
             "recovery did not reject an oversized snapshot before reading it");
@@ -3511,7 +3684,7 @@ int main(int argc, char** argv) {
     }
 
     if (mode == "host_managed_recovery_never_reuses_stale_secret") {
-        require(mkdirat(fixtures.secrets_dir.posix_fd(), "orders", 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(fixtures.secret_root + "/orders"),
                 "cannot create secret App directory");
         write_file(fixtures.secret_root + "/orders/api-token", "secret-v1");
         write_file(fixtures.vdir + "/workerlet.json", kSecretAppConfig);
@@ -4076,14 +4249,19 @@ int main(int argc, char** argv) {
     }
 
     if (mode == "host_managed_failed_deploy_cleans_staging") {
-        std::string escape = "/tmp/workerlet-managed-cleanup-escape-XXXXXX";
-        require(mkdtemp(&escape[0]) != nullptr, "cannot create failed-cleanup escape fixture");
+        const std::string escape = workerlet::test_fs::create_secure_temp_dir("wl-mce");
+        require(!escape.empty(), "cannot create failed-cleanup escape fixture");
         const std::string apps = fixtures.state_root + "/apps";
         const std::string app = apps + "/orders";
-        require(mkdir(apps.c_str(), 0700) == 0, "cannot create state apps fixture");
-        require(mkdir(app.c_str(), 0700) == 0, "cannot create state App fixture");
+        require(workerlet::test_fs::mkdir_owner_only(apps), "cannot create state apps fixture");
+        require(workerlet::test_fs::mkdir_owner_only(app), "cannot create state App fixture");
+#if defined(_WIN32)
+        require(workerlet::test_fs::create_win32_directory_junction(app + "/generations", escape),
+                "cannot create generations failure junction fixture");
+#else
         require(symlink(escape.c_str(), (app + "/generations").c_str()) == 0,
                 "cannot create generations failure fixture");
+#endif
         workerlet::host::ManagedHostOptions options = make_options(fixtures);
         workerlet::host::OperationStatus status;
         const workerlet::host::DeployOutcome deployed =
@@ -4091,7 +4269,8 @@ int main(int argc, char** argv) {
         for (workerlet_worker* worker : deployed.workers) {
             workerlet_worker_destroy(worker);
         }
-        require(!deployed.ok, "generations symlink did not trigger staging failure");
+        workerlet::test_fs::remove_tree_best_effort(escape);
+        require(!deployed.ok, "generations symlink/junction did not trigger staging failure");
         require(!directory_has_entries(fixtures.state_root + "/staging"),
                 "failed deploy leaked its non-empty staging tree");
         std::cout << "PASS" << std::endl;
@@ -4100,8 +4279,15 @@ int main(int argc, char** argv) {
 
     if (mode == "host_managed_staging_mode_rejected") {
         const std::string staging = fixtures.state_root + "/staging";
-        require(mkdir(staging.c_str(), 0700) == 0, "cannot create staging mode fixture");
+        require(workerlet::test_fs::mkdir_owner_only(staging),
+                "cannot create staging mode fixture");
+#if defined(_WIN32)
+        require(workerlet::test_fs::grant_win32_well_known_sid_on_path(
+                    staging, WinAuthenticatedUserSid, FILE_GENERIC_READ | FILE_GENERIC_WRITE),
+                "cannot make staging DACL unsafe");
+#else
         require(chmod(staging.c_str(), 0777) == 0, "cannot make staging mode unsafe");
+#endif
         workerlet::host::ManagedHostOptions options = make_options(fixtures);
         workerlet::host::OperationStatus status;
         const workerlet::host::DeployOutcome deployed =
@@ -4109,7 +4295,7 @@ int main(int argc, char** argv) {
         for (workerlet_worker* worker : deployed.workers) {
             workerlet_worker_destroy(worker);
         }
-        require(!deployed.ok, "managed deploy accepted group/other-writable staging");
+        require(!deployed.ok, "managed deploy accepted insecure staging directory");
         require(status.state == workerlet::host::OperationState::kFailed,
                 "unsafe staging mode did not fail deployment");
         std::cout << "PASS" << std::endl;
@@ -4120,10 +4306,17 @@ int main(int argc, char** argv) {
         const std::string apps = fixtures.state_root + "/apps";
         const std::string app = apps + "/orders";
         const std::string generations = app + "/generations";
-        require(mkdir(apps.c_str(), 0700) == 0, "cannot create state apps fixture");
-        require(mkdir(app.c_str(), 0700) == 0, "cannot create state App fixture");
-        require(mkdir(generations.c_str(), 0700) == 0, "cannot create generations mode fixture");
+        require(workerlet::test_fs::mkdir_owner_only(apps), "cannot create state apps fixture");
+        require(workerlet::test_fs::mkdir_owner_only(app), "cannot create state App fixture");
+        require(workerlet::test_fs::mkdir_owner_only(generations),
+                "cannot create generations mode fixture");
+#if defined(_WIN32)
+        require(workerlet::test_fs::grant_win32_well_known_sid_on_path(
+                    generations, WinAuthenticatedUserSid, FILE_GENERIC_READ | FILE_GENERIC_WRITE),
+                "cannot make generations DACL unsafe");
+#else
         require(chmod(generations.c_str(), 0777) == 0, "cannot make generations mode unsafe");
+#endif
         workerlet::host::ManagedHostOptions options = make_options(fixtures);
         workerlet::host::OperationStatus status;
         const workerlet::host::DeployOutcome deployed =
@@ -4131,7 +4324,7 @@ int main(int argc, char** argv) {
         for (workerlet_worker* worker : deployed.workers) {
             workerlet_worker_destroy(worker);
         }
-        require(!deployed.ok, "managed deploy accepted group/other-writable generations");
+        require(!deployed.ok, "managed deploy accepted insecure generations directory");
         require(status.state == workerlet::host::OperationState::kFailed,
                 "unsafe generations mode did not fail deployment");
         std::cout << "PASS" << std::endl;

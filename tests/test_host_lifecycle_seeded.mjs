@@ -10,6 +10,13 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import {
+  getFreeTcpPort,
+  prepareShortRunRoot,
+  secureOwnerOnlyDir,
+  unixAdminRequest,
+  waitForReadyLine,
+} from './helpers/managed_process_tree.mjs';
 
 function parseArgs(argv) {
   const out = { host: '', worker: '', seeds: 4 };
@@ -37,31 +44,7 @@ function rng(seed) {
 }
 
 function adminRequest(socketPath, method, reqPath, bodyObj = null) {
-  return new Promise((resolve, reject) => {
-    const payload = bodyObj === null ? null : JSON.stringify(bodyObj);
-    const req = http.request(
-      {
-        socketPath,
-        path: reqPath,
-        method,
-        headers:
-          payload === null
-            ? { 'content-length': 0 }
-            : { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) },
-      },
-      (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8');
-          resolve({ status: res.statusCode, body: text ? JSON.parse(text) : null });
-        });
-      },
-    );
-    req.on('error', reject);
-    if (payload !== null) req.write(payload);
-    req.end();
-  });
+  return unixAdminRequest(socketPath, reqPath, bodyObj === null ? undefined : bodyObj, method);
 }
 
 async function waitOperation(socketPath, opId, expectState = 'active') {
@@ -135,13 +118,9 @@ function startGateServer() {
 
 function writeAppVersion(appsRoot, appId, ver, gatePort, { brokenTriplet = false } = {}) {
   const appDir = path.join(appsRoot, appId);
-  if (!fs.existsSync(appDir)) {
-    fs.mkdirSync(appDir, { mode: 0o700 });
-    fs.chmodSync(appDir, 0o700);
-  }
+  secureOwnerOnlyDir(appDir);
   const dir = path.join(appDir, ver);
-  fs.mkdirSync(dir, { mode: 0o700 });
-  fs.chmodSync(dir, 0o700);
+  secureOwnerOnlyDir(dir);
   fs.writeFileSync(
     path.join(dir, 'workerlet.json'),
     JSON.stringify({
@@ -191,20 +170,14 @@ export default {
 }
 
 async function main() {
-  if (process.platform !== 'linux') {
-    console.log(JSON.stringify({ skipped: true, reason: 'managed mode is Linux-only' }));
-    return;
-  }
   const args = parseArgs(process.argv);
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-seq-'));
+  const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wl-seq-')));
   const appsRoot = path.join(tmpRoot, 'apps');
   const stateRoot = path.join(tmpRoot, 'state');
   const secretsRoot = path.join(tmpRoot, 'secrets');
-  const runRoot = path.join(tmpRoot, 'run');
-  const adminSock = path.join(runRoot, 'admin.sock');
-  for (const d of [tmpRoot, appsRoot, stateRoot, secretsRoot, runRoot]) {
-    if (!fs.existsSync(d)) fs.mkdirSync(d, { mode: 0o700 });
-    fs.chmodSync(d, 0o700);
+  const { socketPath: adminSock, externalRunRoot } = prepareShortRunRoot(tmpRoot, 'wl-seq-');
+  for (const d of [tmpRoot, appsRoot, stateRoot, secretsRoot]) {
+    secureOwnerOnlyDir(d);
   }
 
   const gate = await startGateServer();
@@ -226,14 +199,7 @@ async function main() {
     seedPlans.push({ seed, appId, vA, vB, vBad, gateId, cancelStreamA });
   }
 
-  // Pick a free ephemeral TCP port for the managed listener
-  const listenPort = await new Promise((resolve) => {
-    const s = http.createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const p = s.address().port;
-      s.close(() => resolve(p));
-    });
-  });
+  const listenPort = await getFreeTcpPort();
 
   const hostConfig = path.join(tmpRoot, 'host.json');
   fs.writeFileSync(
@@ -273,24 +239,30 @@ async function main() {
 
   const child = spawn(
     args.host,
-    ['--mode', 'managed', '--host-config', hostConfig, '--worker', args.worker],
+    [
+      '--mode',
+      'managed',
+      '--host-config',
+      hostConfig,
+      '--worker',
+      args.worker,
+      '--ready-fd',
+      '3',
+      '--stop-fd',
+      '4',
+    ],
     {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
     },
   );
+  child.stdio[4].on('error', () => {});
   let stderr = '';
   child.stderr.on('data', (d) => (stderr += d.toString('utf8')));
 
   try {
-    // Wait until admin socket is ready
-    const deadline = Date.now() + 15000;
-    while (Date.now() < deadline) {
-      if (fs.existsSync(adminSock)) break;
-      if (child.exitCode !== null)
-        throw new Error(`managed host exited ${child.exitCode}: ${stderr}`);
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    assert.ok(fs.existsSync(adminSock), `admin socket did not appear: ${stderr}`);
+    const deadline = Date.now() + 20000;
+    const readyLine = await waitForReadyLine(child, deadline, () => stderr);
+    assert.equal(readyLine, '1', `unexpected managed ready signal: ${readyLine}`);
 
     const traces = [];
     for (const { seed, appId, vA, vB, vBad, gateId, cancelStreamA } of seedPlans) {
@@ -386,10 +358,20 @@ async function main() {
     }
     console.log(JSON.stringify({ ok: true, seeds: args.seeds, traces }, null, 2));
   } finally {
-    child.kill('SIGTERM');
-    await new Promise((r) => setTimeout(r, 400));
-    if (child.exitCode === null) child.kill('SIGKILL');
+    const closed = new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) resolve();
+      else child.once('close', resolve);
+    });
+    if (child.exitCode === null && child.signalCode === null) {
+      child.stdio[4].end(Buffer.from([1]));
+    }
+    await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 10000))]);
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+      await closed;
+    }
     await new Promise((r) => gate.server.close(r));
+    if (externalRunRoot) fs.rmSync(externalRunRoot, { recursive: true, force: true });
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 }

@@ -21,6 +21,7 @@
 #include "host/managed_registry.h"
 #include "host/memory_sampler.h"
 #include "host/metrics.h"
+#include "host/outbound_channel_dispatcher.h"
 #include "host/parent_stop_monitor.h"
 #include "host/process_snapshot.h"
 #include "host/quarantine_dispatcher.h"
@@ -30,6 +31,7 @@
 #include "host/structured_log.h"
 #include "host/trusted_key_store.h"
 #include "host/worker_cgroup.h"
+#include "host/worker_launch_builder.h"
 #include "host/worker_supervisor.h"
 
 #if defined(_WIN32)
@@ -39,6 +41,7 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -49,6 +52,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace workerlet::host {
@@ -410,12 +414,8 @@ int run_managed(const ManagedRuntimeOptions& runtime_options) {
     bool shared_binding_registry_loaded = false;
     if (!config.bindings_root.empty()) {
         std::string scan_error;
-#if defined(_WIN32)
-        const std::vector<workerlet::host::BindingOwnerId> binding_owners = {0};
-#else
-        const std::vector<workerlet::host::BindingOwnerId> binding_owners = {0, geteuid()};
-#endif
-        if (!workerlet::host::scan_bindings_root(config.bindings_root, binding_owners,
+        if (!workerlet::host::scan_bindings_root(config.bindings_root,
+                                                 workerlet::host::default_binding_allowed_owners(),
                                                  &shared_binding_registry, &scan_error)) {
             std::cerr << "workerlet: bindingsRoot rejected: " << scan_error << std::endl;
             return EXIT_FAILURE;
@@ -516,6 +516,11 @@ int run_managed(const ManagedRuntimeOptions& runtime_options) {
     workerlet::host::GlobalEvictionCoordinator eviction_coordinator(
         config.capacity.memory, config.tenancy, &ledger, &memory_sampler, metrics.get(),
         structured_log.get());
+    workerlet::host::OutboundDispatcherOptions outbound_opts;
+    const std::size_t hc = static_cast<std::size_t>(std::thread::hardware_concurrency());
+    outbound_opts.io_threads = std::clamp<std::size_t>(hc == 0 ? 2U : hc, 2U, 4U);
+    std::shared_ptr<workerlet::host::OutboundChannelDispatcher> outbound_dispatcher =
+        workerlet::host::OutboundChannelDispatcher::create(std::move(outbound_opts));
     const auto adopt_generation = [&](const std::string& application, const std::string& tenant,
                                       const std::vector<workerlet_worker*>& workers,
                                       const workerlet::host::WorkerExecutor::WorkerFactory& factory,
@@ -565,6 +570,7 @@ int run_managed(const ManagedRuntimeOptions& runtime_options) {
             workerlet::host::effective_max_request_body_bytes(effective.memory_bytes);
         pool_options.factory = factory;
         pool_options.channel_budget = channel_budget;
+        pool_options.outbound_dispatcher = outbound_dispatcher;
         pool_options.recovery = recovery_resolved.policy;
         // Direction A: the pool is the only recovery engine, so it
         // owns the shared fair startup-permit queue for its
@@ -1111,6 +1117,7 @@ int run_managed(const ManagedRuntimeOptions& runtime_options) {
         }
     }
     reclaim_workers();
+    outbound_dispatcher->stop_and_join();
     // The reclaim destroyed every observed worker, which closes its IPC fd;
     // the supervisor threads see the channel die and exit. Joined after the
     // reclaim so their stop is a no-op observation, never a counted event.

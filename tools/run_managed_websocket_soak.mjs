@@ -47,11 +47,6 @@ assert.ok(
   Number.isFinite(duration) && duration > 0 && Number.isInteger(minimumRounds) && minimumRounds > 0,
 );
 assert.ok(['production', 'sanitizer'].includes(memoryMode));
-assert.equal(
-  process.platform,
-  'linux',
-  'this runner samples Linux /proc; no Windows or formal native-performance claim',
-);
 assert.ok(!fs.existsSync(directory), 'fresh runtime directory required');
 fs.mkdirSync(directory, { mode: 0o700 });
 fs.mkdirSync(output, { recursive: true });
@@ -59,6 +54,10 @@ assert.ok(!fs.existsSync(path.join(output, 'result.json')), 'fresh evidence file
 const { startWorkerlet, stopWorkerlet } = await import(
   pathToFileURL(path.join(root, 'tests/helpers/ws_host_backend.mjs'))
 );
+const { killOwnedChild, listChildPids, secureOwnerOnlyDir, snapshotHostProcess } = await import(
+  pathToFileURL(path.join(root, 'tests/helpers/managed_process_tree.mjs'))
+);
+secureOwnerOnlyDir(directory);
 const { loadNodeWS } = await import(
   pathToFileURL(path.join(root, 'tests/helpers/ws_interop_node_sdk.mjs'))
 );
@@ -135,28 +134,15 @@ async function within(promise, label, milliseconds = 6000) {
   }
 }
 function snapshot() {
-  const base = '/proc/' + backend.child.pid;
-  const status = fs.readFileSync(base + '/status', 'utf8');
+  const sample = snapshotHostProcess(backend.child.pid);
   return {
-    rssKiB: Number(/^VmRSS:\s+(\d+) kB$/m.exec(status)?.[1]),
-    threads: fs.readdirSync(base + '/task').length,
-    descriptors: fs.readdirSync(base + '/fd').length,
+    rssKiB: sample.rssKiB,
+    threads: sample.threads,
+    descriptors: sample.descriptors,
   };
 }
 function children() {
-  const pids = new Set();
-  for (const task of fs.readdirSync('/proc/' + backend.child.pid + '/task')) {
-    try {
-      for (const value of fs
-        .readFileSync(`/proc/${backend.child.pid}/task/${task}/children`, 'utf8')
-        .trim()
-        .split(/\s+/))
-        if (value) pids.add(Number(value));
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
-  }
-  return [...pids];
+  return listChildPids(backend.child.pid);
 }
 async function metrics() {
   const response = await backend.admin('/metrics');
@@ -284,7 +270,7 @@ async function operate(target, body) {
 }
 function versionFiles(version, source) {
   const dest = path.join(directory, 'apps/orders', version);
-  fs.mkdirSync(dest, { recursive: true, mode: 0o700 });
+  secureOwnerOnlyDir(dest);
   fs.writeFileSync(path.join(dest, 'bundle.mjs'), source);
   fs.copyFileSync(
     path.join(directory, 'apps/orders/v1/workerlet.json'),
@@ -408,13 +394,7 @@ try {
       const pids = children();
       assert.equal(pids.length, 1);
       const pid = pids[0];
-      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-      assert.equal(
-        Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]),
-        backend.child.pid,
-        'only this host child is terminated',
-      );
-      process.kill(pid, 'SIGKILL');
+      killOwnedChild(backend.child.pid, pid);
       await within(client.closed, 'crashed worker channel closes');
       await until(
         children,
@@ -458,8 +438,13 @@ try {
     maximumRss = Math.max(maximumRss, measured.rssKiB);
     if (round === 9) baseline = measured;
     if (baseline) {
-      assert.ok(measured.descriptors <= baseline.descriptors + 4, 'host descriptor plateau');
-      assert.ok(measured.threads <= baseline.threads + 2, 'host thread plateau');
+      const descriptorSlack = process.platform === 'win32' ? 16 : 4;
+      const threadSlack = process.platform === 'win32' ? 4 : 2;
+      assert.ok(
+        measured.descriptors <= baseline.descriptors + descriptorSlack,
+        'host descriptor plateau',
+      );
+      assert.ok(measured.threads <= baseline.threads + threadSlack, 'host thread plateau');
       if (memoryMode === 'production')
         assert.ok(measured.rssKiB <= baseline.rssKiB + 65536, 'host production RSS plateau');
     }

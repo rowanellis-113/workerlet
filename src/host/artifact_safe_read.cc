@@ -50,14 +50,8 @@ bool valid_relative_path(std::string_view path) {
     while (begin <= path.size()) {
         const std::size_t end = path.find('/', begin);
         const std::size_t component_end = end == std::string_view::npos ? path.size() : end;
-        const std::size_t length = component_end - begin;
-        if (length == 0) {
-            return false; // empty component (double slash or trailing)
-        }
-        if (length == 1 && path[begin] == '.') {
-            return false;
-        }
-        if (length == 2 && path[begin] == '.' && path[begin + 1] == '.') {
+        const std::string_view segment = path.substr(begin, component_end - begin);
+        if (!is_valid_managed_component(segment)) {
             return false;
         }
         if (end == std::string_view::npos) {
@@ -322,8 +316,8 @@ SafeReadResult safe_read_regular_file_win32_handle(HANDLE root_handle,
         current += component;
         const DWORD access =
             READ_CONTROL | FILE_READ_ATTRIBUTES | (last ? FILE_READ_DATA : FILE_LIST_DIRECTORY);
-        const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT |
-                            (last ? FILE_FLAG_SEQUENTIAL_SCAN : FILE_FLAG_BACKUP_SEMANTICS);
+        const DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT |
+                            (last ? FILE_FLAG_SEQUENTIAL_SCAN : 0);
         const HANDLE handle = CreateFileW(current.c_str(), access,
                                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                           nullptr, OPEN_EXISTING, flags, nullptr);
@@ -332,6 +326,27 @@ SafeReadResult safe_read_regular_file_win32_handle(HANDLE root_handle,
             if (last_err == ERROR_FILE_NOT_FOUND || last_err == ERROR_PATH_NOT_FOUND) {
                 return fail_result(SafeReadErrorCode::kMissingFile,
                                    "deployment file does not exist");
+            }
+            const HANDLE probe = CreateFileW(
+                current.c_str(), FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (probe != INVALID_HANDLE_VALUE) {
+                FILE_ATTRIBUTE_TAG_INFO probe_tag = {};
+                const bool probe_got_tag =
+                    GetFileInformationByHandleEx(probe, FileAttributeTagInfo, &probe_tag,
+                                                 sizeof(probe_tag)) != 0;
+                const DWORD probe_type = GetFileType(probe);
+                CloseHandle(probe);
+                if (probe_got_tag) {
+                    const bool is_reparse =
+                        (probe_tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+                    const bool is_dir = (probe_tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                    if (is_reparse || (last && is_dir) || probe_type != FILE_TYPE_DISK) {
+                        return fail_result(SafeReadErrorCode::kNotRegularFile,
+                                           "deployment path is not a regular file");
+                    }
+                }
             }
             return fail_result(SafeReadErrorCode::kIoError, "cannot open deployment file");
         }
@@ -347,6 +362,11 @@ SafeReadResult safe_read_regular_file_win32_handle(HANDLE root_handle,
             CloseHandle(handle);
             return fail_result(SafeReadErrorCode::kMissingFile,
                                "deployment path case does not match on disk");
+        }
+        if (last && (attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            CloseHandle(handle);
+            return fail_result(SafeReadErrorCode::kNotRegularFile,
+                               "deployment path is not a regular file");
         }
         if (!validate_win32_no_non_owner_write_dacl(handle, "deployment path", nullptr)) {
             CloseHandle(handle);
@@ -510,15 +530,19 @@ SafeReadResult safe_read_version_artifacts_dir(const ManagedDir& root_dir, std::
     {
         json_error_t parse_error;
         UniqueJson root(json_loadb(reinterpret_cast<const char*>(workerlet_json.bytes.data()),
-                                   workerlet_json.bytes.size(), 0, &parse_error));
+                                   workerlet_json.bytes.size(), JSON_ALLOW_NUL, &parse_error));
         if (root && json_is_object(root.get())) {
             json_t* entry = json_object_get(root.get(), "entry");
             if (entry != nullptr) {
-                if (!json_is_string(entry) || json_string_value(entry)[0] == '\0' ||
-                    !valid_relative_path(json_string_value(entry))) {
+                if (!json_is_string(entry)) {
                     return fail_result(SafeReadErrorCode::kInvalidPath, "invalid entry path");
                 }
-                entry_name = json_string_value(entry);
+                const std::string_view entry_view(json_string_value(entry),
+                                                  json_string_length(entry));
+                if (entry_view.empty() || !valid_relative_path(entry_view)) {
+                    return fail_result(SafeReadErrorCode::kInvalidPath, "invalid entry path");
+                }
+                entry_name.assign(entry_view.data(), entry_view.size());
             }
         }
     }

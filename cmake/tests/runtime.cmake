@@ -189,7 +189,7 @@ if(WORKERLET_BUILD_FUZZERS)
     add_dependencies(fuzz-binding-handle-table verify-binding-v2-fuzz-corpus)
 endif()
 if(TARGET workerlet-core AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$")
-    add_library(test-worker-spawn-rollback-client OBJECT src/runtime/client.cc)
+    add_library(test-worker-spawn-rollback-client OBJECT src/runtime/client_spawn.cc)
     target_include_directories(test-worker-spawn-rollback-client PRIVATE include src tests
         "${WORKERLET_GENERATED_DIR}")
     target_link_libraries(test-worker-spawn-rollback-client PRIVATE workerlet_sanitizers)

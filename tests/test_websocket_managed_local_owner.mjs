@@ -11,13 +11,15 @@ const E = path.dirname(fileURLToPath(import.meta.url)),
 const { startWorkerlet, stopWorkerlet } = await import(
   pathToFileURL(path.join(R, 'tests/helpers/ws_host_backend.mjs')).href
 );
+const { listChildPids, secureOwnerOnlyDir } = await import(
+  pathToFileURL(path.join(R, 'tests/helpers/managed_process_tree.mjs')).href
+);
 const { responseSession } = await import(
   pathToFileURL(path.join(R, 'tests/helpers/ws_response_client.mjs')).href
 );
 const { readLock, verifyClient } = await import(
   pathToFileURL(path.join(R, 'tools/workerd-reference.mjs')).href
 );
-assert.equal(process.platform, 'linux');
 verifyClient(readLock());
 const options = new Map(),
   allowed = new Set(['--host', '--worker', '--mode', '--report']);
@@ -119,7 +121,7 @@ export default {fetch(request){const url=new URL(request.url);
       hostCapacity: { workersTotal: 1, activationSurgeWorkers: 1 },
     });
     const v2 = path.join(directory, 'apps/orders/v2');
-    fs.mkdirSync(v2, { recursive: true });
+    secureOwnerOnlyDir(v2);
     fs.writeFileSync(path.join(v2, 'bundle.mjs'), source('v2'));
     fs.copyFileSync(
       path.join(directory, 'apps/orders/v1/workerlet.json'),
@@ -136,20 +138,7 @@ export default {fetch(request){const url=new URL(request.url);
       assert.equal(response.status, 200);
       return JSON.parse(response.text);
     };
-    const children = () => {
-      const result = new Set();
-      for (const task of fs.readdirSync(`/proc/${backend.child.pid}/task`))
-        try {
-          for (const pid of fs
-            .readFileSync(`/proc/${backend.child.pid}/task/${task}/children`, 'utf8')
-            .trim()
-            .split(/\s+/))
-            if (pid) result.add(Number(pid));
-        } catch (error) {
-          if (error.code !== 'ENOENT') throw error;
-        }
-      return [...result];
-    };
+    const children = () => listChildPids(backend.child.pid);
     const metrics = async () => {
       const response = await backend.admin('/metrics');
       assert.equal(response.status, 200);

@@ -1,31 +1,30 @@
 #ifndef WORKERLET_HOST_WEBSOCKET_DIALER_H
 #define WORKERLET_HOST_WEBSOCKET_DIALER_H
-#include "common/egress_policy.h"
-#include "host/worker_executor.h"
-#include <cstddef>
-#include <memory>
 
-typedef struct ssl_ctx_st SSL_CTX;
+#include "common/egress_policy.h"
+#include "host/outbound_channel_dispatcher.h"
+#include "host/worker_executor.h"
+
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <string>
 
 namespace workerlet::host {
-struct TlsTrustStoreResult {
-    bool ok = false;
-    bool used_env_override = false;
-    std::size_t certs_loaded = 0;
-};
-TlsTrustStoreResult configure_tls_trust_store(SSL_CTX* ctx);
 
-enum class DialPhase { kDns, kTcp, kTls, kHandshake, kProvisional, kOpen, kStopped };
 struct WebSocketDialerOptions {
     std::shared_ptr<ServiceChannelBudget> budget;
+    // Optional shared dispatcher; when null, WebSocketDialer owns a private
+    // 1-thread OutboundChannelDispatcher.
+    std::shared_ptr<OutboundChannelDispatcher> dispatcher;
     // Native diagnostics/test configuration, never derived from worker
     // payloads. Empty DNS servers preserves system DNS configuration.
     std::string dns_servers;
     std::function<void(uint64_t, DialPhase)> on_phase;
 };
-// One network owner per executor, used by every first-party host mode.
-// Only the executor's thread accesses the C ABI. This owner receives
-// copied events and submits bounded commands back to that thread.
+
+// Thin compatibility facade over OutboundChannelDispatcher +
+// OutboundChannelEndpoint.
 class WebSocketDialer {
   public:
     WebSocketDialer(EgressPolicy authority, protocol::ChannelLimits limits,
@@ -40,5 +39,7 @@ class WebSocketDialer {
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-}
+
+} // namespace workerlet::host
+
 #endif

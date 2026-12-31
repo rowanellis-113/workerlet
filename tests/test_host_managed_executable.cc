@@ -7,8 +7,13 @@
 // the warmed worker remains owned by the process, and SIGTERM closes the
 // control plane and reaps that worker within a bounded time.
 
+#include "host_win32_test_fs.h"
+
+#include "common/json_escape.h"
+
 #include <jansson.h>
 
+#if !defined(_WIN32)
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -22,6 +27,9 @@
 #include <unistd.h>
 #if defined(__linux__)
 #include <sys/prctl.h>
+#endif
+#else
+#include <process.h>
 #endif
 #if defined(__SANITIZE_THREAD__)
 #define WORKERLET_TEST_TSAN_BUILD 1
@@ -57,13 +65,67 @@ constexpr int kTestWaitScale = WORKERLET_TEST_TSAN_BUILD ? 8 : 1;
 
 namespace {
 
+const char* g_self_exe = nullptr;
+
+#if defined(_WIN32)
+HANDLE child_handle = nullptr;
+HANDLE host_job = nullptr;
+int child_stop_write_fd = -1;
+std::int64_t child_pid = -1;
+#else
 pid_t child_process = -1;
 bool owns_adopted_children = false;
+#endif
+
+std::int64_t current_host_pid() {
+#if defined(_WIN32)
+    return child_pid;
+#else
+    return static_cast<std::int64_t>(child_process);
+#endif
+}
+
+void cleanup_host_child_hard() {
+#if defined(_WIN32)
+    if (child_stop_write_fd >= 0) {
+        _close(child_stop_write_fd);
+        child_stop_write_fd = -1;
+    }
+    if (child_handle != nullptr) {
+        (void)TerminateProcess(child_handle, 9);
+        (void)WaitForSingleObject(child_handle, 5000);
+        CloseHandle(child_handle);
+        child_handle = nullptr;
+    }
+    if (host_job != nullptr) {
+        (void)TerminateJobObject(host_job, 9);
+        CloseHandle(host_job);
+        host_job = nullptr;
+    }
+    child_pid = -1;
+#else
+    if (child_process > 0) {
+        (void)kill(child_process, SIGKILL);
+        int ignored = 0;
+        (void)waitpid(child_process, &ignored, 0);
+        child_process = -1;
+    }
+#endif
+}
 
 // Only this test driver's descendants are eligible. A deliberate Host
 // crash and a failing fixture must not leave Workers under init; these
 // explicit cleanup exits never count as a successful product reap.
 bool cleanup_adopted_children(const char* reason) {
+#if defined(_WIN32)
+    (void)reason;
+    if (host_job != nullptr) {
+        (void)TerminateJobObject(host_job, 9);
+        CloseHandle(host_job);
+        host_job = nullptr;
+    }
+    return true;
+#elif defined(__linux__)
     if (!owns_adopted_children)
         return true;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -88,15 +150,14 @@ bool cleanup_adopted_children(const char* reason) {
             return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
+#else
+    (void)reason;
+    return true;
+#endif
 }
 
 [[noreturn]] void fail(const std::string& message) {
-    if (child_process > 0) {
-        (void)kill(child_process, SIGKILL);
-        int ignored = 0;
-        (void)waitpid(child_process, &ignored, 0);
-        child_process = -1;
-    }
+    cleanup_host_child_hard();
     (void)cleanup_adopted_children("failed-fixture");
     std::cerr << "FAIL: " << message << std::endl;
     std::exit(1);
@@ -109,43 +170,28 @@ void require(bool condition, const std::string& message) {
 }
 
 void write_file(const std::string& path, const std::string& bytes) {
-    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    require(fd >= 0, "cannot create managed executable fixture file");
-    std::size_t offset = 0;
-    while (offset < bytes.size()) {
-        const ssize_t count = write(fd, bytes.data() + offset, bytes.size() - offset);
-        if (count < 0 && errno == EINTR) {
-            continue;
-        }
-        require(count > 0, "cannot write managed executable fixture file");
-        offset += static_cast<std::size_t>(count);
-    }
-    require(close(fd) == 0, "cannot close managed executable fixture file");
+    require(!workerlet::test_fs::path_exists_nofollow(path),
+            "managed executable fixture file already exists: " + path);
+    require(workerlet::test_fs::write_file_owner_only(path, bytes),
+            "cannot create managed executable fixture file: " + path);
 }
 
 void replace_file(const std::string& path, const std::string& bytes) {
-    const int fd = open(path.c_str(), O_WRONLY | O_TRUNC | O_CLOEXEC);
-    require(fd >= 0, "cannot replace managed executable fixture file");
-    std::size_t offset = 0;
-    while (offset < bytes.size()) {
-        const ssize_t count = write(fd, bytes.data() + offset, bytes.size() - offset);
-        if (count < 0 && errno == EINTR) {
-            continue;
-        }
-        require(count > 0, "cannot replace managed executable fixture file");
-        offset += static_cast<std::size_t>(count);
-    }
-    require(close(fd) == 0, "cannot close replaced managed executable fixture file");
+    require(workerlet::test_fs::write_file_owner_only(path, bytes),
+            "cannot replace managed executable fixture file: " + path);
 }
 
 std::string read_file(const std::string& path) {
-    std::ifstream input(path, std::ios::binary);
-    require(static_cast<bool>(input), "cannot read managed executable fixture file");
+    std::ifstream input(std::filesystem::path(path), std::ios::binary);
+    require(static_cast<bool>(input), "cannot read managed executable fixture file: " + path);
     return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
 }
 
+std::string jesc(const std::string& value) { return workerlet::json_escape(value); }
+
 struct Fixture {
-    std::string root = "/tmp/workerlet-managed-executable-XXXXXX";
+    std::string root;
+    std::string gate_root;
     std::string applications_root;
     std::string state_root;
     std::string secret_root;
@@ -156,7 +202,8 @@ struct Fixture {
     std::string blocking_worker_path;
 
     Fixture() {
-        require(mkdtemp(root.data()) != nullptr, "cannot create managed executable fixture");
+        root = workerlet::test_fs::create_secure_temp_dir("wme");
+        require(!root.empty(), "cannot create managed executable fixture");
         applications_root = root + "/applications";
         state_root = root + "/state";
         secret_root = root + "/secrets";
@@ -164,21 +211,21 @@ struct Fixture {
         socket_path = run_root + "/admin.sock";
         host_config = root + "/host.json";
         diagnostics_path = root + "/host.stderr";
-        blocking_worker_path = root + "/blocking-worker";
-        require(mkdir(applications_root.c_str(), 0700) == 0 &&
-                    mkdir(state_root.c_str(), 0700) == 0 && mkdir(secret_root.c_str(), 0700) == 0 &&
-                    mkdir(run_root.c_str(), 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(applications_root) &&
+                    workerlet::test_fs::mkdir_owner_only(state_root) &&
+                    workerlet::test_fs::mkdir_owner_only(secret_root) &&
+                    workerlet::test_fs::mkdir_owner_only(run_root),
                 "cannot create managed executable directory tree");
         create_application("orders");
 
         // Every path and authority is explicit.
         const std::string document = "{\"apiVersion\":\"workerlet/host-v3\","
                                      "\"paths\":{\"applications\":\"" +
-                                     applications_root + "\",\"state\":\"" + state_root +
-                                     "\",\"secrets\":\"" + secret_root +
+                                     jesc(applications_root) + "\",\"state\":\"" +
+                                     jesc(state_root) + "\",\"secrets\":\"" + jesc(secret_root) +
                                      "/{application}\"},"
                                      "\"admin\":{\"unix\":\"" +
-                                     socket_path +
+                                     jesc(socket_path) +
                                      "\"},"
                                      "\"listeners\":[{\"name\":\"default\",\"tcp\":\"127.0.0.1:0\","
                                      "\"routing\":{\"mode\":\"path\"}}],"
@@ -190,9 +237,23 @@ struct Fixture {
                                      "\"maximums\":{\"request\":{\"maxInflight\":10000}},"
                                      "\"capacity\":{\"workersTotal\":1}}";
         write_file(host_config, document);
-        write_file(blocking_worker_path, "#!/bin/sh\nexec /bin/sleep 30\n");
-        require(chmod(blocking_worker_path.c_str(), 0700) == 0,
-                "cannot make blocking worker fixture executable");
+        blocking_worker_path = install_gate("blocking-worker", "mode=block\n");
+    }
+
+    std::string ensure_gate_root() {
+        if (gate_root.empty()) {
+            gate_root = workerlet::test_fs::create_sandbox_accessible_gate_dir("wmg");
+            require(!gate_root.empty(), "cannot create gate worker root");
+        }
+        return gate_root;
+    }
+
+    std::string install_gate(const std::string& name, const std::string& cfg) {
+        const std::string dir = ensure_gate_root();
+        const std::string path =
+            workerlet::test_fs::install_gate_worker(g_self_exe, dir, name, cfg);
+        require(!path.empty(), "cannot install managed worker gate helper: " + name);
+        return path;
     }
 
     // The fetch_body parameter lets a multi-App E2E give each App a
@@ -200,14 +261,15 @@ struct Fixture {
     void create_application(const std::string& application,
                             const std::string& fetch_body = "managed-executable-ok") {
         const std::string app = applications_root + "/" + application;
-        require(mkdir(app.c_str(), 0700) == 0, "cannot create managed executable App fixture");
+        require(workerlet::test_fs::mkdir_owner_only(app),
+                "cannot create managed executable App fixture");
         create_version(application, "v1", fetch_body);
     }
 
     void create_version(const std::string& application, const std::string& version_id,
                         const std::string& fetch_body = "managed-executable-ok") {
         const std::string version = applications_root + "/" + application + "/" + version_id;
-        require(mkdir(version.c_str(), 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(version),
                 "cannot create managed executable Version fixture");
         write_file(
             version + "/workerlet.json",
@@ -225,24 +287,86 @@ struct Fixture {
     }
 
     ~Fixture() {
-        if (child_process > 0) {
-            (void)kill(child_process, SIGKILL);
-            int ignored = 0;
-            (void)waitpid(child_process, &ignored, 0);
-            child_process = -1;
-        }
-        std::error_code ignored;
-        (void)std::filesystem::remove_all(root, ignored);
+        cleanup_host_child_hard();
+        workerlet::test_fs::remove_tree_best_effort(root);
+        workerlet::test_fs::remove_tree_best_effort(gate_root);
     }
 
     std::string diagnostics() const {
-        std::ifstream input(diagnostics_path, std::ios::binary);
+        std::ifstream input(std::filesystem::path(diagnostics_path), std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
     }
 };
 
 void start_host_with_config(const Fixture& fixture, const char* host, const char* worker,
                             const char* config_path) {
+#if defined(_WIN32)
+    int stop_pipe[2] = {-1, -1};
+    require(_pipe(stop_pipe, 4096, _O_BINARY) == 0, "cannot create Win32 Host stop pipe");
+    require(SetHandleInformation(reinterpret_cast<HANDLE>(_get_osfhandle(stop_pipe[0])),
+                                 HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) != 0 &&
+                SetHandleInformation(reinterpret_cast<HANDLE>(_get_osfhandle(stop_pipe[1])),
+                                     HANDLE_FLAG_INHERIT, 0) != 0,
+            "cannot configure Win32 Host stop pipe inheritance");
+
+    std::wstring wide_diag;
+    require(workerlet::win32::utf8_to_wide(fixture.diagnostics_path, &wide_diag),
+            "cannot widen diagnostics path");
+    SECURITY_ATTRIBUTES diag_sa = {};
+    diag_sa.nLength = sizeof(diag_sa);
+    diag_sa.bInheritHandle = TRUE;
+    const HANDLE diag_h = CreateFileW(wide_diag.c_str(), GENERIC_WRITE,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      &diag_sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    require(diag_h != INVALID_HANDLE_VALUE, "cannot create managed executable diagnostics file");
+    const int diag_fd = _open_osfhandle(reinterpret_cast<intptr_t>(diag_h), _O_WRONLY | _O_BINARY);
+    require(diag_fd >= 0, "cannot wrap diagnostics handle");
+    const int saved_stderr = _dup(2);
+    require(saved_stderr >= 0 && _dup2(diag_fd, 2) == 0, "cannot redirect stderr for managed Host");
+    _close(diag_fd);
+
+    std::wstring wide_host;
+    std::wstring wide_config;
+    std::wstring wide_worker;
+    require(workerlet::win32::utf8_to_wide(host, &wide_host) &&
+                workerlet::win32::utf8_to_wide(config_path, &wide_config) &&
+                workerlet::win32::utf8_to_wide(worker, &wide_worker),
+            "cannot widen managed Host arguments");
+    const std::wstring stop_fd_str = std::to_wstring(stop_pipe[0]);
+    const auto quote = [](const std::wstring& s) {
+        std::wstring out;
+        workerlet::win32::append_windows_quoted_arg_w(&out, s);
+        return out;
+    };
+    const std::vector<std::wstring> raw_args = {
+        quote(wide_host), L"--mode",          L"managed",   L"--host-config", quote(wide_config),
+        L"--worker",      quote(wide_worker), L"--stop-fd", stop_fd_str,
+    };
+    std::vector<const wchar_t*> argv_ptrs;
+    argv_ptrs.reserve(raw_args.size() + 1);
+    for (const auto& a : raw_args) {
+        argv_ptrs.push_back(a.c_str());
+    }
+    argv_ptrs.push_back(nullptr);
+
+    const intptr_t spawned = _wspawnv(_P_NOWAIT, wide_host.c_str(), argv_ptrs.data());
+    (void)_dup2(saved_stderr, 2);
+    _close(saved_stderr);
+    _close(stop_pipe[0]);
+    if (spawned == -1) {
+        _close(stop_pipe[1]);
+        fail("cannot spawn managed Host executable on Windows");
+    }
+    child_handle = reinterpret_cast<HANDLE>(spawned);
+    child_pid = static_cast<std::int64_t>(GetProcessId(child_handle));
+    child_stop_write_fd = stop_pipe[1];
+    host_job = CreateJobObjectW(nullptr, nullptr);
+    if (host_job != nullptr) {
+        // Intentionally do NOT set JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so
+        // crash-injection tests control Host termination explicitly.
+        (void)AssignProcessToJobObject(host_job, child_handle);
+    }
+#else
     const int diagnostics =
         open(fixture.diagnostics_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     require(diagnostics >= 0, "cannot create managed executable diagnostics file");
@@ -256,6 +380,7 @@ void start_host_with_config(const Fixture& fixture, const char* host, const char
         _exit(127);
     }
     close(diagnostics);
+#endif
 }
 
 void start_host(const Fixture& fixture, const char* host, const char* worker) {
@@ -265,9 +390,31 @@ void start_host(const Fixture& fixture, const char* host, const char* worker) {
 void require_startup_rejected(const Fixture& fixture, std::chrono::milliseconds bound) {
     const auto deadline = std::chrono::steady_clock::now() + bound;
     for (;;) {
-        struct stat socket_metadata = {};
-        require(lstat(fixture.socket_path.c_str(), &socket_metadata) != 0,
+        require(!workerlet::test_fs::path_exists_nofollow(fixture.socket_path),
                 "invalid managed configuration published Admin readiness");
+#if defined(_WIN32)
+        const DWORD wait_rc = WaitForSingleObject(child_handle, 5);
+        if (wait_rc == WAIT_OBJECT_0) {
+            DWORD exit_code = 0;
+            require(GetExitCodeProcess(child_handle, &exit_code) != 0 && exit_code != 0,
+                    "invalid managed configuration exited successfully");
+            CloseHandle(child_handle);
+            child_handle = nullptr;
+            child_pid = -1;
+            if (child_stop_write_fd >= 0) {
+                _close(child_stop_write_fd);
+                child_stop_write_fd = -1;
+            }
+            if (host_job != nullptr) {
+                CloseHandle(host_job);
+                host_job = nullptr;
+            }
+            return;
+        }
+        require(wait_rc == WAIT_TIMEOUT, "cannot inspect rejected managed Host");
+        require(std::chrono::steady_clock::now() < deadline,
+                "invalid managed configuration blocked Host startup");
+#else
         int status = 0;
         const pid_t waited = waitpid(child_process, &status, WNOHANG);
         require(waited >= 0, "cannot inspect rejected managed Host");
@@ -280,6 +427,7 @@ void require_startup_rejected(const Fixture& fixture, std::chrono::milliseconds 
         require(std::chrono::steady_clock::now() < deadline,
                 "invalid managed configuration blocked Host startup");
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
+#endif
     }
 }
 
@@ -287,26 +435,19 @@ void wait_for_socket(const Fixture& fixture) {
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds(5 * kTestWaitScale);
     for (;;) {
-        // Readiness means "the Admin listener accepts connections", not "a
-        // socket pathname exists". Crash-injection phases SIGKILL the host
-        // and leave its socket file behind; the next start_host() phase
-        // removes the stale pathname under the evidence rule and rebinds,
-        // so waiting on the bare pathname would connect to a dead listener
-        // (ECONNREFUSED) in the window before the new host's bind+listen.
-        // Probe with connect(): only a live listener returns success.
-        require(fixture.socket_path.size() < sizeof(sockaddr_un{}.sun_path),
-                "managed Admin socket path is too long");
-        const int probe = socket(AF_UNIX, SOCK_STREAM, 0);
-        require(probe >= 0, "cannot create managed Admin readiness probe");
-        struct sockaddr_un address = {};
-        address.sun_family = AF_UNIX;
-        std::memcpy(address.sun_path, fixture.socket_path.c_str(), fixture.socket_path.size() + 1);
-        const int probe_result =
-            connect(probe, reinterpret_cast<const struct sockaddr*>(&address), sizeof(address));
-        close(probe);
-        if (probe_result == 0) {
+        const int probe = workerlet::test_fs::connect_af_unix_client(fixture.socket_path, 1000);
+        if (probe >= 0) {
+            workerlet::test_fs::close_fd(probe);
             return;
         }
+#if defined(_WIN32)
+        if (WaitForSingleObject(child_handle, 0) == WAIT_OBJECT_0) {
+            CloseHandle(child_handle);
+            child_handle = nullptr;
+            child_pid = -1;
+            fail("managed Host exited before binding Admin: " + fixture.diagnostics());
+        }
+#else
         int status = 0;
         const pid_t waited = waitpid(child_process, &status, WNOHANG);
         require(waited >= 0, "cannot inspect managed Host process");
@@ -314,6 +455,7 @@ void wait_for_socket(const Fixture& fixture) {
             child_process = -1;
             fail("managed Host exited before binding Admin: " + fixture.diagnostics());
         }
+#endif
         require(std::chrono::steady_clock::now() < deadline,
                 "managed Host did not bind Admin: " + fixture.diagnostics());
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -321,17 +463,8 @@ void wait_for_socket(const Fixture& fixture) {
 }
 
 int connect_admin(const std::string& path) {
-    const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    require(fd >= 0, "cannot create managed Admin client");
-    struct sockaddr_un address = {};
-    address.sun_family = AF_UNIX;
-    require(path.size() < sizeof(address.sun_path), "managed Admin socket path is too long");
-    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-    require(connect(fd, reinterpret_cast<const struct sockaddr*>(&address), sizeof(address)) == 0,
-            "cannot connect to managed Admin socket");
-    const struct timeval timeout = {5, 0};
-    require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0,
-            "cannot bound managed Admin response");
+    const int fd = workerlet::test_fs::connect_af_unix_client(path, 5000);
+    require(fd >= 0, "cannot connect to managed Admin socket");
     return fd;
 }
 
@@ -340,10 +473,11 @@ std::string http_request(const std::string& path, const std::string& request) {
     std::size_t offset = 0;
     while (offset < request.size()) {
 #if defined(MSG_NOSIGNAL)
-        const ssize_t count =
-            send(fd, request.data() + offset, request.size() - offset, MSG_NOSIGNAL);
+        const ssize_t count = workerlet::win32::send_fd(fd, request.data() + offset,
+                                                        request.size() - offset, MSG_NOSIGNAL);
 #else
-        const ssize_t count = send(fd, request.data() + offset, request.size() - offset, 0);
+        const ssize_t count =
+            workerlet::win32::send_fd(fd, request.data() + offset, request.size() - offset, 0);
 #endif
         if (count < 0 && errno == EINTR) {
             continue;
@@ -351,11 +485,11 @@ std::string http_request(const std::string& path, const std::string& request) {
         require(count > 0, "cannot send managed Admin request");
         offset += static_cast<std::size_t>(count);
     }
-    require(shutdown(fd, SHUT_WR) == 0, "cannot finish managed Admin request");
+    require(workerlet::test_fs::shutdown_write_fd(fd) == 0, "cannot finish managed Admin request");
     std::string response;
     char buffer[2048];
     for (;;) {
-        const ssize_t count = read(fd, buffer, sizeof(buffer));
+        const ssize_t count = workerlet::win32::recv_fd(fd, buffer, sizeof(buffer), 0);
         if (count < 0 && errno == EINTR) {
             continue;
         }
@@ -366,7 +500,7 @@ std::string http_request(const std::string& path, const std::string& request) {
         }
         response.append(buffer, static_cast<std::size_t>(count));
     }
-    close(fd);
+    workerlet::test_fs::close_fd(fd);
     return response;
 }
 
@@ -454,6 +588,28 @@ void require_active_app(const Fixture& fixture, const std::string& application =
 }
 
 void stop_host(const Fixture& fixture) {
+#if defined(_WIN32)
+    require(child_handle != nullptr && child_stop_write_fd >= 0,
+            "no live managed Host process to stop");
+    _close(child_stop_write_fd);
+    child_stop_write_fd = -1;
+    const DWORD wait_rc =
+        WaitForSingleObject(child_handle, static_cast<DWORD>(8000 * kTestWaitScale));
+    if (wait_rc != WAIT_OBJECT_0) {
+        fail("managed Host did not stop within its shutdown bound: " + fixture.diagnostics());
+    }
+    DWORD exit_code = 1;
+    require(GetExitCodeProcess(child_handle, &exit_code) != 0 && exit_code == 0,
+            "managed Host shutdown was not clean (exit " + std::to_string(exit_code) +
+                "): " + fixture.diagnostics());
+    CloseHandle(child_handle);
+    child_handle = nullptr;
+    child_pid = -1;
+    if (host_job != nullptr) {
+        CloseHandle(host_job);
+        host_job = nullptr;
+    }
+#else
     require(kill(child_process, SIGTERM) == 0, "cannot signal managed Host");
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds(8 * kTestWaitScale);
@@ -481,15 +637,31 @@ void stop_host(const Fixture& fixture) {
             orphan == -1 && errno == ECHILD,
             "clean Host shutdown left an adopted live or zombie child (probe cleanup cannot count as product reap)");
     }
-    struct stat metadata = {};
-    require(lstat(fixture.socket_path.c_str(), &metadata) != 0 && errno == ENOENT,
+#endif
+    require(!workerlet::test_fs::path_exists_nofollow(fixture.socket_path),
             "managed Host left its Admin socket after shutdown");
 }
 
-// M2 item 2a crash injection: SIGKILL the Host and require it actually died
-// from the signal — the audit anchor proving the crash landed where the
-// test says it did (no clean-shutdown path ran, nothing was drained).
+// M2 item 2a crash injection: hard-kill the Host without clean shutdown.
 void kill_host() {
+#if defined(_WIN32)
+    require(child_handle != nullptr, "no live managed Host process to kill");
+    require(TerminateProcess(child_handle, 9) != 0, "cannot TerminateProcess managed Host");
+    require(WaitForSingleObject(child_handle, 5000) == WAIT_OBJECT_0,
+            "cannot wait for crashed managed Host");
+    DWORD exit_code = 0;
+    require(GetExitCodeProcess(child_handle, &exit_code) != 0 && exit_code == 9,
+            "managed Host did not die from TerminateProcess");
+    CloseHandle(child_handle);
+    child_handle = nullptr;
+    child_pid = -1;
+    if (child_stop_write_fd >= 0) {
+        _close(child_stop_write_fd);
+        child_stop_write_fd = -1;
+    }
+    require(cleanup_adopted_children("intentional-host-crash"),
+            "intentional crash descendants did not finish fixture cleanup");
+#else
     require(kill(child_process, SIGKILL) == 0, "cannot SIGKILL managed Host");
     int status = 0;
     require(waitpid(child_process, &status, 0) == child_process,
@@ -499,29 +671,27 @@ void kill_host() {
             "managed Host did not die from SIGKILL");
     require(cleanup_adopted_children("intentional-host-crash"),
             "intentional crash descendants did not finish fixture cleanup");
+#endif
 }
 
-bool path_exists(const std::string& path) {
-    struct stat metadata = {};
-    return stat(path.c_str(), &metadata) == 0;
-}
+bool path_exists(const std::string& path) { return workerlet::test_fs::path_exists_nofollow(path); }
 
-// Picks a likely-free loopback port by binding :0 and closing. The
-// listener sets SO_REUSEADDR, so the small race is harmless.
 int pick_port() {
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    const int fd = workerlet::win32::create_tcp_socket_fd();
     require(fd >= 0, "cannot create the TCP port probe");
     struct sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = 0;
-    require(bind(fd, reinterpret_cast<const struct sockaddr*>(&address), sizeof(address)) == 0,
+    require(workerlet::win32::bind_fd(fd, reinterpret_cast<const struct sockaddr*>(&address),
+                                      sizeof(address)) == 0,
             "cannot bind the TCP port probe");
     socklen_t length = sizeof(address);
-    require(getsockname(fd, reinterpret_cast<struct sockaddr*>(&address), &length) == 0,
+    require(workerlet::win32::getsockname_fd(fd, reinterpret_cast<struct sockaddr*>(&address),
+                                             &length) == 0,
             "cannot read the probed TCP port");
     const int port = ntohs(address.sin_port);
-    close(fd);
+    workerlet::test_fs::close_fd(fd);
     require(port > 0, "the TCP port probe returned an invalid port");
     return port;
 }
@@ -555,21 +725,22 @@ struct HttpResponse {
 };
 
 int start_tcp_request(int port, const std::string& request) {
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    const int fd = workerlet::win32::create_tcp_socket_fd();
     require(fd >= 0, "cannot create the data-plane HTTP socket");
-    const struct timeval timeout = {10, 0};
-    require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0,
+    require(workerlet::win32::setsockopt_recv_timeout_fd(fd, 10000) == 0,
             "cannot set the data-plane receive timeout");
     struct sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<std::uint16_t>(port));
     require(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1,
             "cannot build the loopback data-plane address");
-    require(connect(fd, reinterpret_cast<const struct sockaddr*>(&address), sizeof(address)) == 0,
+    require(workerlet::win32::connect_fd(fd, reinterpret_cast<const struct sockaddr*>(&address),
+                                         sizeof(address)) == 0,
             "cannot connect to the data-plane listener");
     std::size_t sent = 0;
     while (sent < request.size()) {
-        const ssize_t count = send(fd, request.data() + sent, request.size() - sent, 0);
+        const ssize_t count =
+            workerlet::win32::send_fd(fd, request.data() + sent, request.size() - sent, 0);
         if (count < 0 && errno == EINTR) {
             continue;
         }
@@ -587,7 +758,7 @@ HttpResponse http_exchange_tcp(int port, const std::string& request) {
     bool chunked = false;
     std::string chunked_body;
     while (!done) {
-        const ssize_t count = recv(fd, buffer, sizeof(buffer), 0);
+        const ssize_t count = workerlet::win32::recv_fd(fd, buffer, sizeof(buffer), 0);
         if (count < 0 && errno == EINTR) {
             continue;
         }
@@ -646,12 +817,12 @@ HttpResponse http_exchange_tcp(int port, const std::string& request) {
                 if (wire.size() < line_end + 2 + size + 2) {
                     break; // need more bytes
                 }
-                chunked_body.append(wire, line_end + 2, size);
-                pos = line_end + 2 + size + 2;
+                chunked_body.append(wire, line_end + 2, static_cast<std::size_t>(size));
+                pos = line_end + 2 + static_cast<std::size_t>(size) + 2;
             }
         }
     }
-    close(fd);
+    workerlet::test_fs::close_fd(fd);
     HttpResponse response;
     const std::string::size_type code_start = wire.find(' ');
     if (code_start != std::string::npos) {
@@ -705,27 +876,12 @@ std::string active_generation(const Fixture& fixture) {
 // /proc/<pid>/stat distinguishes a LIVE worker from its corpse.
 
 std::vector<long> live_worker_children() {
-    // /proc attributes a child to the thread that created it (posix_spawn
-    // runs on whichever Host thread executes the deploy), so the leader's
-    // own children file is not enough: scan every thread's children list.
+    const std::vector<std::int64_t> children =
+        workerlet::test_fs::live_worker_children(current_host_pid());
     std::vector<long> live;
-    const std::string task_dir = "/proc/" + std::to_string(child_process) + "/task";
-    for (const auto& entry : std::filesystem::directory_iterator(task_dir)) {
-        std::ifstream input(entry.path().string() + "/children");
-        std::string token;
-        while (input >> token) {
-            std::ifstream stat("/proc/" + token + "/stat");
-            std::string fields;
-            std::getline(stat, fields);
-            // /proc/<pid>/stat is "pid (comm) state ...": the state char
-            // is the first character after the final ") " (comm may
-            // contain spaces).
-            const std::string::size_type state = fields.rfind(") ");
-            if (state != std::string::npos && state + 2 < fields.size() &&
-                fields[state + 2] != 'Z') {
-                live.push_back(std::stol(token));
-            }
-        }
+    live.reserve(children.size());
+    for (const std::int64_t pid : children) {
+        live.push_back(static_cast<long>(pid));
     }
     return live;
 }
@@ -846,10 +1002,10 @@ std::string crash_to_quarantine(const Fixture& fixture) {
     const std::string generation = active_generation(fixture);
     long worker = wait_current_worker(fixture);
     for (int event = 1; event <= 2; ++event) {
-        require(kill(worker, SIGKILL) == 0, "cannot SIGKILL the managed worker");
+        require(workerlet::test_fs::kill_process_hard(worker), "cannot kill the managed worker");
         worker = wait_replacement(fixture, worker);
     }
-    require(kill(worker, SIGKILL) == 0, "cannot SIGKILL the managed worker");
+    require(workerlet::test_fs::kill_process_hard(worker), "cannot kill the managed worker");
     require_quarantined(fixture);
     return generation;
 }
@@ -872,10 +1028,12 @@ void configure_small_crash_budget(Fixture& fixture) {
 // #2/#3: every staging file is visible, nothing was published).
 void plant_staging_remnant(const Fixture& fixture, const std::string& op, bool complete) {
     const std::string staging_root = fixture.state_root + "/staging";
-    require(mkdir(staging_root.c_str(), 0700) == 0 || errno == EEXIST,
-            "cannot ensure the staging root exists");
+    if (!workerlet::test_fs::path_exists_nofollow(staging_root)) {
+        require(workerlet::test_fs::mkdir_owner_only(staging_root),
+                "cannot ensure the staging root exists");
+    }
     const std::string dir = staging_root + "/" + op;
-    require(mkdir(dir.c_str(), 0700) == 0, "cannot plant staging remnant directory");
+    require(workerlet::test_fs::mkdir_owner_only(dir), "cannot plant staging remnant directory");
     write_file(dir + "/bundle.bin", "half of a bundle");
     if (!complete) {
         return;
@@ -911,7 +1069,7 @@ int open_held_orders_stream(int port) {
     std::string response;
     char bytes[1024];
     while (response.find("data: held") == std::string::npos) {
-        const auto n = recv(fd, bytes, sizeof(bytes), 0);
+        const auto n = workerlet::win32::recv_fd(fd, bytes, sizeof(bytes), 0);
         require(n > 0, "did not receive data from the live stream: " + response);
         response.append(bytes, static_cast<std::size_t>(n));
     }
@@ -925,12 +1083,13 @@ int run_tenant_memory_cgroup(Fixture& fixture, const char* host, const char* wor
     replace_file(
         fixture.host_config,
         R"({"apiVersion":"workerlet/host-v3","paths":{"applications":")" +
-            fixture.applications_root + R"(","state":")" + fixture.state_root + R"(","secrets":")" +
-            fixture.secret_root + R"(/{application}"},"admin":{"unix":")" + fixture.socket_path +
+            jesc(fixture.applications_root) + R"(","state":")" + jesc(fixture.state_root) +
+            R"(","secrets":")" + jesc(fixture.secret_root) +
+            R"(/{application}"},"admin":{"unix":")" + jesc(fixture.socket_path) +
             R"("},"listeners":[{"name":"public","tcp":"127.0.0.1:)" + std::to_string(port) +
             R"(","routing":{"mode":"path"}}],)" +
             R"("isolation":{"mode":"strict","linux":{"required":["cgroup_v2"],"cgroupRoot":")" +
-            group_root.string() + R"("}},"capacity":{"workersTotal":4},)" +
+            jesc(group_root.string()) + R"("}},"capacity":{"workersTotal":4},)" +
             R"("defaults":{"worker":{"memoryMax":"192MiB"}},)" +
             R"("tenancy":{"defaultQuota":{"hardMemory":"384MiB"},)" +
             R"("overrides":{"other":{"hardMemory":"512MiB"}}}})");
@@ -1007,7 +1166,7 @@ int run_tenant_memory_cgroup(Fixture& fixture, const char* host, const char* wor
             other_limit = true;
         }
     }
-    close(stream);
+    workerlet::test_fs::close_fd(stream);
     stop_host(fixture);
     if (!shared_limit || !other_limit) {
         std::cerr << "FAIL: expected one 384 MiB cgroup covering both apps and both orders "
@@ -1021,7 +1180,12 @@ int run_tenant_memory_cgroup(Fixture& fixture, const char* host, const char* wor
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    require(workerlet::win32::ensure_winsock(), "cannot initialize Winsock");
+    workerlet::win32::set_binary_file_defaults();
+#endif
     require(argc >= 2, "expected a managed test mode");
+    g_self_exe = argv[0];
     const std::string mode = argv[1];
     require(argc == (mode == "host_managed_tenant_hard_memory_cgroup" ? 5 : 4),
             "expected mode, host, worker and a cgroup root for the tenant memory test");
@@ -1035,13 +1199,9 @@ int main(int argc, char** argv) {
         return run_tenant_memory_cgroup(fixture, argv[2], argv[3], argv[4]);
     }
     if (mode == "host_managed_executable_binding_deploy") {
-        // Binding v1 through the real workerlet process: the scanned
-        // bindingsRoot snapshot, the effective compile, the worker
-        // LOAD_BINDING load and the READY proof digest must all hold for
-        // the deploy to reach active.
         const std::string bindings_root = fixture.root + "/bindings";
-        require(mkdir(bindings_root.c_str(), 0700) == 0 &&
-                    mkdir((bindings_root + "/mongo").c_str(), 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(bindings_root) &&
+                    workerlet::test_fs::mkdir_owner_only(bindings_root + "/mongo"),
                 "cannot create bindingsRoot fixture");
         write_file(
             bindings_root + "/mongo/manifest.json",
@@ -1056,12 +1216,12 @@ int main(int argc, char** argv) {
             fixture.host_config,
             "{\"apiVersion\":\"workerlet/host-v3\","
             "\"paths\":{\"applications\":\"" +
-                fixture.applications_root + "\",\"state\":\"" + fixture.state_root +
-                "\",\"secrets\":\"" + fixture.secret_root + "/{application}\",\"bindings\":\"" +
-                bindings_root +
+                jesc(fixture.applications_root) + "\",\"state\":\"" + jesc(fixture.state_root) +
+                "\",\"secrets\":\"" + jesc(fixture.secret_root) +
+                "/{application}\",\"bindings\":\"" + jesc(bindings_root) +
                 "\"},"
                 "\"admin\":{\"unix\":\"" +
-                fixture.socket_path +
+                jesc(fixture.socket_path) +
                 "\"},"
                 "\"listeners\":[{\"name\":\"public\",\"tcp\":\"127.0.0.1:0\",\"routing\":{\"mode\":\"path\"}}],"
                 "\"permissions\":{\"modules\":[\"workerlet:env\"],\"environmentNames\":[\"APP_*\"]},"
@@ -1096,34 +1256,34 @@ int main(int argc, char** argv) {
         // verifying exact generation/sequence/payload delivery to natural EOF and
         // clean `generation_drained` completion with zero crashes/replacements.
         const int port = pick_port();
-        const int gate_fd = socket(AF_INET, SOCK_STREAM, 0);
+        const int gate_fd = workerlet::win32::create_tcp_socket_fd();
         require(gate_fd >= 0, "cannot create Binding v2 causal gate listener");
-        int reuse = 1;
-        setsockopt(gate_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        (void)workerlet::win32::setsockopt_reuseaddr_fd(gate_fd);
         struct sockaddr_in gate_addr = {};
         gate_addr.sin_family = AF_INET;
         gate_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         gate_addr.sin_port = 0;
-        require(bind(gate_fd, reinterpret_cast<const struct sockaddr*>(&gate_addr),
-                     sizeof(gate_addr)) == 0 &&
-                    listen(gate_fd, 4) == 0,
+        require(workerlet::win32::bind_fd(gate_fd,
+                                          reinterpret_cast<const struct sockaddr*>(&gate_addr),
+                                          sizeof(gate_addr)) == 0 &&
+                    workerlet::win32::listen_fd(gate_fd, 4) == 0,
                 "cannot bind/listen Binding v2 causal gate listener");
         socklen_t gate_len = sizeof(gate_addr);
-        require(getsockname(gate_fd, reinterpret_cast<struct sockaddr*>(&gate_addr), &gate_len) ==
-                    0,
+        require(workerlet::win32::getsockname_fd(
+                    gate_fd, reinterpret_cast<struct sockaddr*>(&gate_addr), &gate_len) == 0,
                 "cannot inspect Binding v2 causal gate port");
         const int gate_port = ntohs(gate_addr.sin_port);
-        const struct timeval gate_tv = {10 * kTestWaitScale, 0};
-        setsockopt(gate_fd, SOL_SOCKET, SO_RCVTIMEO, &gate_tv, sizeof(gate_tv));
+        const unsigned gate_timeout_ms = static_cast<unsigned>(10000 * kTestWaitScale);
+        (void)workerlet::win32::setsockopt_recv_timeout_fd(gate_fd, gate_timeout_ms);
 
         auto release_gate = [&](const std::string& expected_gen, const std::string& nonce) {
-            const int conn = accept(gate_fd, nullptr, nullptr);
+            const int conn = workerlet::win32::accept_fd(gate_fd);
             require(conn >= 0, "Binding v2 causal gate did not receive worker fetch");
-            setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &gate_tv, sizeof(gate_tv));
+            (void)workerlet::win32::setsockopt_recv_timeout_fd(conn, gate_timeout_ms);
             std::string req;
             char buf[512];
             while (req.find("\r\n\r\n") == std::string::npos) {
-                const ssize_t n = recv(conn, buf, sizeof(buf), 0);
+                const ssize_t n = workerlet::win32::recv_fd(conn, buf, sizeof(buf), 0);
                 require(n > 0, "incomplete causal gate request: " + req);
                 req.append(buf, static_cast<std::size_t>(n));
             }
@@ -1134,14 +1294,15 @@ int main(int argc, char** argv) {
                 "\r\nConnection: close\r\n\r\n" + nonce;
             std::size_t sent = 0;
             while (sent < resp.size()) {
-                const ssize_t n = send(conn, resp.data() + sent, resp.size() - sent, 0);
+                const ssize_t n =
+                    workerlet::win32::send_fd(conn, resp.data() + sent, resp.size() - sent, 0);
                 if (n < 0 && errno == EINTR) {
                     continue;
                 }
                 require(n > 0, "failed sending causal gate nonce");
                 sent += static_cast<std::size_t>(n);
             }
-            close(conn);
+            workerlet::test_fs::close_fd(conn);
         };
 
         const std::string canary = "VAULT_SECRET_BLUEGREEN_42";
@@ -1158,9 +1319,9 @@ int main(int argc, char** argv) {
         const std::string expected_secret_digest = fnv1a32_hex(canary);
         const std::string bindings_root = fixture.root + "/bindings";
         const std::string secret_dir = fixture.secret_root + "/orders";
-        require(mkdir(bindings_root.c_str(), 0700) == 0 &&
-                    mkdir((bindings_root + "/vault").c_str(), 0700) == 0 &&
-                    mkdir(secret_dir.c_str(), 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(bindings_root) &&
+                    workerlet::test_fs::mkdir_owner_only(bindings_root + "/vault") &&
+                    workerlet::test_fs::mkdir_owner_only(secret_dir),
                 "cannot create Binding v2 managed fixture dirs");
         write_file(secret_dir + "/vault-key", canary);
         const std::string gate_allow = "127.0.0.1:" + std::to_string(gate_port);
@@ -1266,12 +1427,12 @@ export default ({ config, secrets }) => ({
             fixture.host_config,
             "{\"apiVersion\":\"workerlet/host-v3\","
             "\"paths\":{\"applications\":\"" +
-                fixture.applications_root + "\",\"state\":\"" + fixture.state_root +
-                "\",\"secrets\":\"" + fixture.secret_root + "/{application}\",\"bindings\":\"" +
-                bindings_root +
+                jesc(fixture.applications_root) + "\",\"state\":\"" + jesc(fixture.state_root) +
+                "\",\"secrets\":\"" + jesc(fixture.secret_root) +
+                "/{application}\",\"bindings\":\"" + jesc(bindings_root) +
                 "\"},"
                 "\"admin\":{\"unix\":\"" +
-                fixture.socket_path +
+                jesc(fixture.socket_path) +
                 "\"},"
                 "\"listeners\":[{\"name\":\"public\",\"tcp\":\"127.0.0.1:" +
                 std::to_string(port) +
@@ -1335,7 +1496,7 @@ export default {
             char buf[1024];
             const std::string marker = expected_gen + ":seq=0:pre-cutover\n";
             while (out.wire.find(marker) == std::string::npos) {
-                const ssize_t n = recv(out.fd, buf, sizeof(buf), 0);
+                const ssize_t n = workerlet::win32::recv_fd(out.fd, buf, sizeof(buf), 0);
                 require(n > 0, "did not receive gated Binding v2 pre-cutover chunk: " + out.wire);
                 out.wire.append(buf, static_cast<std::size_t>(n));
             }
@@ -1349,7 +1510,7 @@ export default {
         auto finish_stream_body = [&](OpenStream& st) -> std::string {
             char buf[4096];
             for (;;) {
-                const ssize_t n = recv(st.fd, buf, sizeof(buf), 0);
+                const ssize_t n = workerlet::win32::recv_fd(st.fd, buf, sizeof(buf), 0);
                 if (n < 0 && errno == EINTR) {
                     continue;
                 }
@@ -1359,7 +1520,7 @@ export default {
                 }
                 st.wire.append(buf, static_cast<std::size_t>(n));
             }
-            close(st.fd);
+            workerlet::test_fs::close_fd(st.fd);
             st.fd = -1;
             const std::string::size_type head_end = st.wire.find("\r\n\r\n");
             require(head_end != std::string::npos, "missing HTTP header terminator");
@@ -1568,7 +1729,7 @@ export default {
         }
 
         stop_host(fixture);
-        close(gate_fd);
+        workerlet::test_fs::close_fd(gate_fd);
         const std::string final_diag = fixture.diagnostics();
         require(final_diag.find(canary) == std::string::npos,
                 "Binding v2 secret canary leaked into post-retire Host diagnostics");
@@ -1604,8 +1765,8 @@ export default {
             std::chrono::milliseconds(WORKERLET_TEST_TSAN_BUILD ? 3000 : 2000);
         const int port = pick_port();
         const std::string bindings_root = fixture.root + "/bindings";
-        require(mkdir(bindings_root.c_str(), 0700) == 0 &&
-                    mkdir((bindings_root + "/silent").c_str(), 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(bindings_root) &&
+                    workerlet::test_fs::mkdir_owner_only(bindings_root + "/silent"),
                 "cannot create silent Binding v2 fixture dirs");
         write_file(
             bindings_root + "/silent/manifest.json",
@@ -1642,12 +1803,12 @@ export default ({ config }) => ({
             fixture.host_config,
             "{\"apiVersion\":\"workerlet/host-v3\","
             "\"paths\":{\"applications\":\"" +
-                fixture.applications_root + "\",\"state\":\"" + fixture.state_root +
-                "\",\"secrets\":\"" + fixture.secret_root + "/{application}\",\"bindings\":\"" +
-                bindings_root +
+                jesc(fixture.applications_root) + "\",\"state\":\"" + jesc(fixture.state_root) +
+                "\",\"secrets\":\"" + jesc(fixture.secret_root) +
+                "/{application}\",\"bindings\":\"" + jesc(bindings_root) +
                 "\"},"
                 "\"admin\":{\"unix\":\"" +
-                fixture.socket_path +
+                jesc(fixture.socket_path) +
                 "\"},"
                 "\"listeners\":[{\"name\":\"public\",\"tcp\":\"127.0.0.1:" +
                 std::to_string(port) +
@@ -1708,7 +1869,7 @@ export default {
             const std::string marker = kind == "sse" ? ("data: " + expected_gen + ":silent0\n\n")
                                                      : (expected_gen + ":silent0\n");
             while (wire.find(marker) == std::string::npos) {
-                const ssize_t n = recv(fd, buf, sizeof(buf), 0);
+                const ssize_t n = workerlet::win32::recv_fd(fd, buf, sizeof(buf), 0);
                 require(n > 0, "did not receive silent Binding v2 first chunk: " + wire);
                 wire.append(buf, static_cast<std::size_t>(n));
             }
@@ -1719,9 +1880,29 @@ export default {
             return SilentStream{fd, std::move(wire), started, Clock::now()};
         };
 
-        // Confirm the silent stream is genuinely still in-flight (old worker still alive,
-        // generation_drained not yet emitted, client socket has received neither terminal
-        // 0-chunk nor TCP EOF) BEFORE triggering disconnect or waiting on timeout!
+        auto poll_stream = [](int fd, int timeout_ms) -> int {
+#if defined(_WIN32)
+            WSAPOLLFD pfd = {};
+            pfd.fd = static_cast<SOCKET>(_get_osfhandle(fd));
+            pfd.events = POLLRDNORM;
+            return WSAPoll(&pfd, 1, timeout_ms);
+#else
+            struct pollfd pfd = {};
+            pfd.fd = fd;
+            pfd.events = POLLIN | POLLHUP | POLLERR;
+            return poll(&pfd, 1, timeout_ms);
+#endif
+        };
+
+        auto recv_stream_nonblocking = [](int fd, char* buf, std::size_t len) -> ssize_t {
+#if defined(_WIN32)
+            (void)workerlet::win32::set_socket_nonblocking(fd);
+            return workerlet::win32::recv_fd(fd, buf, len, 0);
+#else
+            return recv(fd, buf, len, MSG_DONTWAIT);
+#endif
+        };
+
         auto assert_stream_still_inflight = [&](SilentStream& stream, long old_pid,
                                                 const std::string& old_gen,
                                                 std::size_t expected_workers,
@@ -1736,15 +1917,12 @@ export default {
                                      "app=\"orders\",generation=\"" +
                                      old_gen + "\"}") == std::string::npos,
                     label + ": generation_drained emitted before disconnect/timeout");
-            struct pollfd pfd = {};
-            pfd.fd = stream.fd;
-            pfd.events = POLLIN | POLLHUP | POLLERR;
-            const int ready = poll(&pfd, 1, 80);
+            const int ready = poll_stream(stream.fd, 80);
             require(ready >= 0, label + ": poll on silent stream failed");
             if (ready > 0) {
                 char buf[512];
                 for (;;) {
-                    const ssize_t n = recv(stream.fd, buf, sizeof(buf), MSG_DONTWAIT);
+                    const ssize_t n = recv_stream_nonblocking(stream.fd, buf, sizeof(buf));
                     if (n > 0) {
                         stream.wire.append(buf, static_cast<std::size_t>(n));
                         continue;
@@ -1761,29 +1939,22 @@ export default {
                         stream.wire);
         };
 
-        // Send a clean TCP FIN (`shutdown(SHUT_WR)`) while keeping the client read side open,
-        // then observe the Host's timeout-driven abrupt stream close (EOF/RST WITHOUT a natural
-        // HTTP/1.1 chunked `0\r\n\r\n` terminator).
         auto close_write_and_expect_abrupt_timeout_close = [&](SilentStream& stream,
                                                                std::chrono::milliseconds timeout,
                                                                const std::string& label) {
-            require(shutdown(stream.fd, SHUT_WR) == 0, label + ": shutdown(SHUT_WR) failed");
-            // Bound both ends of the observation. A premature FIN or a late
-            // cancellation on retirement must not pass as a stream timeout.
+            require(workerlet::test_fs::shutdown_write_fd(stream.fd) == 0,
+                    label + ": shutdown(SHUT_WR) failed");
             const auto close_deadline =
                 stream.first_chunk + timeout + std::chrono::milliseconds(1500);
             bool saw_close = false;
             char buf[512];
             while (!saw_close && std::chrono::steady_clock::now() < close_deadline) {
-                struct pollfd pfd = {};
-                pfd.fd = stream.fd;
-                pfd.events = POLLIN | POLLHUP | POLLERR;
-                const int ready = poll(&pfd, 1, 50);
+                const int ready = poll_stream(stream.fd, 50);
                 require(ready >= 0, label + ": poll waiting for timeout close failed");
                 if (ready == 0) {
                     continue;
                 }
-                const ssize_t n = recv(stream.fd, buf, sizeof(buf), MSG_DONTWAIT);
+                const ssize_t n = recv_stream_nonblocking(stream.fd, buf, sizeof(buf));
                 if (n > 0) {
                     stream.wire.append(buf, static_cast<std::size_t>(n));
                 } else if (n == 0) {
@@ -1792,7 +1963,7 @@ export default {
                     saw_close = true;
                 }
             }
-            close(stream.fd);
+            workerlet::test_fs::close_fd(stream.fd);
             stream.fd = -1;
             const auto closed = Clock::now();
             require(saw_close && closed < close_deadline,
@@ -1823,9 +1994,15 @@ export default {
         assert_stream_still_inflight(v1_stream, v1_pid, v1_gen, 2, "path-A-v1");
 
         struct linger rst = {1, 0};
+#if defined(_WIN32)
+        require(setsockopt(static_cast<SOCKET>(_get_osfhandle(v1_stream.fd)), SOL_SOCKET, SO_LINGER,
+                           reinterpret_cast<const char*>(&rst), sizeof(rst)) == 0,
+                "cannot set SO_LINGER for abortive RST");
+#else
         require(setsockopt(v1_stream.fd, SOL_SOCKET, SO_LINGER, &rst, sizeof(rst)) == 0,
                 "cannot set SO_LINGER for abortive RST");
-        close(v1_stream.fd);
+#endif
+        workerlet::test_fs::close_fd(v1_stream.fd);
         v1_stream.fd = -1;
 
         // Use the same /proc snapshot to check the drain and identify the successor.
@@ -2041,8 +2218,10 @@ export default {
         const std::string active_path = fixture.state_root + "/apps/orders/active.json";
 
         if (mode == "host_managed_executable_active_state_foreign_owner") {
-            // Preserve a valid committed document: owner rejection must
-            // not accidentally pass because JSON validation failed first.
+#if defined(_WIN32)
+            std::cout << "SKIP (POSIX foreign-uid chown is not applicable on Windows)" << std::endl;
+            return 77;
+#else
             const uid_t foreign_owner = geteuid() == 65534 ? 65533 : 65534;
             if (chown(active_path.c_str(), foreign_owner, static_cast<gid_t>(-1)) != 0) {
                 if (errno != EPERM && errno != EACCES) {
@@ -2054,10 +2233,12 @@ export default {
             struct stat changed = {};
             require(stat(active_path.c_str(), &changed) == 0 && changed.st_uid == foreign_owner,
                     "ownership-change fixture did not change the owner");
+#endif
         } else {
-            require(remove(active_path.c_str()) == 0, "cannot detach the active state document");
+            require(workerlet::test_fs::unlink_path(active_path),
+                    "cannot detach the active state document");
             if (mode == "host_managed_executable_active_state_directory") {
-                require(mkdir(active_path.c_str(), 0700) == 0,
+                require(workerlet::test_fs::mkdir_owner_only(active_path),
                         "cannot plant a directory at active.json");
             } else {
                 write_file(active_path, std::string(17U * 1024U, 'x'));
@@ -2100,7 +2281,7 @@ export default {
         // ID and its opaque file-v1: revision, and nothing else.
         const std::string canary = "SUPERSECRET_CANARY_9f1e2b3c4d";
         const std::string secret_dir = fixture.secret_root + "/orders";
-        require(mkdir(secret_dir.c_str(), 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(secret_dir),
                 "cannot create managed executable secret App dir");
         write_file(secret_dir + "/api-token", canary);
         replace_file(
@@ -2355,21 +2536,10 @@ export default {
         fixture.create_version("orders", "v2");
         replace_file(fixture.applications_root + "/orders/v2/bundle.mjs",
                      "export default { fetch: () => new Response('v2-different') };");
-        const std::string warm_hang_worker = fixture.root + "/warm-hang-worker";
-        const std::string warm_counter = fixture.root + "/warm-counter";
-        write_file(warm_hang_worker, "#!/bin/sh\n"
-                                     "if [ -f " +
-                                         warm_counter +
-                                         " ]; then\n"
-                                         "  exec /bin/sleep 30\n"
-                                         "fi\n"
-                                         ": > " +
-                                         warm_counter +
-                                         "\n"
-                                         "exec " +
-                                         argv[3] + " \"$@\"\n");
-        require(chmod(warm_hang_worker.c_str(), 0700) == 0,
-                "cannot make warm-hang worker fixture executable");
+        const std::string gate_dir = fixture.ensure_gate_root();
+        const std::string warm_counter = gate_dir + "/warm-counter";
+        const std::string warm_hang_worker = fixture.install_gate(
+            "warm-hang-worker", "mode=warm_hang\nmarker=" + warm_counter + "\n");
 
         start_host(fixture, argv[2], argv[3]);
         wait_for_socket(fixture);
@@ -2415,7 +2585,7 @@ export default {
         // fixture must not race that: wait_for_socket() only lstat's, so
         // the stale pathname would pass it before the new Host binds.
         require(path_exists(fixture.socket_path), "SIGKILL must leave the Admin socket in place");
-        require(unlink(fixture.socket_path.c_str()) == 0,
+        require(workerlet::test_fs::unlink_path(fixture.socket_path),
                 "cannot clear the crashed Host's stale Admin socket");
 
         // Restart: v1 must come back active and serving; the v2 generation
@@ -2569,7 +2739,7 @@ export default {
         const std::string g1 = active_generation(fixture);
         const long first = current_worker_pid();
         require(first > 0, "no live worker after the deploy");
-        require(kill(first, SIGKILL) == 0, "cannot SIGKILL the managed worker");
+        require(workerlet::test_fs::kill_process_hard(first), "cannot kill the managed worker");
         (void)wait_replacement(fixture, first);
         require(active_generation(fixture) == g1, "replacement rewrote the committed generation");
         require_active_app(fixture);
@@ -2586,26 +2756,12 @@ export default {
         const int port = pick_port();
         add_public_listener(fixture, port);
         fixture.create_version("orders", "v2", "quarantine-new-generation");
-        const std::string arm = fixture.root + "/arm", claim = fixture.root + "/claim";
-        const std::string held_pid_file = fixture.root + "/held.pid",
-                          release = fixture.root + "/release";
-        const std::string wrapper = fixture.root + "/gated-real-worker";
-        write_file(
-            wrapper,
-            "#!/bin/sh\n"
-            "if [ -e '" +
-                arm + "' ] && mkdir '" + claim +
-                "' 2>/dev/null; then\n"
-                "  printf '%s\\n' \"$$\" > '" +
-                held_pid_file +
-                "'\n"
-                "  count=0\n  while [ ! -e '" +
-                release +
-                "' ]; do\n"
-                "    count=$((count+1))\n    [ \"$count\" -le 1000 ] || exit 90\n    sleep 0.01\n  done\nfi\n"
-                "exec '" +
-                std::string(argv[3]) + "' \"$@\"\n");
-        require(chmod(wrapper.c_str(), 0700) == 0, "make actual Worker exec gate executable");
+        const std::string gate_dir = fixture.ensure_gate_root();
+        const std::string arm = gate_dir + "/arm", claim = gate_dir + "/claim";
+        const std::string held_pid_file = gate_dir + "/held.pid", release = gate_dir + "/release";
+        const std::string wrapper = fixture.install_gate(
+            "gated-real-worker", "mode=gate\narm=" + arm + "\nclaim=" + claim +
+                                     "\nheld_pid=" + held_pid_file + "\nrelease=" + release + "\n");
         start_host(fixture, argv[2], wrapper.c_str());
         wait_for_socket(fixture);
         wait_active(fixture, deploy(fixture));
@@ -2615,11 +2771,8 @@ export default {
             "GET /@workerlet/orders/ HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
         require_http(http_exchange_tcp(port, fetch), 200, "managed-executable-ok",
                      "old generation serves before overlap");
-        // The shared startup permit is singleflight per App. Consume the
-        // first two budget events before holding the new warm; only the
-        // final event needs to overlap the deployment's App lock.
         for (unsigned event = 0; event < 2; ++event) {
-            require(kill(worker, SIGKILL) == 0,
+            require(workerlet::test_fs::kill_process_hard(worker),
                     "terminate exact old Worker before the overlap barrier");
             worker = wait_replacement(fixture, worker);
             bool served = false;
@@ -2636,6 +2789,10 @@ export default {
             require(served, "each old replacement actually serves before the next budget event");
         }
         write_file(arm, "");
+#if defined(_WIN32)
+        require(workerlet::test_fs::apply_win32_sandbox_accessible_acl(arm),
+                "cannot make gate arm file sandbox-accessible");
+#endif
         const auto next = deploy(fixture, "orders", "v2");
         long held_pid = -1;
         const auto held_deadline =
@@ -2649,7 +2806,7 @@ export default {
         }
         require(held_pid > 0 && held_pid != worker,
                 "new generation really waits before exec/READY");
-        require(kill(worker, SIGKILL) == 0,
+        require(workerlet::test_fs::kill_process_hard(worker),
                 "final old-generation budget event overlaps the new warm");
         bool decision = false;
         const auto decision_deadline =
@@ -2675,6 +2832,9 @@ export default {
         }
         // Release the bounded gate even on an assertion failure below.
         write_file(release, "");
+#if defined(_WIN32)
+        (void)workerlet::test_fs::apply_win32_sandbox_accessible_acl(release);
+#endif
         require(decision, "actual old pool reaches quarantine while new warm holds the App lock");
         require(wait_terminal_state(fixture, next) == "active",
                 "deployment commit must not deadlock with old quarantine");
@@ -2771,7 +2931,8 @@ export default {
         // Budget reset: one more crash is replaced, never re-quarantined.
         const long fresh = current_worker_pid();
         require(fresh > 0, "no live worker after the quarantine-clearing deploy");
-        require(kill(fresh, SIGKILL) == 0, "cannot SIGKILL the freshly activated worker");
+        require(workerlet::test_fs::kill_process_hard(fresh),
+                "cannot kill the freshly activated worker");
         (void)wait_replacement(fixture, fresh);
         require_active_app(fixture, "orders", "v2");
         stop_host(fixture);
@@ -2780,12 +2941,6 @@ export default {
     }
 
     if (mode == "host_managed_executable_boot_recovery_bounded") {
-        // M2 item 5a boot boundedness: the crash budget is per-process
-        // memory, so a clean restart must not inherit a nearly-exhausted
-        // counter — a worker that consumed events 1-2 of the budget before
-        // shutdown must recover and survive two more crashes without
-        // instantly quarantining. The fresh counter must still close the
-        // loop: the 3rd post-restart event quarantines exactly as before.
         configure_small_crash_budget(fixture);
         start_host(fixture, argv[2], argv[3]);
         wait_for_socket(fixture);
@@ -2794,10 +2949,9 @@ export default {
                 "initial deploy failed before the boot matrix");
         long worker = current_worker_pid();
         require(worker > 0, "no live worker after the deploy");
-        // Consume most of the budget, then stop cleanly (normal shutdown
-        // is not an instability event: no tombstone is expected).
         for (int event = 1; event <= 2; ++event) {
-            require(kill(worker, SIGKILL) == 0, "cannot SIGKILL the managed worker");
+            require(workerlet::test_fs::kill_process_hard(worker),
+                    "cannot kill the managed worker");
             worker = wait_replacement(fixture, worker);
         }
         stop_host(fixture);
@@ -2806,31 +2960,23 @@ export default {
         wait_for_socket(fixture);
         require_active_app(fixture);
         const std::string g1 = active_generation(fixture);
-        // The recovered worker serves the same committed generation and
-        // the budget starts from zero: two more crashes are replaced.
         worker = current_worker_pid();
         require(worker > 0, "no live worker after the restart");
         for (int event = 1; event <= 2; ++event) {
-            require(kill(worker, SIGKILL) == 0, "cannot SIGKILL the managed worker");
+            require(workerlet::test_fs::kill_process_hard(worker),
+                    "cannot kill the managed worker");
             worker = wait_replacement(fixture, worker);
         }
         require(active_generation(fixture) == g1,
                 "post-restart replacement rewrote the committed generation");
-        // The fresh budget is a real budget: the 3rd event still
-        // quarantines.
-        require(kill(worker, SIGKILL) == 0, "cannot SIGKILL the managed worker");
+        require(workerlet::test_fs::kill_process_hard(worker), "cannot kill the managed worker");
         require_quarantined(fixture);
         stop_host(fixture);
         std::cout << "PASS" << std::endl;
         return 0;
     }
 
-    // M2 item 5b §10.5.6: a crash-looping App's replacement requests must
-    // not starve another App's deploy — the shared fair startup-permit
-    // queue hands the next permit to the other App in bounded time, and
-    // the crash-looping App is slowed, never stopped.
     if (mode == "host_managed_executable_crash_loop_does_not_starve_other_app") {
-        Fixture fixture;
         fixture.create_application("invoices");
         fixture.replace_host_text("\"capacity\":{\"workersTotal\":1}}",
                                   "\"capacity\":{\"workersTotal\":2},"
@@ -2841,17 +2987,14 @@ export default {
         const std::string orders_operation = deploy(fixture, "orders", "v1");
         wait_active(fixture, orders_operation);
         require_active_app(fixture, "orders");
-        // Drive orders into a crash loop; the last grant is orders', so
-        // the queue's fairness state prefers another App next.
         for (int cycle = 0; cycle < 2; ++cycle) {
             const long pid = wait_current_worker(fixture);
-            require(kill(pid, SIGKILL) == 0, "cannot SIGKILL the orders worker");
+            require(workerlet::test_fs::kill_process_hard(pid), "cannot kill the orders worker");
             wait_replacement(fixture, pid);
         }
-        // The third crash's replacement is still in backoff when the
-        // invoices deploy is issued; both join the shared queue.
         const long orders_worker = wait_current_worker(fixture);
-        require(kill(orders_worker, SIGKILL) == 0, "cannot SIGKILL the orders worker");
+        require(workerlet::test_fs::kill_process_hard(orders_worker),
+                "cannot kill the orders worker");
         const std::string invoices_operation = deploy(fixture, "invoices", "v1");
         // The invoices deploy completes in bounded time even though the
         // orders replacement keeps re-joining the queue behind it.
@@ -2895,7 +3038,6 @@ export default {
     // quarantine exactly like a crash loop. The worker is never killed
     // here: every pid rotation is probe-driven.
     if (mode == "host_managed_executable_active_health_recycles_unhealthy") {
-        Fixture fixture;
         replace_file(
             fixture.applications_root + "/orders/v1/workerlet.json",
             R"json({"apiVersion":"workerlet/app-v4","entry":"bundle.mjs","permissions":{"modules":["workerlet:env"]},"pool":{"workers":1},"healthCheck":{"path":"/health","timeout":"500ms"}})json");
@@ -2949,7 +3091,6 @@ export default {
     // probe against an always-fail implementation (the passive signal
     // must remain the sole replacement trigger for a healthy worker).
     if (mode == "host_managed_executable_active_health_healthy_stays") {
-        Fixture fixture;
         replace_file(
             fixture.applications_root + "/orders/v1/workerlet.json",
             R"json({"apiVersion":"workerlet/app-v4","entry":"bundle.mjs","permissions":{"modules":["workerlet:env"]},"pool":{"workers":1},"healthCheck":{"path":"/health","timeout":"500ms"}})json");
@@ -2981,9 +3122,15 @@ export default {
     }
 
     if (mode == "host_managed_executable_rejects_host_config_fifo") {
-        require(unlink(fixture.host_config.c_str()) == 0 &&
-                    mkfifo(fixture.host_config.c_str(), 0600) == 0,
+        require(workerlet::test_fs::unlink_path(fixture.host_config),
+                "cannot detach host.json for non-regular fixture");
+#if defined(_WIN32)
+        require(workerlet::test_fs::create_win32_af_unix_socket_file(fixture.host_config),
+                "cannot create host.json AF_UNIX socket fixture");
+#else
+        require(mkfifo(fixture.host_config.c_str(), 0600) == 0,
                 "cannot create host.json FIFO fixture");
+#endif
         start_host(fixture, argv[2], argv[3]);
         require_startup_rejected(fixture, std::chrono::seconds(1 * kTestWaitScale));
         std::cout << "PASS" << std::endl;
@@ -2991,10 +3138,19 @@ export default {
     }
 
     if (mode == "host_managed_executable_rejects_host_config_symlink") {
+#if defined(_WIN32)
+        const std::string target_dir = fixture.root + "/host-real-dir";
+        require(workerlet::test_fs::mkdir_owner_only(target_dir) &&
+                    workerlet::test_fs::unlink_path(fixture.host_config) &&
+                    workerlet::test_fs::create_win32_directory_junction(fixture.host_config,
+                                                                        target_dir),
+                "cannot create host.json junction fixture");
+#else
         const std::string target = fixture.root + "/host.real.json";
         require(rename(fixture.host_config.c_str(), target.c_str()) == 0 &&
                     symlink(target.c_str(), fixture.host_config.c_str()) == 0,
                 "cannot create host.json symlink fixture");
+#endif
         start_host(fixture, argv[2], argv[3]);
         require_startup_rejected(fixture, std::chrono::seconds(1 * kTestWaitScale));
         std::cout << "PASS" << std::endl;
@@ -3002,7 +3158,8 @@ export default {
     }
 
     if (mode == "host_managed_executable_rejects_embedded_nul_path") {
-        fixture.replace_host_text(fixture.socket_path, fixture.socket_path + "\\u0000ignored");
+        fixture.replace_host_text(jesc(fixture.socket_path),
+                                  jesc(fixture.socket_path) + "\\u0000ignored");
         start_host(fixture, argv[2], argv[3]);
         require_startup_rejected(fixture, std::chrono::seconds(1 * kTestWaitScale));
         std::cout << "PASS" << std::endl;
@@ -3210,7 +3367,7 @@ export default {
                     diag.find("\"reason\":\"tenant_hard_memory\"") != std::string::npos,
                 "Structured logs omitted canonical pool_rejection entry for tenant_hard_memory: " +
                     diag);
-        close(fd);
+        workerlet::test_fs::close_fd(fd);
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::seconds(10 * kTestWaitScale);
         while (!live_worker_children().empty()) {

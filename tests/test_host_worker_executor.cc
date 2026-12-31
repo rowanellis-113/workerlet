@@ -982,7 +982,7 @@ int run_unresponsive_peer(const char* inherited_fd) {
     send_frame(ready);
 
     if (bundle_mode == "PEER_SELF_EXIT") {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
         return 0;
     }
     if (bundle_mode == "PEER_CANCEL_BEFORE_SHUTDOWN") {
@@ -1201,7 +1201,7 @@ void test_executor_concurrent_self_exit_and_shutdown(const std::string& peer_pat
         std::string error;
         require(executor.start(factory, &error), "self-exit peer start: " + error);
         if ((round & 1) == 1) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(round % 4));
+            std::this_thread::sleep_for(std::chrono::milliseconds(16 + (round % 8)));
         }
         executor.stop_and_join();
         require(executor.exited() && executor.exit_status().clean(),

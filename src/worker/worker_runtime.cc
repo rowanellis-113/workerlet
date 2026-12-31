@@ -2857,11 +2857,11 @@ int WorkerRuntime::open_read_path(const std::string& path, int flags) {
     how.resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
     return static_cast<int>(syscall(SYS_openat2, AT_FDCWD, path.c_str(), &how, sizeof(how)));
 #elif defined(__APPLE__)
-    // macOS has no openat2: reproduce the same no-symlink component
-    // semantics with a dirfd walk. Every intermediate component is
-    // opened O_NOFOLLOW|O_DIRECTORY and the final component is opened
-    // O_NOFOLLOW with the caller's flags, so a symlink anywhere in the
-    // path fails with ELOOP.
+    // macOS has no openat2: enforce no-symlink component traversal while
+    // respecting Seatbelt's metadata-only ancestor grants (file-read-metadata
+    // on traversal prefixes outside the granted root, file-read* at and under
+    // the granted root) and macOS's read-only system root symlinks (/tmp,
+    // /var, /etc -> /private/{tmp,var,etc}).
     if (path.empty() || path[0] != '/') {
         errno = EINVAL;
         return -1;
@@ -2869,24 +2869,70 @@ int WorkerRuntime::open_read_path(const std::string& path, int flags) {
     if (path == "/") {
         return open("/", flags | O_CLOEXEC | O_NONBLOCK);
     }
-    int dir_fd = open("/", O_RDONLY | O_CLOEXEC | O_DIRECTORY);
-    if (dir_fd < 0) {
-        return -1;
-    }
+    std::vector<std::string> components;
     std::size_t begin = 1;
-    while (begin < path.size()) {
+    while (begin <= path.size()) {
         const std::size_t end = path.find('/', begin);
         const std::string component =
             path.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
-        const bool last = end == std::string::npos;
         if (component.empty() || component == "." || component == "..") {
-            close(dir_fd);
             errno = EINVAL;
+            return -1;
+        }
+        components.push_back(component);
+        if (end == std::string::npos) {
+            break;
+        }
+        begin = end + 1;
+    }
+    if (components.empty()) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (components[0] == "tmp" || components[0] == "var" || components[0] == "etc") {
+        components.insert(components.begin(), "private");
+    }
+
+    int dir_fd = -1;
+    std::string prefix;
+    for (std::size_t i = 0; i < components.size(); ++i) {
+        const std::string& component = components[i];
+        const bool last = (i + 1 == components.size());
+        if (dir_fd < 0) {
+            prefix.push_back('/');
+            prefix += component;
+            struct stat st = {};
+            if (lstat(prefix.c_str(), &st) != 0) {
+                return -1;
+            }
+            if (S_ISLNK(st.st_mode)) {
+                errno = ELOOP;
+                return -1;
+            }
+            if (last) {
+                return open(prefix.c_str(), flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+            }
+            const int next =
+                open(prefix.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+            if (next >= 0) {
+                dir_fd = next;
+                continue;
+            }
+            if (errno == EACCES || errno == EPERM) {
+                // Seatbelt allows only file-read-metadata on ancestors above
+                // the granted root; verify this prefix is a directory and keep
+                // walking until the granted root anchors dir_fd.
+                if (!S_ISDIR(st.st_mode)) {
+                    errno = ENOTDIR;
+                    return -1;
+                }
+                continue;
+            }
             return -1;
         }
         const int next =
             openat(dir_fd, component.c_str(),
-                   (last ? flags : O_RDONLY | O_DIRECTORY) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+                   (last ? flags : (O_RDONLY | O_DIRECTORY)) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
         const int saved = errno;
         close(dir_fd);
         if (next < 0) {
@@ -2897,9 +2943,10 @@ int WorkerRuntime::open_read_path(const std::string& path, int flags) {
             return next;
         }
         dir_fd = next;
-        begin = end + 1;
     }
-    close(dir_fd);
+    if (dir_fd >= 0) {
+        close(dir_fd);
+    }
     errno = EINVAL;
     return -1;
 #elif defined(_WIN32)

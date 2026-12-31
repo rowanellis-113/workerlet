@@ -1,6 +1,7 @@
 #include "common/channel_registry.h"
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 
 namespace workerlet {
@@ -20,6 +21,294 @@ uint64_t deadline_after(uint64_t now, uint32_t delay) {
     return checked_add_u64(now, delay, &deadline) ? deadline : std::numeric_limits<uint64_t>::max();
 }
 
+// Zero-allocation wire payload grammar validators mirroring protocol.cc
+// byte-for-byte so ChannelRegistry::validate() never allocates heap memory.
+bool reject_view_payload(std::string* error, const char* message) {
+    if (error) {
+        *error = message;
+    }
+    return false;
+}
+
+bool read_view_byte(const uint8_t** cursor, const uint8_t* end, uint8_t* value) {
+    if (!cursor || !*cursor || !value || end < *cursor || end - *cursor < 1) {
+        return false;
+    }
+    *value = **cursor;
+    ++(*cursor);
+    return true;
+}
+
+bool read_view_span_u16(const uint8_t** cursor, const uint8_t* end, size_t max_bytes,
+                        const uint8_t** out_data, size_t* out_size) {
+    uint16_t size = 0;
+    if (!protocol::read_u16(cursor, end, &size) || static_cast<size_t>(size) > max_bytes ||
+        static_cast<size_t>(end - *cursor) < size) {
+        return false;
+    }
+    if (out_data) {
+        *out_data = *cursor;
+    }
+    if (out_size) {
+        *out_size = size;
+    }
+    *cursor += size;
+    return true;
+}
+
+bool fetch_upgrade_metadata_allowed(uint32_t capabilities) {
+    return (capabilities & protocol::kCapFetchUpgrade) != 0 &&
+           protocol::capabilities_satisfy_closure(capabilities);
+}
+
+bool http_token_span(const uint8_t* data, size_t size) {
+    if (size == 0) {
+        return false;
+    }
+    for (size_t i = 0; i < size; ++i) {
+        const unsigned char c = data[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+            continue;
+        }
+        if (c != 0 && std::strchr("!#$%&'*+-.^_`|~", static_cast<int>(c)) != nullptr) {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+bool http_field_value_span(const uint8_t* data, size_t size) {
+    for (size_t i = 0; i < size; ++i) {
+        const unsigned char c = data[i];
+        if ((c < 0x20 && c != '\t') || c == 0x7f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool validate_http_headers_span(const uint8_t** cursor, const uint8_t* end) {
+    const uint8_t* begin = *cursor;
+    uint16_t count = 0;
+    if (!protocol::read_u16(cursor, end, &count) || count > protocol::kMaxChannelHttpHeaders) {
+        return false;
+    }
+    size_t bytes = 2;
+    for (uint16_t i = 0; i < count; ++i) {
+        const uint8_t* name_ptr = nullptr;
+        size_t name_len = 0;
+        const uint8_t* value_ptr = nullptr;
+        size_t value_len = 0;
+        if (!read_view_span_u16(cursor, end, protocol::kMaxChannelHttpHeaderBytes, &name_ptr,
+                                &name_len) ||
+            !read_view_span_u16(cursor, end, protocol::kMaxChannelHttpHeaderBytes, &value_ptr,
+                                &value_len) ||
+            static_cast<size_t>(*cursor - begin) > protocol::kMaxChannelHttpHeaderBytes ||
+            !http_token_span(name_ptr, name_len) || !http_field_value_span(value_ptr, value_len)) {
+            return false;
+        }
+        const size_t charge = 4 + name_len + value_len;
+        if (charge > protocol::kMaxChannelHttpHeaderBytes - bytes) {
+            return false;
+        }
+        bytes += charge;
+    }
+    return true;
+}
+
+struct OpenView {
+    uint32_t channel_id = 0;
+    uint64_t dial_id = 0;
+    uint8_t owner_kind = 0;
+    uint8_t channel_kind = 0;
+    uint64_t owner_request_id = 0;
+    uint64_t max_message_bytes = 0;
+};
+
+bool parse_open_view(const uint8_t* data, size_t size, OpenView* out, std::string* error,
+                     uint32_t capabilities) {
+    namespace p = protocol;
+    if (!data || !out || size > p::kMaxPayloadSize) {
+        return reject_view_payload(error, "invalid channel payload");
+    }
+    const uint8_t* cursor = data;
+    const uint8_t* end = data + size;
+    uint16_t reserved = 0;
+    uint32_t url_size = 0;
+    uint16_t protocol_count = 0;
+    if (!p::read_u32(&cursor, end, &out->channel_id) || !p::read_u64(&cursor, end, &out->dial_id) ||
+        !read_view_byte(&cursor, end, &out->owner_kind) ||
+        !read_view_byte(&cursor, end, &out->channel_kind) ||
+        !p::read_u16(&cursor, end, &reserved) ||
+        !p::read_u64(&cursor, end, &out->owner_request_id) ||
+        !p::read_u64(&cursor, end, &out->max_message_bytes) ||
+        !p::read_u32(&cursor, end, &url_size) || url_size > p::kMaxUrlBytes ||
+        static_cast<size_t>(end - cursor) < url_size) {
+        return reject_view_payload(error, "invalid channel payload");
+    }
+    cursor += url_size;
+    if (!p::read_u16(&cursor, end, &protocol_count) || protocol_count > p::kMaxProtocolCount) {
+        return reject_view_payload(error, "invalid channel payload");
+    }
+    for (uint16_t i = 0; i < protocol_count; ++i) {
+        if (!read_view_span_u16(&cursor, end, p::kMaxProtocolBytes, nullptr, nullptr)) {
+            return reject_view_payload(error, "invalid channel payload");
+        }
+    }
+    if (out->channel_kind == p::kChannelKindFetchUpgrade) {
+        uint16_t version = 0;
+        uint8_t redirect = 0;
+        uint8_t reserved_http = 0;
+        if (!fetch_upgrade_metadata_allowed(capabilities) || protocol_count != 0 ||
+            !p::read_u16(&cursor, end, &version) || version != 1 ||
+            !read_view_byte(&cursor, end, &redirect) || redirect > p::kFetchRedirectError ||
+            !read_view_byte(&cursor, end, &reserved_http) || reserved_http != 0 ||
+            !validate_http_headers_span(&cursor, end)) {
+            return reject_view_payload(error, "invalid channel payload");
+        }
+    }
+    if (cursor != end || reserved != 0 || out->owner_kind > p::kOwnerTailTask ||
+        (out->channel_kind != p::kChannelKindWebSocket &&
+         out->channel_kind != p::kChannelKindFetchUpgrade) ||
+        out->max_message_bytes < p::kMinMessageBytes ||
+        out->max_message_bytes > p::kMaxMessageBytes) {
+        return reject_view_payload(error, "invalid channel payload");
+    }
+    return true;
+}
+
+struct AcceptView {
+    uint64_t dial_id = 0;
+    uint32_t channel_id = 0;
+    uint64_t accepted_max_message_bytes = 0;
+    bool has_http_response = false;
+    uint16_t http_status = 0;
+};
+
+bool parse_accept_view(const uint8_t* data, size_t size, AcceptView* out, std::string* error,
+                       uint32_t capabilities) {
+    namespace p = protocol;
+    if (!data || !out || size > p::kMaxPayloadSize) {
+        return reject_view_payload(error, "invalid channel payload");
+    }
+    const uint8_t* cursor = data;
+    const uint8_t* end = data + size;
+    size_t selected_protocol_len = 0;
+    if (!p::read_u64(&cursor, end, &out->dial_id) || !p::read_u32(&cursor, end, &out->channel_id) ||
+        !p::read_u64(&cursor, end, &out->accepted_max_message_bytes) ||
+        !read_view_span_u16(&cursor, end, p::kMaxProtocolBytes, nullptr, &selected_protocol_len)) {
+        return reject_view_payload(error, "invalid channel payload");
+    }
+    out->has_http_response = false;
+    out->http_status = 0;
+    if (cursor != end) {
+        uint16_t version = 0;
+        uint16_t status = 0;
+        uint8_t redirected = 0;
+        uint8_t reserved = 0;
+        const uint8_t* status_text_ptr = nullptr;
+        size_t status_text_len = 0;
+        const uint8_t* url_ptr = nullptr;
+        size_t url_len = 0;
+        if (!fetch_upgrade_metadata_allowed(capabilities) || selected_protocol_len != 0 ||
+            !p::read_u16(&cursor, end, &version) || version != 1 ||
+            !p::read_u16(&cursor, end, &status) || !read_view_byte(&cursor, end, &redirected) ||
+            redirected > 1 || !read_view_byte(&cursor, end, &reserved) || reserved != 0 ||
+            !read_view_span_u16(&cursor, end, p::kMaxChannelHttpStatusTextBytes, &status_text_ptr,
+                                &status_text_len) ||
+            !read_view_span_u16(&cursor, end, p::kMaxUrlBytes, &url_ptr, &url_len) ||
+            !validate_http_headers_span(&cursor, end)) {
+            return reject_view_payload(error, "invalid channel payload");
+        }
+        if (!(status == 101 || (status >= 200 && status <= 599)) ||
+            !http_field_value_span(status_text_ptr, status_text_len) || url_len == 0 ||
+            !http_field_value_span(url_ptr, url_len)) {
+            return reject_view_payload(error, "invalid channel payload");
+        }
+        out->has_http_response = true;
+        out->http_status = status;
+    }
+    if (cursor != end || out->channel_id == 0 ||
+        out->accepted_max_message_bytes < p::kMinMessageBytes ||
+        out->accepted_max_message_bytes > p::kMaxMessageBytes) {
+        return reject_view_payload(error, "invalid channel payload");
+    }
+    return true;
+}
+
+struct RejectView {
+    uint64_t dial_id = 0;
+    uint32_t channel_id = 0;
+    uint32_t reason_code = 0;
+};
+
+bool parse_reject_view(const uint8_t* data, size_t size, RejectView* out, std::string* error) {
+    namespace p = protocol;
+    if (!data || !out) {
+        return reject_view_payload(error, "invalid channel payload");
+    }
+    const uint8_t* cursor = data;
+    const uint8_t* end = data + size;
+    if (!p::read_u64(&cursor, end, &out->dial_id) || !p::read_u32(&cursor, end, &out->channel_id) ||
+        !p::read_u32(&cursor, end, &out->reason_code) ||
+        !read_view_span_u16(&cursor, end, p::kMaxDiagnosticBytes, nullptr, nullptr) ||
+        cursor != end || out->reason_code > 9) {
+        return reject_view_payload(error, "invalid channel payload");
+    }
+    return true;
+}
+
+struct CloseView {
+    uint32_t channel_id = 0;
+    uint8_t close_kind = 0;
+    uint8_t flags = 0;
+    uint16_t code = 0;
+    bool reason_empty = true;
+};
+
+bool parse_close_view(const uint8_t* data, size_t size, CloseView* out, std::string* error) {
+    namespace p = protocol;
+    if (!data || !out) {
+        return reject_view_payload(error, "invalid channel payload");
+    }
+    const uint8_t* cursor = data;
+    const uint8_t* end = data + size;
+    uint16_t reason_size = 0;
+    if (!p::read_u32(&cursor, end, &out->channel_id) ||
+        !read_view_byte(&cursor, end, &out->close_kind) ||
+        !read_view_byte(&cursor, end, &out->flags) || !p::read_u16(&cursor, end, &out->code) ||
+        !p::read_u16(&cursor, end, &reason_size) || reason_size > p::kMaxCloseReasonBytes ||
+        static_cast<size_t>(end - cursor) < reason_size) {
+        return reject_view_payload(error, "invalid channel payload");
+    }
+    cursor += reason_size;
+    if (cursor != end) {
+        return reject_view_payload(error, "invalid channel payload");
+    }
+    if ((out->flags & ~p::kCloseFlagCodePresent) != 0 || out->close_kind > p::kCloseFinal) {
+        return reject_view_payload(error, "invalid close code");
+    }
+    const bool code_present = (out->flags & p::kCloseFlagCodePresent) != 0;
+    if ((code_present && out->code == 0) || (!code_present && out->code != 0)) {
+        return reject_view_payload(error, "invalid close code");
+    }
+    if (!code_present && out->close_kind != p::kCloseTransport && reason_size != 0) {
+        return reject_view_payload(error, "invalid channel payload");
+    }
+    if (code_present) {
+        if (out->close_kind == p::kCloseTransport) {
+            if (out->code != 1006 && out->code != 1015) {
+                return reject_view_payload(error, "invalid close code");
+            }
+        } else if (!p::is_sendable_close_code(out->code)) {
+            return reject_view_payload(error, "invalid close code");
+        }
+    }
+    out->reason_empty = (reason_size == 0);
+    return true;
+}
+
 } // namespace
 
 ChannelRegistry::ChannelRegistry() : options_() {}
@@ -27,6 +316,114 @@ ChannelRegistry::ChannelRegistry() : options_() {}
 ChannelRegistry::ChannelRegistry(const Options& options) : options_(options) {}
 
 // ---- wire stream ----------------------------------------------------
+
+ChannelRegistry::ApplyResult ChannelRegistry::validate(ChannelSide from,
+                                                       const protocol::Frame& frame) const {
+    namespace p = protocol;
+    ApplyResult result;
+    if (expired_) {
+        result.error = "channel confirmation timeout";
+        return result;
+    }
+    if (!hello_seen_) {
+        if (frame.version != p::kVersion) {
+            result.error = "unsupported protocol version";
+            return result;
+        }
+        if (frame.type != p::kHello || from != ChannelSide::Host) {
+            result.error = "first frame must be HELLO";
+            return result;
+        }
+        uint32_t caps = 0;
+        return validate_hello(frame, &caps);
+    }
+    if (frame.version != wire_version_) {
+        result.error = "unsupported protocol version";
+        return result;
+    }
+    if (frame.type == p::kHello) {
+        result.error = "duplicate HELLO";
+        return result;
+    }
+    if (frame.type >= p::kChannelOpen && frame.type <= p::kConnectionLifetime &&
+        frame.request_id != 0) {
+        result.error = "invalid channel payload";
+        return result;
+    }
+    if (!ready_seen_) {
+        if (frame.type != p::kReady || from != ChannelSide::Worker) {
+            result.error = "expected READY";
+            return result;
+        }
+        uint32_t caps = 0;
+        return validate_ready(frame, &caps);
+    }
+    switch (frame.type) {
+    case p::kReady:
+        result.error = "duplicate READY";
+        return result;
+    case p::kChannelOpen: {
+        ChannelEntry entry;
+        return validate_open(from, frame, &entry);
+    }
+    case p::kChannelAccept: {
+        uint64_t dial_id = 0;
+        ChannelEntry entry;
+        return validate_accept(from, frame, &dial_id, &entry);
+    }
+    case p::kChannelReject: {
+        uint64_t dial_id = 0;
+        return validate_reject(from, frame, &dial_id);
+    }
+    case p::kChannelData: {
+        uint32_t id = 0;
+        uint64_t msg_bytes = 0, accum = 0, res_after = 0;
+        return validate_data(from, frame, &id, &msg_bytes, &accum, &res_after);
+    }
+    case p::kChannelCredit: {
+        uint32_t id = 0;
+        ChannelSide beneficiary = ChannelSide::Host;
+        uint64_t credit_after = 0;
+        return validate_credit(from, frame, &id, &beneficiary, &credit_after);
+    }
+    case p::kChannelHalfClose: {
+        uint32_t id = 0;
+        return validate_half_close(from, frame, &id);
+    }
+    case p::kChannelClose: {
+        uint32_t id = 0;
+        uint8_t close_kind = 0;
+        bool confirm_transport = false;
+        return validate_close(from, frame, &id, &close_kind, &confirm_transport);
+    }
+    case p::kChannelCancel: {
+        p::ChannelCancelPayload cancel;
+        return validate_cancel(from, frame, &cancel);
+    }
+    case p::kChannelAck: {
+        p::ChannelAckPayload ack;
+        return validate_ack(from, frame, &ack);
+    }
+    case p::kConnectionLifetime: {
+        p::ConnectionLifetimePayload lifetime;
+        return validate_connection_lifetime(from, frame, &lifetime);
+    }
+    case p::kRequestHead: {
+        bool is_upgrade = false;
+        ChannelEntry entry;
+        return validate_request_head(from, frame, &is_upgrade, &entry);
+    }
+    case p::kResponseHead: {
+        bool is_upgrade = false;
+        uint32_t channel_id = 0;
+        uint64_t max_msg_bytes = 0;
+        return validate_response_head(from, frame, &is_upgrade, &channel_id, &max_msg_bytes);
+    }
+    default:
+        result.accepted = true; // carriage frames pass through
+        return result;
+    }
+}
 
 ChannelRegistry::ApplyResult ChannelRegistry::apply(ChannelSide from,
                                                     const protocol::Frame& frame) {
@@ -41,11 +438,7 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply(ChannelSide from,
             result.error = "unsupported protocol version";
             return result;
         }
-        if (frame.type != p::kHello) {
-            result.error = "first frame must be HELLO";
-            return result;
-        }
-        if (from != ChannelSide::Host) {
+        if (frame.type != p::kHello || from != ChannelSide::Host) {
             result.error = "first frame must be HELLO";
             return result;
         }
@@ -65,11 +458,7 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply(ChannelSide from,
         return result;
     }
     if (!ready_seen_) {
-        if (frame.type != p::kReady) {
-            result.error = "expected READY";
-            return result;
-        }
-        if (from != ChannelSide::Worker) {
+        if (frame.type != p::kReady || from != ChannelSide::Worker) {
             result.error = "expected READY";
             return result;
         }
@@ -109,7 +498,8 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply(ChannelSide from,
     }
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_hello(const protocol::Frame& frame) {
+ChannelRegistry::ApplyResult ChannelRegistry::validate_hello(const protocol::Frame& frame,
+                                                             uint32_t* out_caps) const {
     namespace p = protocol;
     ApplyResult result;
     if (frame.payload.size() < p::kHelloV4TailSize) {
@@ -121,16 +511,27 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_hello(const protocol::Frame&
     const uint32_t reserved = p::load_u32_at(tail + 4);
     if (reserved != 0 || !p::capabilities_satisfy_closure(caps)) {
         result.error = "invalid hello capabilities";
+        return result;
+    }
+    *out_caps = caps;
+    result.accepted = true;
+    return result;
+}
+
+ChannelRegistry::ApplyResult ChannelRegistry::apply_hello(const protocol::Frame& frame) {
+    uint32_t caps = 0;
+    const ApplyResult result = validate_hello(frame, &caps);
+    if (!result.accepted) {
         return result;
     }
     announced_[static_cast<int>(ChannelSide::Host)] = caps;
     hello_seen_ = true;
     wire_version_ = frame.version;
-    result.accepted = true;
     return result;
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_ready(const protocol::Frame& frame) {
+ChannelRegistry::ApplyResult ChannelRegistry::validate_ready(const protocol::Frame& frame,
+                                                             uint32_t* out_caps) const {
     namespace p = protocol;
     ApplyResult result;
     if (frame.payload.size() < p::kHelloV4TailSize) {
@@ -144,11 +545,32 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_ready(const protocol::Frame&
         result.error = "invalid hello capabilities";
         return result;
     }
+    *out_caps = caps;
+    result.accepted = true;
+    return result;
+}
+
+ChannelRegistry::ApplyResult ChannelRegistry::apply_ready(const protocol::Frame& frame) {
+    uint32_t caps = 0;
+    const ApplyResult result = validate_ready(frame, &caps);
+    if (!result.accepted) {
+        return result;
+    }
     announced_[static_cast<int>(ChannelSide::Worker)] = caps;
     effective_caps_ = announced_[0] & announced_[1];
     ready_seen_ = true;
-    result.accepted = true;
     return result;
+}
+
+const ChannelEntry* ChannelRegistry::live_entry(uint32_t channel_id, std::string* error) const {
+    std::map<uint32_t, ChannelEntry>::const_iterator it = channels_.find(channel_id);
+    if (it == channels_.end() || phase_terminal(it->second.phase)) {
+        if (error) {
+            *error = "unknown channel";
+        }
+        return nullptr;
+    }
+    return &it->second;
 }
 
 ChannelEntry* ChannelRegistry::live_entry(uint32_t channel_id, std::string* error) {
@@ -202,8 +624,9 @@ bool ChannelRegistry::terminal_complete(const ChannelEntry& entry) const {
     return requested;
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_open(ChannelSide from,
-                                                         const protocol::Frame& f) {
+ChannelRegistry::ApplyResult ChannelRegistry::validate_open(ChannelSide from,
+                                                            const protocol::Frame& f,
+                                                            ChannelEntry* out_entry) const {
     namespace p = protocol;
     ApplyResult result;
     if (!has_capability(p::kCapDuplexChannel)) {
@@ -214,9 +637,9 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_open(ChannelSide from,
         result.error = "channel open direction";
         return result;
     }
-    p::ChannelOpenPayload open;
-    if (!p::decode_channel_open(f.payload.data(), f.payload.size(), &open, &result.error,
-                                effective_caps_)) {
+    OpenView open;
+    if (!parse_open_view(f.payload.data(), f.payload.size(), &open, &result.error,
+                         effective_caps_)) {
         return result;
     }
     if (open.channel_id != 0 || open.dial_id == 0) {
@@ -246,7 +669,6 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_open(ChannelSide from,
     if (tail_owner_denied || live_count() >= options_.max_channels ||
         std::min(open.max_message_bytes, options_.max_message_bytes) >
             options_.reassembly_budget_bytes) {
-        result.accepted = true;
         result.dial_should_reject = true;
         result.dial_reject_reason =
             tail_owner_denied ? 0  // unspecified: unsupported owner without kCapModuleWorker
@@ -261,13 +683,24 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_open(ChannelSide from,
     entry.owner_request_id = open.owner_request_id;
     entry.max_message_bytes = std::min(open.max_message_bytes, options_.max_message_bytes);
     entry.phase = ChannelPhase::Dialing;
+    *out_entry = entry;
+    result.accepted = true;
+    return result;
+}
+
+ChannelRegistry::ApplyResult ChannelRegistry::apply_open(ChannelSide from,
+                                                         const protocol::Frame& f) {
+    ChannelEntry entry;
+    const ApplyResult result = validate_open(from, f, &entry);
+    if (!result.accepted) {
+        return result;
+    }
     PendingDial pending;
     pending.entry = entry;
     pending.must_reject = result.dial_should_reject;
     pending.deadline = deadline_after(clock_ms_, options_.dial_timeout_ms);
-    pending_dials_.emplace(open.dial_id, pending);
-    last_dial_id_ = open.dial_id;
-    result.accepted = true;
+    pending_dials_.emplace(entry.dial_id, pending);
+    last_dial_id_ = entry.dial_id;
     return result;
 }
 
@@ -284,6 +717,7 @@ bool ChannelRegistry::pending_dial(uint64_t id, ChannelEntry* entry, bool* cance
         *unresolved = found->second.result == PendingDial::Unresolved;
     return true;
 }
+
 bool ChannelRegistry::dial_must_reject(uint64_t id, uint32_t* reason) const {
     auto found = pending_dials_.find(id);
     if (found == pending_dials_.end() || !found->second.must_reject)
@@ -296,8 +730,10 @@ bool ChannelRegistry::dial_must_reject(uint64_t id, uint32_t* reason) const {
     return true;
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_accept(ChannelSide from,
-                                                           const protocol::Frame& f) {
+ChannelRegistry::ApplyResult ChannelRegistry::validate_accept(ChannelSide from,
+                                                              const protocol::Frame& f,
+                                                              uint64_t* out_dial_id,
+                                                              ChannelEntry* out_entry) const {
     namespace p = protocol;
     ApplyResult result;
     if (!has_capability(p::kCapDuplexChannel)) {
@@ -308,9 +744,9 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_accept(ChannelSide from,
         result.error = "channel open direction";
         return result;
     }
-    p::ChannelAcceptPayload accept;
-    if (!p::decode_channel_accept(f.payload.data(), f.payload.size(), &accept, &result.error,
-                                  effective_caps_)) {
+    AcceptView accept;
+    if (!parse_accept_view(f.payload.data(), f.payload.size(), &accept, &result.error,
+                           effective_caps_)) {
         return result;
     }
     auto it = pending_dials_.find(accept.dial_id);
@@ -337,10 +773,9 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_accept(ChannelSide from,
     }
     entry.channel_id = accept.channel_id;
     if (entry.fetch_upgrade) {
-        entry.http_status = accept.http_response.status;
-        entry.channel_kind =
-            static_cast<uint8_t>(accept.http_response.status == 101 ? p::kChannelKindWebSocket
-                                                                    : p::kChannelKindHttpBody);
+        entry.http_status = accept.http_status;
+        entry.channel_kind = static_cast<uint8_t>(
+            accept.http_status == 101 ? p::kChannelKindWebSocket : p::kChannelKindHttpBody);
     }
     entry.max_message_bytes = std::min(entry.max_message_bytes, accept.accepted_max_message_bytes);
     const bool confirm = has_capability(p::kCapChannelConfirm);
@@ -349,9 +784,25 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_accept(ChannelSide from,
         entry.phase = ChannelPhase::Cancelling;
         entry.direction[1].terminal_sent = true;
     }
-    channels_.emplace(accept.channel_id, entry);
-    last_channel_id_ = accept.channel_id;
+    *out_dial_id = accept.dial_id;
+    *out_entry = entry;
     result.discard = it->second.cancelled;
+    result.accepted = true;
+    return result;
+}
+
+ChannelRegistry::ApplyResult ChannelRegistry::apply_accept(ChannelSide from,
+                                                           const protocol::Frame& f) {
+    uint64_t dial_id = 0;
+    ChannelEntry entry;
+    const ApplyResult result = validate_accept(from, f, &dial_id, &entry);
+    if (!result.accepted) {
+        return result;
+    }
+    auto it = pending_dials_.find(dial_id);
+    const bool confirm = has_capability(protocol::kCapChannelConfirm);
+    channels_.emplace(entry.channel_id, entry);
+    last_channel_id_ = entry.channel_id;
     if (confirm) {
         it->second.entry = entry;
         it->second.result = PendingDial::Accepted;
@@ -360,12 +811,12 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_accept(ChannelSide from,
     } else {
         pending_dials_.erase(it);
     }
-    result.accepted = true;
     return result;
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_reject(ChannelSide from,
-                                                           const protocol::Frame& f) {
+ChannelRegistry::ApplyResult ChannelRegistry::validate_reject(ChannelSide from,
+                                                              const protocol::Frame& f,
+                                                              uint64_t* out_dial_id) const {
     namespace p = protocol;
     ApplyResult result;
     if (!has_capability(p::kCapDuplexChannel)) {
@@ -376,8 +827,8 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_reject(ChannelSide from,
         result.error = "channel open direction";
         return result;
     }
-    p::ChannelRejectPayload reject;
-    if (!p::decode_channel_reject(f.payload.data(), f.payload.size(), &reject, &result.error)) {
+    RejectView reject;
+    if (!parse_reject_view(f.payload.data(), f.payload.size(), &reject, &result.error)) {
         return result;
     }
     auto it = pending_dials_.find(reject.dial_id);
@@ -394,20 +845,34 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_reject(ChannelSide from,
         result.error = "channel sequence";
         return result;
     }
+    *out_dial_id = reject.dial_id;
     result.discard = it->second.cancelled;
-    if (has_capability(p::kCapChannelConfirm)) {
+    result.accepted = true;
+    return result;
+}
+
+ChannelRegistry::ApplyResult ChannelRegistry::apply_reject(ChannelSide from,
+                                                           const protocol::Frame& f) {
+    uint64_t dial_id = 0;
+    const ApplyResult result = validate_reject(from, f, &dial_id);
+    if (!result.accepted) {
+        return result;
+    }
+    auto it = pending_dials_.find(dial_id);
+    if (has_capability(protocol::kCapChannelConfirm)) {
         it->second.result = PendingDial::Rejected;
         if (!it->second.cancelled)
             it->second.deadline = deadline_after(clock_ms_, options_.close_timeout_ms);
     } else {
         pending_dials_.erase(it);
     }
-    result.accepted = true;
     return result;
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_data(ChannelSide from,
-                                                         const protocol::Frame& f) {
+ChannelRegistry::ApplyResult
+ChannelRegistry::validate_data(ChannelSide from, const protocol::Frame& f, uint32_t* out_id,
+                               uint64_t* out_message_bytes, uint64_t* out_accumulated,
+                               uint64_t* out_reserved_after) const {
     namespace p = protocol;
     ApplyResult result;
     if (!has_capability(p::kCapDuplexChannel)) {
@@ -418,7 +883,7 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_data(ChannelSide from,
     if (!p::decode_channel_data_id(f.payload.data(), f.payload.size(), &id, &result.error)) {
         return result;
     }
-    ChannelEntry* entry = live_entry(id, &result.error);
+    const ChannelEntry* entry = live_entry(id, &result.error);
     if (entry == nullptr) {
         return result;
     }
@@ -437,7 +902,6 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_data(ChannelSide from,
     result.discard = entry->phase == ChannelPhase::Cancelling;
     const uint64_t message_bytes = f.payload.size() - sizeof(uint32_t);
     const bool start = (f.flags & p::kFlagStart) != 0;
-    const bool end = (f.flags & p::kFlagEnd) != 0;
     const bool text = (f.flags & p::kFlagChanText) != 0;
     if (entry->channel_kind == p::kChannelKindHttpBody &&
         (from != ChannelSide::Host || text || entry->http_status == 204 ||
@@ -445,7 +909,7 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_data(ChannelSide from,
         result.error = "channel sequence";
         return result;
     }
-    ChannelDirection& sender = entry->direction[side];
+    const ChannelDirection& sender = entry->direction[side];
     // fragmentation first, then cap, then credit (the reference
     // sequence order from T05)
     if (!start && !sender.message_open) {
@@ -482,7 +946,31 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_data(ChannelSide from,
         result.error = "message size exceeded";
         return result;
     }
-    // all checks passed: commit the mutation
+    *out_id = id;
+    *out_message_bytes = message_bytes;
+    *out_accumulated = accumulated;
+    *out_reserved_after = after;
+    result.accepted = true;
+    return result;
+}
+
+ChannelRegistry::ApplyResult ChannelRegistry::apply_data(ChannelSide from,
+                                                         const protocol::Frame& f) {
+    namespace p = protocol;
+    uint32_t id = 0;
+    uint64_t message_bytes = 0;
+    uint64_t accumulated = 0;
+    uint64_t after = 0;
+    const ApplyResult result = validate_data(from, f, &id, &message_bytes, &accumulated, &after);
+    if (!result.accepted) {
+        return result;
+    }
+    ChannelEntry* entry = live_entry(id, nullptr);
+    const int side = static_cast<int>(from);
+    const bool start = (f.flags & p::kFlagStart) != 0;
+    const bool end = (f.flags & p::kFlagEnd) != 0;
+    const bool text = (f.flags & p::kFlagChanText) != 0;
+    ChannelDirection& sender = entry->direction[side];
     reassembly_reserved_ = after;
     sender.credit -= message_bytes;
     if (start) {
@@ -499,12 +987,12 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_data(ChannelSide from,
         sender.message_bytes = 0;
         ++messages_completed_;
     }
-    result.accepted = true;
     return result;
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_credit(ChannelSide from,
-                                                           const protocol::Frame& f) {
+ChannelRegistry::ApplyResult
+ChannelRegistry::validate_credit(ChannelSide from, const protocol::Frame& f, uint32_t* out_id,
+                                 ChannelSide* out_beneficiary, uint64_t* out_credit_after) const {
     namespace p = protocol;
     ApplyResult result;
     if (!has_capability(p::kCapDuplexChannel)) {
@@ -515,7 +1003,7 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_credit(ChannelSide from,
     if (!p::decode_channel_credit(f.payload.data(), f.payload.size(), &grant, &result.error)) {
         return result;
     }
-    ChannelEntry* entry = live_entry(grant.channel_id, &result.error);
+    const ChannelEntry* entry = live_entry(grant.channel_id, &result.error);
     if (entry == nullptr) {
         return result;
     }
@@ -539,13 +1027,30 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_credit(ChannelSide from,
         result.error = "channel credit overflow";
         return result;
     }
-    entry->direction[static_cast<int>(beneficiary)].credit = after;
+    *out_id = grant.channel_id;
+    *out_beneficiary = beneficiary;
+    *out_credit_after = after;
     result.accepted = true;
     return result;
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_half_close(ChannelSide from,
-                                                               const protocol::Frame& f) {
+ChannelRegistry::ApplyResult ChannelRegistry::apply_credit(ChannelSide from,
+                                                           const protocol::Frame& f) {
+    uint32_t id = 0;
+    ChannelSide beneficiary = ChannelSide::Host;
+    uint64_t after = 0;
+    const ApplyResult result = validate_credit(from, f, &id, &beneficiary, &after);
+    if (!result.accepted) {
+        return result;
+    }
+    ChannelEntry* entry = live_entry(id, nullptr);
+    entry->direction[static_cast<int>(beneficiary)].credit = after;
+    return result;
+}
+
+ChannelRegistry::ApplyResult ChannelRegistry::validate_half_close(ChannelSide from,
+                                                                  const protocol::Frame& f,
+                                                                  uint32_t* out_id) const {
     namespace p = protocol;
     ApplyResult result;
     if (!has_capability(p::kCapHalfClose)) {
@@ -558,7 +1063,7 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_half_close(ChannelSide from,
         result.error = "invalid channel payload";
         return result;
     }
-    ChannelEntry* entry = live_entry(id, &result.error);
+    const ChannelEntry* entry = live_entry(id, &result.error);
     if (entry == nullptr) {
         return result;
     }
@@ -573,33 +1078,47 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_half_close(ChannelSide from,
         result.error = "channel sequence";
         return result;
     }
-    entry->direction[side].half_closed = true;
-    if (!has_capability(p::kCapChannelConfirm) && entry->phase != ChannelPhase::Cancelling &&
-        (entry->direction[0].half_closed || entry->direction[0].close_sent) &&
-        (entry->direction[1].half_closed || entry->direction[1].close_sent)) {
-        mark_terminal(entry, ChannelPhase::Closed);
-    }
+    *out_id = id;
     result.accepted = true;
     return result;
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_close(ChannelSide from,
-                                                          const protocol::Frame& f) {
+ChannelRegistry::ApplyResult ChannelRegistry::apply_half_close(ChannelSide from,
+                                                               const protocol::Frame& f) {
+    uint32_t id = 0;
+    const ApplyResult result = validate_half_close(from, f, &id);
+    if (!result.accepted) {
+        return result;
+    }
+    ChannelEntry* entry = live_entry(id, nullptr);
+    const int side = static_cast<int>(from);
+    entry->direction[side].half_closed = true;
+    if (!has_capability(protocol::kCapChannelConfirm) && entry->phase != ChannelPhase::Cancelling &&
+        (entry->direction[0].half_closed || entry->direction[0].close_sent) &&
+        (entry->direction[1].half_closed || entry->direction[1].close_sent)) {
+        mark_terminal(entry, ChannelPhase::Closed);
+    }
+    return result;
+}
+
+ChannelRegistry::ApplyResult
+ChannelRegistry::validate_close(ChannelSide from, const protocol::Frame& f, uint32_t* out_id,
+                                uint8_t* out_close_kind, bool* out_confirm_transport) const {
     namespace p = protocol;
     ApplyResult result;
     if (!has_capability(p::kCapDuplexChannel)) {
         result.error = "channel frame without capability";
         return result;
     }
-    p::ChannelClosePayload close;
-    if (!p::decode_channel_close(f.payload.data(), f.payload.size(), &close, &result.error)) {
+    CloseView close;
+    if (!parse_close_view(f.payload.data(), f.payload.size(), &close, &result.error)) {
         return result;
     }
     if (close.close_kind == p::kCloseFinal && !has_capability(p::kCapChannelCloseFinal)) {
         result.error = "channel frame without capability";
         return result;
     }
-    ChannelEntry* entry = live_entry(close.channel_id, &result.error);
+    const ChannelEntry* entry = live_entry(close.channel_id, &result.error);
     if (entry == nullptr) {
         return result;
     }
@@ -609,7 +1128,7 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_close(ChannelSide from,
          (close.close_kind != p::kCloseFinal && close.close_kind != p::kCloseTransport) ||
          (close.close_kind == p::kCloseFinal &&
           (entry->direction[side].message_open || close.flags || close.code ||
-           !close.reason.empty())))) {
+           !close.reason_empty)))) {
         result.error = "channel sequence";
         return result;
     }
@@ -622,36 +1141,60 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_close(ChannelSide from,
         result.error = "channel sequence";
         return result;
     }
-    entry->direction[side].close_sent = true;
-    release_direction(entry, side);
+    *out_id = close.channel_id;
+    *out_close_kind = close.close_kind;
+    *out_confirm_transport = confirm_transport;
+    result.accepted = true;
+    return result;
+}
+
+ChannelRegistry::ApplyResult ChannelRegistry::apply_close(ChannelSide from,
+                                                          const protocol::Frame& f) {
+    namespace p = protocol;
+    uint32_t id = 0;
+    uint8_t close_kind = 0;
+    bool confirm_transport = false;
+    const ApplyResult result = validate_close(from, f, &id, &close_kind, &confirm_transport);
+    if (!result.accepted) {
+        return result;
+    }
+    ChannelEntry* entry = live_entry(id, nullptr);
+    const int side = static_cast<int>(from);
+    const bool other_closed =
+        has_capability(p::kCapChannelConfirm)
+            ? entry->direction[1 - side].close_sent
+            : (entry->direction[1 - side].close_sent || entry->direction[1 - side].half_closed);
     if (confirm_transport) {
+        // Allocate deadline node BEFORE mutating *entry or releasing direction.
+        terminal_deadlines_.emplace(entry->channel_id,
+                                    deadline_after(clock_ms_, options_.close_timeout_ms));
+        entry->direction[side].close_sent = true;
+        release_direction(entry, side);
         entry->direction[side].terminal_sent = true;
         entry->direction[side].terminal_kind = p::kAckTransportClose;
         entry->phase = ChannelPhase::Cancelling;
-        terminal_deadlines_.emplace(entry->channel_id,
-                                    deadline_after(clock_ms_, options_.close_timeout_ms));
-    } else if ((close.close_kind == p::kCloseTransport) ||
-               (entry->phase != ChannelPhase::Cancelling &&
-                (has_capability(p::kCapChannelConfirm)
-                     ? (entry->direction[0].close_sent && entry->direction[1].close_sent)
-                     : ((entry->direction[0].close_sent || entry->direction[0].half_closed) &&
-                        (entry->direction[1].close_sent || entry->direction[1].half_closed))))) {
+    } else if (close_kind == p::kCloseTransport ||
+               (entry->phase != ChannelPhase::Cancelling && other_closed)) {
+        entry->direction[side].close_sent = true;
+        release_direction(entry, side);
         mark_terminal(entry, ChannelPhase::Closed);
     } else {
         // Close ends only its SENDER's stream. The opposite direction
         // may still contain a fragmented message queued before it knew
         // about this Close (RFC 6455 sections 5.1 and 5.5.1).
-        if (entry->phase != ChannelPhase::Cancelling)
-            entry->phase = ChannelPhase::Closing;
         terminal_deadlines_.emplace(entry->channel_id,
                                     deadline_after(clock_ms_, options_.close_timeout_ms));
+        entry->direction[side].close_sent = true;
+        release_direction(entry, side);
+        if (entry->phase != ChannelPhase::Cancelling)
+            entry->phase = ChannelPhase::Closing;
     }
-    result.accepted = true;
     return result;
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_cancel(ChannelSide from,
-                                                           const protocol::Frame& f) {
+ChannelRegistry::ApplyResult
+ChannelRegistry::validate_cancel(ChannelSide from, const protocol::Frame& f,
+                                 protocol::ChannelCancelPayload* out_cancel) const {
     namespace p = protocol;
     ApplyResult result;
     if (!has_capability(p::kCapDuplexChannel)) {
@@ -681,6 +1224,42 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_cancel(ChannelSide from,
             result.error = "channel sequence";
             return result;
         }
+        if (dial->second.result == PendingDial::Accepted &&
+            channels_.find(dial->second.entry.channel_id) == channels_.end()) {
+            result.error = "unknown channel";
+            return result;
+        }
+        *out_cancel = cancel;
+        result.accepted = true;
+        return result;
+    }
+    const ChannelEntry* entry = live_entry(cancel.channel_id, &result.error);
+    if (entry == nullptr) {
+        return result;
+    }
+    if (has_capability(p::kCapChannelConfirm)) {
+        const int side = static_cast<int>(from);
+        if (entry->phase == ChannelPhase::AwaitingAck || entry->direction[side].terminal_sent ||
+            entry->direction[side].terminal_ack_sent || entry->direction[side].close_sent) {
+            result.error = "channel sequence";
+            return result;
+        }
+    }
+    *out_cancel = cancel;
+    result.accepted = true;
+    return result;
+}
+
+ChannelRegistry::ApplyResult ChannelRegistry::apply_cancel(ChannelSide from,
+                                                           const protocol::Frame& f) {
+    namespace p = protocol;
+    p::ChannelCancelPayload cancel;
+    const ApplyResult result = validate_cancel(from, f, &cancel);
+    if (!result.accepted) {
+        return result;
+    }
+    if (cancel.channel_id == 0) {
+        auto dial = pending_dials_.find(cancel.dial_id);
         dial->second.cancelled = true;
         dial->second.deadline = deadline_after(clock_ms_, options_.close_timeout_ms);
         if (dial->second.result == PendingDial::Accepted) {
@@ -688,36 +1267,28 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_cancel(ChannelSide from,
             entry.phase = ChannelPhase::Cancelling;
             entry.direction[1].terminal_sent = true;
         }
-        result.accepted = true;
         return result;
     }
-    ChannelEntry* entry = live_entry(cancel.channel_id, &result.error);
-    if (entry == nullptr) {
-        return result;
-    }
+    ChannelEntry* entry = live_entry(cancel.channel_id, nullptr);
     if (!has_capability(p::kCapChannelConfirm)) {
         mark_terminal(entry, ChannelPhase::Cancelled);
     } else {
         const int side = static_cast<int>(from);
-        if (entry->phase == ChannelPhase::AwaitingAck || entry->direction[side].terminal_sent ||
-            entry->direction[side].terminal_ack_sent || entry->direction[side].close_sent) {
-            result.error = "channel sequence";
-            return result;
-        }
+        // Allocate deadline node BEFORE mutating *entry or releasing direction.
+        terminal_deadlines_.emplace(entry->channel_id,
+                                    deadline_after(clock_ms_, options_.close_timeout_ms));
         entry->direction[side].terminal_sent = true;
         entry->direction[side].terminal_kind = p::kAckCancel;
         entry->direction[side].terminal_reason = cancel.terminal_reason;
         release_direction(entry, side);
         entry->phase = ChannelPhase::Cancelling;
-        terminal_deadlines_.emplace(entry->channel_id,
-                                    deadline_after(clock_ms_, options_.close_timeout_ms));
     }
-    result.accepted = true;
     return result;
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_ack(ChannelSide from,
-                                                        const protocol::Frame& f) {
+ChannelRegistry::ApplyResult
+ChannelRegistry::validate_ack(ChannelSide from, const protocol::Frame& f,
+                              protocol::ChannelAckPayload* out_ack) const {
     namespace p = protocol;
     ApplyResult result;
     if (!has_capability(p::kCapChannelConfirm)) {
@@ -747,44 +1318,73 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_ack(ChannelSide from,
                 result.error = "channel sequence";
                 return result;
             }
-            if (expected != 0)
-                channels_.at(expected).phase = ChannelPhase::Open;
+            if (expected != 0 && !live_entry(expected, &result.error)) {
+                return result;
+            }
         } else {
             if (!pending.cancelled) {
                 result.error = "channel sequence";
                 return result;
             }
-            if (pending.result == PendingDial::Accepted) {
-                ChannelEntry* entry = live_entry(pending.entry.channel_id, &result.error);
-                if (!entry)
-                    return result;
-                mark_terminal(entry, ChannelPhase::Cancelled);
+            if (pending.result == PendingDial::Accepted &&
+                !live_entry(pending.entry.channel_id, &result.error)) {
+                return result;
             }
         }
-        pending_dials_.erase(dial);
     } else {
-        ChannelEntry* entry = live_entry(ack.channel_id, &result.error);
+        const ChannelEntry* entry = live_entry(ack.channel_id, &result.error);
         if (!entry)
             return result;
         const int side = static_cast<int>(from);
-        ChannelDirection& requester = entry->direction[1 - side];
+        const ChannelDirection& requester = entry->direction[1 - side];
         if (!requester.terminal_sent || requester.terminal_acked ||
             requester.terminal_kind != ack.kind) {
             result.error = "channel sequence";
             return result;
         }
+    }
+    *out_ack = ack;
+    result.accepted = true;
+    return result;
+}
+
+ChannelRegistry::ApplyResult ChannelRegistry::apply_ack(ChannelSide from,
+                                                        const protocol::Frame& f) {
+    namespace p = protocol;
+    p::ChannelAckPayload ack;
+    const ApplyResult result = validate_ack(from, f, &ack);
+    if (!result.accepted) {
+        return result;
+    }
+    if (ack.kind == p::kAckDialResult || (ack.kind == p::kAckCancel && ack.dial_id != 0)) {
+        auto dial = pending_dials_.find(ack.dial_id);
+        const PendingDial& pending = dial->second;
+        if (ack.kind == p::kAckDialResult) {
+            const uint32_t expected =
+                pending.result == PendingDial::Accepted ? pending.entry.channel_id : 0;
+            if (expected != 0)
+                channels_.at(expected).phase = ChannelPhase::Open;
+        } else if (pending.result == PendingDial::Accepted) {
+            ChannelEntry* entry = live_entry(pending.entry.channel_id, nullptr);
+            mark_terminal(entry, ChannelPhase::Cancelled);
+        }
+        pending_dials_.erase(dial);
+    } else {
+        ChannelEntry* entry = live_entry(ack.channel_id, nullptr);
+        const int side = static_cast<int>(from);
+        ChannelDirection& requester = entry->direction[1 - side];
         requester.terminal_acked = true;
         entry->direction[side].terminal_ack_sent = true;
         release_direction(entry, side);
         if (terminal_complete(*entry))
             mark_terminal(entry, ChannelPhase::Cancelled);
     }
-    result.accepted = true;
     return result;
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_connection_lifetime(ChannelSide from,
-                                                                        const protocol::Frame& f) {
+ChannelRegistry::ApplyResult ChannelRegistry::validate_connection_lifetime(
+    ChannelSide from, const protocol::Frame& f,
+    protocol::ConnectionLifetimePayload* out_lifetime) const {
     namespace p = protocol;
     ApplyResult result;
     if (!has_capability(p::kCapConnectionLifetime)) {
@@ -812,24 +1412,40 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_connection_lifetime(ChannelS
             result.error = "invalid connection lifetime";
             return result;
         }
-        retained_owners_.insert(lifetime.channel_id);
     } else {
-        const auto found = retained_owners_.find(lifetime.channel_id);
-        if (found == retained_owners_.end()) {
+        if (retained_owners_.find(lifetime.channel_id) == retained_owners_.end()) {
             result.error = "invalid connection lifetime";
             return result;
         }
-        retained_owners_.erase(found);
     }
+    *out_lifetime = lifetime;
     result.accepted = true;
     return result;
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_request_head(ChannelSide from,
-                                                                 const protocol::Frame& f) {
+ChannelRegistry::ApplyResult ChannelRegistry::apply_connection_lifetime(ChannelSide from,
+                                                                        const protocol::Frame& f) {
+    protocol::ConnectionLifetimePayload lifetime;
+    const ApplyResult result = validate_connection_lifetime(from, f, &lifetime);
+    if (!result.accepted) {
+        return result;
+    }
+    if (lifetime.retained) {
+        retained_owners_.insert(lifetime.channel_id);
+    } else {
+        retained_owners_.erase(lifetime.channel_id);
+    }
+    return result;
+}
+
+ChannelRegistry::ApplyResult ChannelRegistry::validate_request_head(ChannelSide from,
+                                                                    const protocol::Frame& f,
+                                                                    bool* out_is_upgrade,
+                                                                    ChannelEntry* out_entry) const {
     namespace p = protocol;
     ApplyResult result;
     if ((f.flags & p::kFlagRequestUpgrade) == 0) {
+        *out_is_upgrade = false;
         result.accepted = true; // ordinary request, not upgrade
         return result;
     }
@@ -863,19 +1479,35 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_request_head(ChannelSide fro
     entry.owner_request_id = f.request_id;
     entry.max_message_bytes = std::min(tail.max_message_bytes, options_.max_message_bytes);
     entry.phase = ChannelPhase::Pending;
-    channels_[tail.channel_id] = entry;
-    last_channel_id_ = tail.channel_id;
+    *out_is_upgrade = true;
+    *out_entry = entry;
     result.accepted = true;
     return result;
 }
 
-ChannelRegistry::ApplyResult ChannelRegistry::apply_response_head(ChannelSide from,
-                                                                  const protocol::Frame& f) {
+ChannelRegistry::ApplyResult ChannelRegistry::apply_request_head(ChannelSide from,
+                                                                 const protocol::Frame& f) {
+    bool is_upgrade = false;
+    ChannelEntry entry;
+    const ApplyResult result = validate_request_head(from, f, &is_upgrade, &entry);
+    if (!result.accepted || !is_upgrade) {
+        return result;
+    }
+    channels_.emplace(entry.channel_id, entry);
+    last_channel_id_ = entry.channel_id;
+    return result;
+}
+
+ChannelRegistry::ApplyResult
+ChannelRegistry::validate_response_head(ChannelSide from, const protocol::Frame& f,
+                                        bool* out_is_upgrade, uint32_t* out_channel_id,
+                                        uint64_t* out_max_message_bytes) const {
     namespace p = protocol;
     ApplyResult result;
     const bool upgrade_flag = (f.flags & p::kFlagResponseUpgrade) != 0;
     const bool fixed_body = (f.flags & p::kFlagResponseFixedBody) != 0;
     if (!upgrade_flag) {
+        *out_is_upgrade = false;
         if (f.payload.size() < sizeof(uint32_t)) {
             result.accepted = true; // carriage response, pass through
             return result;
@@ -885,19 +1517,6 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_response_head(ChannelSide fr
             result.error = "invalid upgrade response";
             return result;
         }
-        // a non-101 answer to an upgrade-flagged request releases the
-        // pending reservation for the same request id (contract §2)
-        std::vector<uint32_t> released;
-        for (std::map<uint32_t, ChannelEntry>::iterator it = channels_.begin();
-             it != channels_.end(); ++it) {
-            if (it->second.phase == ChannelPhase::Pending &&
-                it->second.owner_request_id == f.request_id) {
-                released.push_back(it->first);
-            }
-        }
-        for (size_t i = 0; i < released.size(); ++i) {
-            channels_.erase(released[i]);
-        }
         result.accepted = true;
         return result;
     }
@@ -905,11 +1524,7 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_response_head(ChannelSide fr
         result.error = "channel frame without capability";
         return result;
     }
-    if (from != ChannelSide::Worker) {
-        result.error = "invalid upgrade response";
-        return result;
-    }
-    if (fixed_body) {
+    if (from != ChannelSide::Worker || fixed_body) {
         result.error = "invalid upgrade response";
         return result;
     }
@@ -926,14 +1541,16 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_response_head(ChannelSide fr
     if (!p::decode_upgrade_head(f, &tail, &result.error)) {
         return result;
     }
-    ChannelEntry* entry = live_entry(tail.channel_id, &result.error);
+    const ChannelEntry* entry = live_entry(tail.channel_id, &result.error);
     if (entry == nullptr) {
         return result;
     }
+    *out_is_upgrade = true;
+    *out_channel_id = tail.channel_id;
+    *out_max_message_bytes = tail.max_message_bytes;
     if (entry->phase == ChannelPhase::Cancelling && entry->owner_kind == p::kOwnerHandshake &&
         entry->owner_request_id == f.request_id && from == ChannelSide::Worker &&
         entry->direction[0].terminal_sent) {
-        entry->max_message_bytes = std::min(entry->max_message_bytes, tail.max_message_bytes);
         result.accepted = true;
         result.discard = true;
         return result;
@@ -942,11 +1559,38 @@ ChannelRegistry::ApplyResult ChannelRegistry::apply_response_head(ChannelSide fr
         result.error = "unknown channel";
         return result;
     }
+    result.accepted = true;
+    return result;
+}
+
+ChannelRegistry::ApplyResult ChannelRegistry::apply_response_head(ChannelSide from,
+                                                                  const protocol::Frame& f) {
+    namespace p = protocol;
+    bool is_upgrade = false;
+    uint32_t channel_id = 0;
+    uint64_t max_message_bytes = 0;
+    const ApplyResult result =
+        validate_response_head(from, f, &is_upgrade, &channel_id, &max_message_bytes);
+    if (!result.accepted) {
+        return result;
+    }
+    if (!is_upgrade) {
+        if (f.payload.size() >= sizeof(uint32_t) && !channels_.empty()) {
+            // A non-101 answer to an upgrade-flagged request releases the
+            // pending reservation for the same request id (contract §2).
+            teardown_handshake(f.request_id);
+        }
+        return result;
+    }
+    ChannelEntry* entry = live_entry(channel_id, nullptr);
+    if (result.discard) {
+        entry->max_message_bytes = std::min(entry->max_message_bytes, max_message_bytes);
+        return result;
+    }
     // the single handshake -> duplex ownership handover (§3.4)
     entry->owner_kind = p::kOwnerDuplexConnection;
-    entry->max_message_bytes = std::min(entry->max_message_bytes, tail.max_message_bytes);
+    entry->max_message_bytes = std::min(entry->max_message_bytes, max_message_bytes);
     entry->phase = ChannelPhase::Open;
-    result.accepted = true;
     return result;
 }
 

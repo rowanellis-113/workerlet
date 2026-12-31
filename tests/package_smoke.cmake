@@ -377,60 +377,453 @@ if(WORKERLET_SMOKE_HOST)
         message(FATAL_ERROR "packaged Host smoke failed (exit=${host_result}):\n"
             "${host_out}\n${host_err}")
     endif()
+    file(WRITE "${WORKERLET_WORK_DIR}/smoke_tls_probe.mjs" [==[
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import tls from 'node:tls';
+
+function derLen(n) {
+  if (n < 0x80) return Buffer.from([n]);
+  const octets = [];
+  let v = n;
+  while (v > 0) {
+    octets.unshift(v & 0xff);
+    v >>= 8;
+  }
+  return Buffer.from([0x80 | octets.length, ...octets]);
+}
+
+function derTlv(tag, body) {
+  return Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+}
+
+function derSeq(items) {
+  return derTlv(0x30, Buffer.concat(items));
+}
+
+function derSet(items) {
+  return derTlv(0x31, Buffer.concat(items));
+}
+
+function derOid(bytes) {
+  return derTlv(0x06, Buffer.from(bytes));
+}
+
+function derInt(buf) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  return derTlv(0x02, (b[0] & 0x80) !== 0 ? Buffer.concat([Buffer.from([0x00]), b]) : b);
+}
+
+function derBitString(body) {
+  return derTlv(0x03, Buffer.concat([Buffer.from([0x00]), body]));
+}
+
+function derUtcTime(date) {
+  const pad = (x) => String(x).padStart(2, '0');
+  const yy = pad(date.getUTCFullYear() % 100);
+  const mm = pad(date.getUTCMonth() + 1);
+  const dd = pad(date.getUTCDate());
+  const hh = pad(date.getUTCHours());
+  const mi = pad(date.getUTCMinutes());
+  const ss = pad(date.getUTCSeconds());
+  return derTlv(0x17, Buffer.from(`${yy}${mm}${dd}${hh}${mi}${ss}Z`, 'ascii'));
+}
+
+function generateSelfSignedLoopbackCert() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
+  // sha256WithRSAEncryption (1.2.840.113549.1.1.11) + NULL
+  const sigAlg = derSeq([
+    derOid([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]),
+    Buffer.from([0x05, 0x00]),
+  ]);
+  // CN=127.0.0.1 (2.5.4.3)
+  const name = derSeq([
+    derSet([derSeq([derOid([0x55, 0x04, 0x03]), derTlv(0x0c, Buffer.from('127.0.0.1', 'utf8'))])]),
+  ]);
+  const now = Date.now();
+  const validity = derSeq([
+    derUtcTime(new Date(now - 60_000)),
+    derUtcTime(new Date(now + 3600_000)),
+  ]);
+  // subjectAltName (2.5.29.17) = iPAddress 127.0.0.1 (context [7])
+  const sanValue = derSeq([derTlv(0x87, Buffer.from([127, 0, 0, 1]))]);
+  const sanExt = derSeq([derOid([0x55, 0x1d, 0x11]), derTlv(0x04, sanValue)]);
+  const exts = derTlv(0xa3, derSeq([sanExt]));
+
+  const tbs = derSeq([
+    derTlv(0xa0, derInt([0x02])), // v3
+    derInt(crypto.randomBytes(8)),
+    sigAlg,
+    name,
+    validity,
+    name,
+    spkiDer,
+    exts,
+  ]);
+  const sig = crypto.sign('sha256', tbs, privateKey);
+  const certDer = derSeq([tbs, sigAlg, derBitString(sig)]);
+  const b64 = certDer.toString('base64').replace(/(.{64})/g, '$1\n').trim();
+  const certPem = `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----\n`;
+  const keyPem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  return { key: keyPem, cert: certPem };
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', reject);
+  });
+}
+
+const args = new Map();
+for (let i = 2; i < process.argv.length; i += 2) {
+  args.set(process.argv[i], process.argv[i + 1]);
+}
+let hostBin = args.get('--host');
+const workerBin = args.get('--worker');
+const workDir = args.get('--work-dir');
+assert.ok(hostBin && workerBin && workDir, 'missing --host/--worker/--work-dir');
+if (process.platform === 'win32' && !hostBin.endsWith('.exe') && fs.existsSync(`${hostBin}.exe`)) {
+  hostBin = `${hostBin}.exe`;
+}
+
+const { key, cert } = generateSelfSignedLoopbackCert();
+let tcpConnections = 0;
+let sawClientHello = false;
+let secureConnections = 0;
+let tlsClientErrors = 0;
+
+const tlsBackend = tls.createServer({ key, cert }, (tlsSock) => {
+  secureConnections += 1;
+  tlsSock.destroy();
+});
+tlsBackend.on('tlsClientError', () => {
+  tlsClientErrors += 1;
+});
+await new Promise((resolve, reject) => {
+  tlsBackend.listen(0, '127.0.0.1', resolve);
+  tlsBackend.once('error', reject);
+});
+const backendPort = tlsBackend.address().port;
+
+const tlsServer = net.createServer((clientSock) => {
+  tcpConnections += 1;
+  clientSock.once('data', (chunk) => {
+    if (chunk.length > 0 && chunk[0] === 0x16) {
+      sawClientHello = true;
+    }
+  });
+  const upstream = net.connect(backendPort, '127.0.0.1');
+  clientSock.pipe(upstream);
+  upstream.pipe(clientSock);
+  clientSock.on('error', () => upstream.destroy());
+  upstream.on('error', () => clientSock.destroy());
+});
+await new Promise((resolve, reject) => {
+  tlsServer.listen(0, '127.0.0.1', resolve);
+  tlsServer.once('error', reject);
+});
+const tlsPort = tlsServer.address().port;
+
+const appDir = path.join(workDir, 'app');
+fs.mkdirSync(appDir, { recursive: true });
+fs.writeFileSync(
+  path.join(appDir, 'workerlet.json'),
+  JSON.stringify({
+    apiVersion: 'workerlet/app-v4',
+    entry: 'bundle.mjs',
+    permissions: {
+      fetch: {
+        allow: [`127.0.0.1:${tlsPort}`],
+      },
+    },
+  }),
+);
+fs.writeFileSync(
+  path.join(appDir, 'bundle.mjs'),
+  `export default {
+  async fetch() {
+    const outcome = await new Promise((resolve) => {
+      const ws = new WebSocket('wss://127.0.0.1:${tlsPort}/');
+      let errored = false;
+      ws.addEventListener('open', () => {
+        ws.close();
+        resolve({ opened: true, errored, code: 0 });
+      });
+      ws.addEventListener('error', () => {
+        errored = true;
+      });
+      ws.addEventListener('close', (ev) => {
+        resolve({ opened: false, errored, code: ev.code });
+      });
+    });
+    return new Response(JSON.stringify(outcome), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  },
+};
+`,
+);
+
+const httpPort = await getFreePort();
+const cleanEnv = { ...process.env };
+delete cleanEnv.SSL_CERT_FILE;
+delete cleanEnv.SSL_CERT_DIR;
+
+let stderrText = '';
+const proc = spawn(
+  hostBin,
+  [
+    '--worker',
+    workerBin,
+    '--app-dir',
+    appDir,
+    '--strict-sandbox',
+    'off',
+    '--listen',
+    `127.0.0.1:${httpPort}`,
+  ],
+  { env: cleanEnv, stdio: ['ignore', 'ignore', 'pipe'] },
+);
+proc.stderr.on('data', (chunk) => {
+  stderrText += chunk.toString('utf8');
+});
+
+try {
+  const deadline = Date.now() + 20_000;
+  let outcome = null;
+  while (Date.now() < deadline) {
+    if (proc.exitCode !== null) {
+      throw new Error(`packaged Host exited (${proc.exitCode}): ${stderrText}`);
+    }
+    try {
+      const res = await fetch(`http://127.0.0.1:${httpPort}/`);
+      if (res.ok) {
+        outcome = await res.json();
+        break;
+      }
+    } catch {
+      // retry until Host listener is ready
+    }
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  assert.ok(outcome !== null, `timed out probing packaged Host TLS dial; stderr=${stderrText}`);
+  assert.equal(outcome.opened, false, 'untrusted self-signed TLS server must not open WebSocket');
+  assert.equal(outcome.errored, true, 'untrusted self-signed TLS dial must report WebSocket error');
+  assert.ok(
+    tcpConnections >= 1 && sawClientHello,
+    `Host did not send TLS ClientHello with SSL_CERT_FILE/DIR unset (tls_ready was false?): tcp=${tcpConnections}, clientHello=${sawClientHello}, tlsErrors=${tlsClientErrors}, stderr=${stderrText}`,
+  );
+  assert.equal(
+    secureConnections,
+    0,
+    'Host OS TLS trust store accepted an untrusted self-signed certificate',
+  );
+} finally {
+  tlsServer.close();
+  tlsBackend.close();
+  if (proc.exitCode === null && proc.signalCode === null) {
+    proc.kill('SIGTERM');
+    await new Promise((resolve) => proc.once('exit', resolve));
+  }
+}
+]==])
+    execute_process(
+        COMMAND ${WORKERLET_SMOKE_RUNTIME_ENV} "${WORKERLET_NODE_EXECUTABLE}"
+            "${WORKERLET_WORK_DIR}/smoke_tls_probe.mjs"
+            --host "${WORKERLET_PACKAGE_ROOT}/bin/workerlet"
+            --worker "${WORKERLET_SMOKE_WORKER}"
+            --work-dir "${WORKERLET_WORK_DIR}/tls-probe"
+        RESULT_VARIABLE tls_probe_result
+        OUTPUT_VARIABLE tls_probe_out
+        ERROR_VARIABLE tls_probe_err
+        TIMEOUT 120)
+    if(NOT tls_probe_result EQUAL 0)
+        message(FATAL_ERROR "packaged Host OS TLS trust store smoke failed "
+            "(exit=${tls_probe_result}):\n${tls_probe_out}\n${tls_probe_err}")
+    endif()
 else()
     message(STATUS "package smoke: no workerlet in this build; host step "
         "skipped")
 endif()
 
 # ---- §12.4 step 5a: no build-root absolute paths -----------------------------
-# Scan only text artifacts (headers, cmake export, docs, identity data): a
-# build-tree path in any of them breaks the relocatable-package contract.
-set(WORKERLET_SMOKE_TEXT_SCAN)
-foreach(manifest_rel IN LISTS WORKERLET_SMOKE_MANIFEST_ENTRIES)
-    if(manifest_rel MATCHES "[.](txt|json|cmake|md|h|hpp)$" OR
-       manifest_rel MATCHES "licenses/")
-        list(APPEND WORKERLET_SMOKE_TEXT_SCAN
-            "${WORKERLET_PACKAGE_ROOT}/${manifest_rel}")
-    endif()
-endforeach()
-# A few name-less license files may not match the extension filter; add the
-# LICENSE explicitly if the manifest did not already include it.
-set(WORKERLET_SMOKE_LICENSE "${WORKERLET_PACKAGE_ROOT}/share/licenses/workerlet/LICENSE")
-if(EXISTS "${WORKERLET_SMOKE_LICENSE}")
-    list(APPEND WORKERLET_SMOKE_TEXT_SCAN "${WORKERLET_SMOKE_LICENSE}")
+# Raw-byte binary + text scan across every shipped file in FILE-MANIFEST.txt
+# (plus LICENSE if present), checking UTF-8 and UTF-16LE variants of RUNNER_TEMP,
+# WORKERLET_BUILD_DIR, WORKERLET_SOURCE_DIR, and WORKERLET_PACKAGE_ROOT without
+# invoking CMake file(READ) on binary artifacts.
+file(WRITE "${WORKERLET_WORK_DIR}/package_leak_scan.py" [==[
+import os
+import re
+import sys
+
+package_root = sys.argv[1]
+manifest_path = sys.argv[2]
+raw_needles = sys.argv[3:]
+
+rel_entries = []
+seen_entries = set()
+with open(manifest_path, "r", encoding="utf-8") as mf:
+    for line in mf:
+        stripped = line.rstrip("\r\n")
+        if not stripped:
+            continue
+        rel = stripped.split("\t", 1)[0]
+        if rel not in seen_entries:
+            seen_entries.add(rel)
+            rel_entries.append(rel)
+
+license_rel = "share/licenses/workerlet/LICENSE"
+if license_rel not in seen_entries and os.path.isfile(os.path.join(package_root, license_rel)):
+    rel_entries.append(license_rel)
+
+def expand_needle_variants(raw):
+    out = []
+    if not raw:
+        return out
+    candidates = [raw, os.path.normpath(raw)]
+    try:
+        candidates.append(os.path.realpath(raw))
+    except OSError:
+        pass
+    for c in candidates:
+        c_clean = c.rstrip("/\\")
+        if len(c_clean) < 4:
+            continue
+        for variant in (c_clean, c_clean.replace("\\", "/"), c_clean.replace("/", "\\")):
+            if len(variant) >= 4 and variant not in out:
+                out.append(variant)
+    return out
+
+needles = []
+for raw in raw_needles:
+    for v in expand_needle_variants(raw):
+        if v not in needles:
+            needles.append(v)
+
+utf8_patterns = [
+    (
+        n,
+        re.compile(
+            rb"(?:^|[^a-zA-Z0-9_.\-/\\])"
+            + re.escape(n.encode("utf-8"))
+            + rb"(?:[/\\]|[^a-zA-Z0-9_\-]|$)"
+        ),
+    )
+    for n in needles
+]
+utf16_needles = [(n, n.encode("utf-16le")) for n in needles]
+
+def is_ascii_path_prev(u16_unit):
+    if u16_unit >= 128:
+        return False
+    ch = chr(u16_unit)
+    return ch.isalnum() or ch in "_.-/\\"
+
+def is_ascii_ident_cont(u16_unit):
+    if u16_unit >= 128:
+        return False
+    ch = chr(u16_unit)
+    return ch.isalnum() or ch in "_-"
+
+text_secret_markers = [
+    b"BEGIN PRIVATE KEY",
+    b"BEGIN RSA PRIVATE KEY",
+    "BEGIN PRIVATE KEY".encode("utf-16le"),
+    "BEGIN RSA PRIVATE KEY".encode("utf-16le"),
+]
+# Compiled binaries legitimately embed bare PEM parser/writer label constants
+# (e.g. mbedtls/OpenSSL/node:crypto "-----BEGIN PRIVATE KEY-----"). Detect
+# actual private key material in binaries by requiring a PEM header followed
+# by base64 key body bytes (UTF-8 or UTF-16LE).
+pem_body_utf8_re = re.compile(
+    rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]{32,}"
+)
+pem_body_utf16_re = re.compile(
+    rb"(?:-\x00){5}B\x00E\x00G\x00I\x00N\x00 \x00"
+    rb"(?:[A-Z0-9 ]\x00)*P\x00R\x00I\x00V\x00A\x00T\x00E\x00 \x00"
+    rb"K\x00E\x00Y\x00(?:-\x00){5}(?:\r\x00)?\n\x00"
+    rb"(?:[A-Za-z0-9+/=\r\n]\x00){32,}"
+)
+
+for rel in rel_entries:
+    full_path = os.path.join(package_root, rel)
+    with open(full_path, "rb") as f:
+        data = f.read()
+
+    for needle_text, pat in utf8_patterns:
+        m = pat.search(data)
+        if m is not None:
+            sys.stderr.write(
+                f"build/packaging UTF-8 path leaked into {rel}: {needle_text}\n"
+            )
+            sys.exit(1)
+
+    for needle_text, u16_bytes in utf16_needles:
+        start = 0
+        while True:
+            idx = data.find(u16_bytes, start)
+            if idx == -1:
+                break
+            prev_ok = True
+            if idx >= 2:
+                prev_unit = data[idx - 2] | (data[idx - 1] << 8)
+                if is_ascii_path_prev(prev_unit):
+                    prev_ok = False
+            next_ok = True
+            end = idx + len(u16_bytes)
+            if end + 2 <= len(data):
+                next_unit = data[end] | (data[end + 1] << 8)
+                if next_unit not in (ord("/"), ord("\\")) and is_ascii_ident_cont(next_unit):
+                    next_ok = False
+            if prev_ok and next_ok:
+                sys.stderr.write(
+                    f"build/packaging UTF-16LE path leaked into {rel}: {needle_text}\n"
+                )
+                sys.exit(1)
+            start = idx + 2
+
+    if pem_body_utf8_re.search(data) is not None or pem_body_utf16_re.search(data) is not None:
+        sys.stderr.write(f"secret material leaked into {rel}\n")
+        sys.exit(1)
+    if not rel.startswith(("bin/", "lib/")):
+        for secret in text_secret_markers:
+            if secret in data:
+                sys.stderr.write(f"secret material leaked into {rel}\n")
+                sys.exit(1)
+]==])
+set(WORKERLET_SMOKE_RUNNER_TEMP "$ENV{RUNNER_TEMP}")
+set(WORKERLET_SMOKE_LEAK_ARGS
+    "${WORKERLET_PACKAGE_ROOT}"
+    "${WORKERLET_PACKAGE_ROOT}/share/workerlet/FILE-MANIFEST.txt"
+    "${WORKERLET_BUILD_DIR}"
+    "${WORKERLET_SOURCE_DIR}"
+    "${WORKERLET_PACKAGE_ROOT}")
+string(LENGTH "${WORKERLET_SMOKE_RUNNER_TEMP}" _smoke_runner_temp_len)
+if(_smoke_runner_temp_len GREATER_EQUAL 4)
+    list(APPEND WORKERLET_SMOKE_LEAK_ARGS "${WORKERLET_SMOKE_RUNNER_TEMP}")
 endif()
-foreach(text_file IN LISTS WORKERLET_SMOKE_TEXT_SCAN)
-    file(READ "${text_file}" text_content)
-    file(RELATIVE_PATH text_rel
-        "${WORKERLET_PACKAGE_ROOT}" "${text_file}")
-    foreach(needle IN ITEMS
-            "${WORKERLET_BUILD_DIR}"
-            "${WORKERLET_SOURCE_DIR}"
-            "${WORKERLET_PACKAGE_ROOT}")
-        # Match the needle as a path component, not an arbitrary substring:
-        # a build root that is a short prefix (e.g. "/workerlet" vs a consumer
-        # path like "/bin/workerlet-core" or "include/workerlet/runtime.h")
-        # would otherwise false-positive on package-internal tokens. A real
-        # leak is the root used as a directory or value boundary.
-        string(REPLACE "." "[.]" needle_re "${needle}")
-        string(REGEX MATCH
-            "(^|[^a-zA-Z0-9_.-/])${needle_re}(/|[^a-zA-Z0-9_-]|$)"
-            leaked_hit "${text_content}")
-        if(leaked_hit)
-            message(FATAL_ERROR "build/packaging path leaked into "
-                "${text_rel}: ${needle} (context: ${leaked_hit})")
-        endif()
-    endforeach()
-    # Secret canaries inside text content.
-    foreach(secret IN ITEMS
-            "BEGIN PRIVATE KEY"
-            "BEGIN RSA PRIVATE KEY")
-        string(FIND "${text_content}" "${secret}" secret_at)
-        if(NOT secret_at EQUAL -1)
-            message(FATAL_ERROR "secret material leaked into ${text_rel}")
-        endif()
-    endforeach()
-endforeach()
+execute_process(
+    COMMAND "${WORKERLET_PYTHON3_EXECUTABLE}" -B
+        "${WORKERLET_WORK_DIR}/package_leak_scan.py"
+        ${WORKERLET_SMOKE_LEAK_ARGS}
+    RESULT_VARIABLE leak_scan_rc
+    OUTPUT_VARIABLE leak_scan_out
+    ERROR_VARIABLE leak_scan_err)
+if(NOT leak_scan_rc EQUAL 0)
+    message(FATAL_ERROR "package raw-byte leak scan failed:\n"
+        "${leak_scan_out}\n${leak_scan_err}")
+endif()
 # Secret canaries by filename.
 file(GLOB_RECURSE WORKERLET_SMOKE_SECRET_FILES
     "${WORKERLET_PACKAGE_ROOT}/*.pem"

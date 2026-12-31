@@ -945,12 +945,8 @@ void test_globals_core_als_crypto_zlib_stream(const char* worker_path) {
     )JS");
 
     WorkerSession sess;
-    // Exercise under strict Linux sandbox (Landlock + seccomp) when on Linux!
-#if defined(__linux__)
+    // Exercise under strict platform sandbox across Linux, macOS, and Windows.
     const bool strict = true;
-#else
-    const bool strict = false;
-#endif
     spawn_worker(worker_path, bundle, WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT, strict,
                  {{"BASE_TOKEN", "authorized-value"}}, &sess);
     require(sess.ready, "nodejs_compat worker failed READY: " + sess.error);
@@ -3095,6 +3091,1241 @@ void test_lazy_slice_isolation_and_zlib_oneshot_fast_path(const char* worker_pat
     }
 }
 
+workerlet_memory_metrics request_worker_memory_metrics(workerlet_worker* worker) {
+    require(workerlet_worker_request_memory_metrics(worker) == WORKERLET_OK,
+            "workerlet_worker_request_memory_metrics failed");
+    for (int i = 0; i < 400; ++i) {
+        workerlet_result f = workerlet_worker_flush(worker);
+        require(f == WORKERLET_OK || f == WORKERLET_WOULD_BLOCK, "flush failed in memory_metrics");
+        workerlet_event ev{};
+        ev.struct_size = sizeof(ev);
+        workerlet_result r = workerlet_worker_next_event(worker, &ev);
+        if (r == WORKERLET_OK) {
+            if (ev.type == WORKERLET_EVENT_MEMORY_METRICS) {
+                workerlet_memory_metrics m{};
+                workerlet_memory_metrics_init(&m);
+                require(workerlet_memory_metrics_decode(&ev, &m) == WORKERLET_OK,
+                        "workerlet_memory_metrics_decode failed");
+                return m;
+            }
+            if (ev.type == WORKERLET_EVENT_EXIT || ev.type == WORKERLET_EVENT_ERROR) {
+                fail("unexpected worker exit/error waiting for MEMORY_METRICS");
+            }
+        } else if (r == WORKERLET_WOULD_BLOCK) {
+            workerlet_pollfd pfd{};
+            pfd.fd = workerlet_worker_fd(worker);
+            pfd.events = POLLIN;
+            workerlet::win32::workerlet_poll(&pfd, 1, 20);
+        } else {
+            fail("next_event failed waiting for MEMORY_METRICS");
+        }
+    }
+    fail("timed out waiting for WORKERLET_EVENT_MEMORY_METRICS");
+    return {};
+}
+
+void graceful_shutdown_and_verify_clean_exit(WorkerSession* sess, const char* label) {
+    require(sess && sess->worker != nullptr, std::string(label) + ": null worker");
+    require(workerlet_worker_shutdown(sess->worker) == WORKERLET_OK,
+            std::string(label) + ": workerlet_worker_shutdown failed");
+    bool saw_exit = false;
+    for (int i = 0; i < 400 && !saw_exit; ++i) {
+        workerlet_result f = workerlet_worker_flush(sess->worker);
+        require(f == WORKERLET_OK || f == WORKERLET_WOULD_BLOCK || f == WORKERLET_CLOSED,
+                std::string(label) + ": flush failed during shutdown");
+        workerlet_event ev{};
+        ev.struct_size = sizeof(ev);
+        workerlet_result r = workerlet_worker_next_event(sess->worker, &ev);
+        if (r == WORKERLET_OK) {
+            if (ev.type == WORKERLET_EVENT_EXIT) {
+                saw_exit = true;
+                break;
+            }
+            if (ev.type == WORKERLET_EVENT_ERROR) {
+                std::string msg = (ev.payload.data && ev.payload.size)
+                                      ? std::string(reinterpret_cast<const char*>(ev.payload.data),
+                                                    ev.payload.size)
+                                      : "shutdown error";
+                fail(std::string(label) + ": unexpected error during graceful shutdown: " + msg);
+            }
+        } else if (r == WORKERLET_CLOSED) {
+            saw_exit = true;
+            break;
+        } else if (r == WORKERLET_WOULD_BLOCK) {
+            workerlet_pollfd pfd{};
+            pfd.fd = workerlet_worker_fd(sess->worker);
+            pfd.events = POLLIN;
+            workerlet::win32::workerlet_poll(&pfd, 1, 20);
+        } else {
+            fail(std::string(label) +
+                 ": next_event failed during shutdown: " + workerlet_result_string(r));
+        }
+    }
+    require(saw_exit, std::string(label) + ": timed out waiting for WORKERLET_EVENT_EXIT");
+    workerlet_worker_destroy(sess->worker);
+    sess->worker = nullptr;
+}
+
+void test_r07_cold_start_laziness_and_private_bridge(const char* worker_path) {
+    // 1. Prove a nodejs_compat Worker handling HTTP + Buffer + node:crypto + node:zlib +
+    // classic node:stream does NOT evaluate js/streams.js or urlpattern-polyfill until
+    // Web Streams / URLPattern are actually instantiated.
+    {
+        const std::string src = R"JS(
+            import crypto from 'node:crypto';
+            import zlib from 'node:zlib';
+            import stream from 'node:stream';
+
+            export default {
+                async fetch(req) {
+                    const u = new URL(req.url);
+                    if (u.pathname === '/node-only') {
+                        const urlPatDesc = Object.getOwnPropertyDescriptor(globalThis, 'URLPattern');
+                        const raw = Buffer.from('r07-cold-start-node-only-payload');
+                        const digest = crypto.createHash('sha256').update(raw).digest('hex');
+                        const gz = zlib.gzipSync(raw);
+                        const pt = new stream.PassThrough();
+                        const chunks = [];
+                        pt.on('data', (c) => chunks.push(c));
+                        pt.end(zlib.gunzipSync(gz));
+                        await new Promise((r) => pt.once('end', r));
+                        return new Response(JSON.stringify({
+                            ok: Buffer.concat(chunks).equals(raw) && digest.length === 64,
+                            urlPatIsWrapper:
+                                Boolean(urlPatDesc) &&
+                                typeof urlPatDesc.value === 'function' &&
+                                urlPatDesc.enumerable === false,
+                        }));
+                    }
+                    if (u.pathname === '/materialize-web') {
+                        const sw = process.getBuiltinModule('node:stream/web');
+                        const rs = new sw.ReadableStream({
+                            start(c) { c.enqueue('lazy-ok'); c.close(); },
+                        });
+                        const reader = rs.getReader();
+                        const step = await reader.read();
+                        const pat = new URLPattern({ pathname: '/items/:id' });
+                        const m = pat.exec('https://example.com/items/42');
+                        return new Response(JSON.stringify({
+                            val: step.value,
+                            id: m && m.pathname.groups.id,
+                        }));
+                    }
+                    return new Response('not-found', { status: 404 });
+                },
+            };
+        )JS";
+        WorkerSession sess;
+        spawn_worker(worker_path, src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     true, {}, &sess);
+        require(sess.ready, "R-07 worker 1 failed READY: " + sess.error);
+
+        auto [st1, b1] = sess.send_request(1, "GET", "http://local/node-only");
+        require(st1 == 200 && b1 == R"({"ok":true,"urlPatIsWrapper":true})",
+                "R-07 /node-only mismatch: " + b1);
+        const workerlet_memory_metrics before_web = request_worker_memory_metrics(sess.worker);
+
+        auto [st2, b2] = sess.send_request(2, "GET", "http://local/materialize-web");
+        require(st2 == 200 && b2 == R"({"val":"lazy-ok","id":"42"})",
+                "R-07 /materialize-web mismatch: " + b2);
+        const workerlet_memory_metrics after_web = request_worker_memory_metrics(sess.worker);
+
+        // Evaluating js/streams.js + urlpattern-polyfill on demand materializes dozens of JS
+        // functions that were strictly uninitialized during cold start and /node-only.
+        require(after_web.js_function_count > before_web.js_function_count + 25,
+                "R-07 expected js/streams.js + urlpattern-polyfill to stay lazy until first use "
+                "(before=" +
+                    std::to_string(before_web.js_function_count) +
+                    ", after=" + std::to_string(after_web.js_function_count) + ")");
+        graceful_shutdown_and_verify_clean_exit(&sess, "R-07-worker1");
+    }
+
+    // 2. PROTO-ISO-01 + R-07: Deleting globalThis.ReadableStream..CountQueuingStrategy and
+    // globalThis.URLPattern BEFORE first access does NOT break node:stream/web or node:url
+    // URLPattern because the one-time private bootBridge bypasses globalThis[name].
+    {
+        const std::string src = R"JS(
+            // Delete uninitialized JS_PROP_AUTOINIT globals at module top level before any read.
+            delete globalThis.ReadableStream;
+            delete globalThis.WritableStream;
+            delete globalThis.TransformStream;
+            delete globalThis.ByteLengthQueuingStrategy;
+            delete globalThis.CountQueuingStrategy;
+            delete globalThis.URLPattern;
+
+            import crypto from 'node:crypto';
+            import zlib from 'node:zlib';
+
+            export default {
+                async fetch(req) {
+                    const u = new URL(req.url);
+                    if (u.pathname === '/after-delete') {
+                        const crc = zlib.crc32(Buffer.from('abc'));
+                        const h = crypto.createHash('sha256').update('abc').digest('hex').slice(0, 8);
+                        const streamWeb = process.getBuiltinModule('node:stream/web');
+                        const urlMod = process.getBuiltinModule('node:url');
+
+                        const ts = new streamWeb.TransformStream();
+                        const writer = ts.writable.getWriter();
+                        const reader = ts.readable.getReader();
+                        writer.write('via-boot-bridge');
+                        writer.close();
+                        const r = await reader.read();
+
+                        const pat = new urlMod.URLPattern({ pathname: '/orgs/:org' });
+                        const execRes = pat.exec('https://example.com/orgs/capsid');
+
+                        return new Response(JSON.stringify({
+                            globalsDeleted:
+                                typeof globalThis.ReadableStream === 'undefined' &&
+                                typeof globalThis.URLPattern === 'undefined',
+                            crc,
+                            h,
+                            streamVal: r.value,
+                            org: execRes && execRes.pathname.groups.org,
+                        }));
+                    }
+                    return new Response('not-found', { status: 404 });
+                },
+            };
+        )JS";
+        WorkerSession sess;
+        spawn_worker(worker_path, src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     true, {}, &sess);
+        require(sess.ready, "R-07 worker 2 failed READY: " + sess.error);
+        auto [st, body] = sess.send_request(1, "GET", "http://local/after-delete");
+        require(
+            st == 200 &&
+                body ==
+                    R"({"globalsDeleted":true,"crc":891568578,"h":"ba7816bf","streamVal":"via-boot-bridge","org":"capsid"})",
+            "R-07 PROTO-ISO-01 post-delete lazy bridge failed: " + body);
+        graceful_shutdown_and_verify_clean_exit(&sess, "R-07-worker2");
+    }
+}
+
+void test_r05_unified_timing_scopes_and_console_isolation(const char* worker_path) {
+    auto send_and_collect_logs = [](WorkerSession& sess, uint64_t req_id, const char* url,
+                                    std::vector<std::string>* out_logs) -> std::string {
+        require(workerlet_worker_begin_bodyless_request(sess.worker, req_id, "GET", url, nullptr,
+                                                        0) == WORKERLET_OK,
+                "begin_bodyless_request failed");
+        uint16_t status = 0;
+        std::string body;
+        bool done = false;
+        for (int i = 0; i < 400 && !done; ++i) {
+            workerlet_result f = workerlet_worker_flush(sess.worker);
+            require(f == WORKERLET_OK || f == WORKERLET_WOULD_BLOCK, "flush failed");
+            workerlet_event ev{};
+            ev.struct_size = sizeof(ev);
+            workerlet_result r = workerlet_worker_next_event(sess.worker, &ev);
+            if (r == WORKERLET_OK) {
+                if (ev.type == WORKERLET_EVENT_LOG && ev.payload.data && ev.payload.size) {
+                    out_logs->emplace_back(reinterpret_cast<const char*>(ev.payload.data),
+                                           ev.payload.size);
+                } else if (ev.request_id == req_id) {
+                    if (ev.type == WORKERLET_EVENT_RESPONSE_HEAD) {
+                        status = static_cast<uint16_t>(ev.status);
+                        require(workerlet_worker_grant_response_credit(sess.worker, req_id,
+                                                                       65536u) == WORKERLET_OK,
+                                "grant_response_credit failed");
+                    } else if (ev.type == WORKERLET_EVENT_RESPONSE_BODY && ev.payload.data &&
+                               ev.payload.size) {
+                        body.append(reinterpret_cast<const char*>(ev.payload.data),
+                                    ev.payload.size);
+                    } else if (ev.type == WORKERLET_EVENT_RESPONSE_END) {
+                        done = true;
+                    } else if (ev.type == WORKERLET_EVENT_ERROR) {
+                        fail("R-05 request failed");
+                    }
+                }
+            } else if (r == WORKERLET_WOULD_BLOCK) {
+                workerlet_pollfd pfd{};
+                pfd.fd = workerlet_worker_fd(sess.worker);
+                pfd.events = POLLIN;
+                workerlet::win32::workerlet_poll(&pfd, 1, 20);
+            } else {
+                fail("R-05 next_event failed");
+            }
+        }
+        require(done && status == 200, "R-05 request did not complete 200");
+        return body;
+    };
+
+    // 1. Pure-Web bootstrap console (count / time / group) per-request isolation &
+    // nativePerformance.now() tamper immunity.
+    {
+        const std::string web_src = R"JS(
+            export default {
+                async fetch(req) {
+                    const u = new URL(req.url);
+                    if (u.pathname === '/req1') {
+                        console.log('plain1');
+                        console.count('hit');
+                        console.count('hit');
+                        console.group('grp1');
+                        console.log('indented1');
+                        const origNow = Performance.prototype.now;
+                        Performance.prototype.now = () => { throw new Error('tampered-now'); };
+                        try {
+                            console.time('t1');
+                            console.timeLog('t1', 'step');
+                        } finally {
+                            Performance.prototype.now = origNow;
+                        }
+                        // Intentionally leave grp1 open, hit=2, and t1 un-ended!
+                        return new Response('web-req1-ok');
+                    }
+                    if (u.pathname === '/req2') {
+                        console.log('plain2');
+                        console.count('hit');
+                        console.timeEnd('t1');
+                        return new Response('web-req2-ok');
+                    }
+                    return new Response('not-found', { status: 404 });
+                },
+            };
+        )JS";
+        WorkerSession web_sess;
+        spawn_worker(worker_path, web_src, WORKERLET_PROTOCOL_CAP_MODULE_WORKER, true, {},
+                     &web_sess);
+        require(web_sess.ready, "R-05 pure-web worker failed READY: " + web_sess.error);
+
+        std::vector<std::string> logs1;
+        require(send_and_collect_logs(web_sess, 1, "http://local/req1", &logs1) == "web-req1-ok",
+                "R-05 web req1 body mismatch");
+        bool saw_hit2 = false;
+        bool saw_indented = false;
+        bool saw_timelog = false;
+        for (const std::string& l : logs1) {
+            if (l.find("hit: 2") != std::string::npos)
+                saw_hit2 = true;
+            if (l.find("  indented1") != std::string::npos)
+                saw_indented = true;
+            if (l.find("  t1: ") != std::string::npos && l.find("ms step") != std::string::npos)
+                saw_timelog = true;
+        }
+        require(saw_hit2 && saw_indented && saw_timelog, "R-05 web req1 expected console logs");
+
+        std::vector<std::string> logs2;
+        require(send_and_collect_logs(web_sess, 2, "http://local/req2", &logs2) == "web-req2-ok",
+                "R-05 web req2 body mismatch");
+        bool saw_unindented_plain2 = false;
+        bool saw_reset_hit1 = false;
+        bool saw_missing_timer = false;
+        for (const std::string& l : logs2) {
+            if (l.find("plain2") != std::string::npos && l.find("  plain2") == std::string::npos)
+                saw_unindented_plain2 = true;
+            if (l.find("hit: 1") != std::string::npos)
+                saw_reset_hit1 = true;
+            if (l.find("timeEnd: No such timer: t1") != std::string::npos)
+                saw_missing_timer = true;
+        }
+        require(saw_unindented_plain2 && saw_reset_hit1 && saw_missing_timer,
+                "R-05 pure-web console state leaked across requests");
+        graceful_shutdown_and_verify_clean_exit(&web_sess, "R-05-web");
+    }
+
+    // 2. Unified timingScopes container sharing between globalThis.performance.mark (before
+    // node:perf_hooks loads) and node:perf_hooks, plus deterministic clearUserTimingScope purge.
+    {
+        const std::string node_src = R"JS(
+            let leakedObserverHits = 0;
+            export default {
+                async fetch(req) {
+                    const u = new URL(req.url);
+                    if (u.pathname === '/req1') {
+                        // Mark via bootstrap.js Performance BEFORE node:perf_hooks is ever loaded!
+                        globalThis.performance.mark('boot-mark', { startTime: 12.5 });
+                        const ph = process.getBuiltinModule('node:perf_hooks');
+                        const seenByNode = ph.performance.getEntriesByName('boot-mark', 'mark');
+
+                        const bufferedSeen = [];
+                        const obs = new ph.PerformanceObserver((list) => {
+                            for (const e of list.getEntries()) {
+                                bufferedSeen.push(e.name);
+                                if (e.name === 'req2-mark') leakedObserverHits++;
+                            }
+                        });
+                        obs.observe({ type: 'mark', buffered: true });
+                        ph.performance.mark('node-mark', { startTime: 25.0 });
+                        ph.performance.measure('boot-to-node', 'boot-mark', 'node-mark');
+                        await Promise.resolve();
+                        const measures = ph.performance.getEntriesByName('boot-to-node', 'measure');
+                        return new Response(JSON.stringify({
+                            seenPreLoad: seenByNode.length === 1 && seenByNode[0].startTime === 12.5,
+                            bufferedHasBoth:
+                                bufferedSeen.includes('boot-mark') &&
+                                bufferedSeen.includes('node-mark'),
+                            measureDuration: measures.length === 1 ? measures[0].duration : -1,
+                        }));
+                    }
+                    if (u.pathname === '/req2') {
+                        const entriesAtStart = performance.getEntries().length;
+                        performance.mark('req2-mark');
+                        await Promise.resolve();
+                        return new Response(JSON.stringify({
+                            entriesAtStart,
+                            afterMark: performance.getEntriesByType('mark').length,
+                            leakedObserverHits,
+                        }));
+                    }
+                    return new Response('not-found', { status: 404 });
+                },
+            };
+        )JS";
+        WorkerSession node_sess;
+        spawn_worker(worker_path, node_src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     true, {}, &node_sess);
+        require(node_sess.ready, "R-05 node worker failed READY: " + node_sess.error);
+        auto [st1, b1] = node_sess.send_request(1, "GET", "http://local/req1");
+        require(st1 == 200 &&
+                    b1 == R"({"seenPreLoad":true,"bufferedHasBoth":true,"measureDuration":12.5})",
+                "R-05 req1 perf_hooks sharing failed: " + b1);
+        auto [st2, b2] = node_sess.send_request(2, "GET", "http://local/req2");
+        require(st2 == 200 && b2 == R"({"entriesAtStart":0,"afterMark":1,"leakedObserverHits":0})",
+                "R-05 req2 perf_hooks purge failed: " + b2);
+        graceful_shutdown_and_verify_clean_exit(&node_sess, "R-05-node");
+    }
+}
+
+void test_r06_typedarray_detachment_boundary_hardening(const char* worker_path) {
+    const std::string src = R"JS(
+        import assert from 'node:assert/strict';
+        import crypto from 'node:crypto';
+        import zlib from 'node:zlib';
+
+        const rsaPair = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });
+        const ecdh = crypto.createECDH('prime256v1');
+        const ecdhPub = ecdh.generateKeys();
+
+        function makeVictim(len = 64) {
+            const ab = new ArrayBuffer(len);
+            const u8 = new Uint8Array(ab);
+            u8.fill(0x5a);
+            return {
+                ab,
+                u8,
+                detach() {
+                    try {
+                        structuredClone(ab, { transfer: [ab] });
+                    } catch {}
+                },
+            };
+        }
+
+        function expectCleanThrow(fn, label) {
+            let caught = false;
+            try {
+                fn();
+            } catch (e) {
+                caught = e instanceof Error;
+            }
+            assert.strictEqual(caught, true, 'expected clean throw for ' + label);
+        }
+
+        export default {
+            async fetch(req) {
+                const u = new URL(req.url);
+                if (u.pathname === '/detach') {
+                    // 1. zlib.crc32 malicious init valueOf()
+                    {
+                        const v = makeVictim(128);
+                        expectCleanThrow(
+                            () => zlib.crc32(v.u8, { valueOf() { v.detach(); return 0; } }),
+                            'zlib.crc32',
+                        );
+                    }
+                    // 2. zlib stream _processChunk malicious flushFlag valueOf()
+                    {
+                        const v = makeVictim(128);
+                        const gz = zlib.createGzip();
+                        expectCleanThrow(
+                            () => gz._processChunk(v.u8, {
+                                valueOf() { v.detach(); return zlib.constants.Z_FINISH; },
+                            }),
+                            'zlib._processChunk',
+                        );
+                    }
+                    // 3. crypto.pbkdf2Sync malicious iterations / digest
+                    {
+                        const v1 = makeVictim(32);
+                        const v2 = makeVictim(16);
+                        expectCleanThrow(
+                            () => crypto.pbkdf2Sync(
+                                v1.u8,
+                                v2.u8,
+                                { valueOf() { v1.detach(); v2.detach(); return 1; } },
+                                32,
+                                'sha256',
+                            ),
+                            'crypto.pbkdf2Sync-iterations',
+                        );
+                    }
+                    // 4. crypto.scryptSync malicious keylen & options.N
+                    {
+                        const v1 = makeVictim(32);
+                        const v2 = makeVictim(16);
+                        expectCleanThrow(
+                            () => crypto.scryptSync(
+                                v1.u8,
+                                v2.u8,
+                                { valueOf() { v1.detach(); v2.detach(); return 32; } },
+                            ),
+                            'crypto.scryptSync-keylen',
+                        );
+                        const v3 = makeVictim(32);
+                        const v4 = makeVictim(16);
+                        expectCleanThrow(
+                            () => crypto.scryptSync(v3.u8, v4.u8, 32, {
+                                N: { valueOf() { v3.detach(); v4.detach(); return 16; } },
+                            }),
+                            'crypto.scryptSync-N',
+                        );
+                    }
+                    // 5. crypto.hkdfSync malicious keylen
+                    {
+                        const v1 = makeVictim(32);
+                        const v2 = makeVictim(16);
+                        const v3 = makeVictim(16);
+                        expectCleanThrow(
+                            () => crypto.hkdfSync(
+                                'sha256',
+                                v1.u8,
+                                v2.u8,
+                                v3.u8,
+                                { valueOf() { v1.detach(); v2.detach(); v3.detach(); return 32; } },
+                            ),
+                            'crypto.hkdfSync',
+                        );
+                    }
+                    // 6. crypto.sign malicious padding valueOf() AND JWK getter
+                    {
+                        const v = makeVictim(64);
+                        expectCleanThrow(
+                            () => crypto.sign('sha256', v.u8, {
+                                key: rsaPair.privateKey,
+                                padding: {
+                                    valueOf() {
+                                        v.detach();
+                                        return crypto.constants.RSA_PKCS1_PSS_PADDING;
+                                    },
+                                },
+                                saltLength: 32,
+                            }),
+                            'crypto.sign-padding',
+                        );
+                        const vJwk = makeVictim(64);
+                        expectCleanThrow(
+                            () => crypto.sign('sha256', vJwk.u8, {
+                                format: 'jwk',
+                                key: { get kty() { vJwk.detach(); return 'RSA'; } },
+                            }),
+                            'crypto.sign-jwk',
+                        );
+                    }
+                    // 7. crypto.verify malicious padding valueOf() detaching BOTH data and signature
+                    {
+                        const vData = makeVictim(64);
+                        const vSig = makeVictim(128);
+                        expectCleanThrow(
+                            () => crypto.verify(
+                                'sha256',
+                                vData.u8,
+                                {
+                                    key: rsaPair.publicKey,
+                                    padding: {
+                                        valueOf() {
+                                            vData.detach();
+                                            vSig.detach();
+                                            return crypto.constants.RSA_PKCS1_PSS_PADDING;
+                                        },
+                                    },
+                                },
+                                vSig.u8,
+                            ),
+                            'crypto.verify-padding',
+                        );
+                    }
+                    // 8. crypto.ECDH.convertKey malicious curve toString()
+                    {
+                        const ab = ecdhPub.buffer.slice(
+                            ecdhPub.byteOffset,
+                            ecdhPub.byteOffset + ecdhPub.byteLength,
+                        );
+                        const u8 = new Uint8Array(ab);
+                        expectCleanThrow(
+                            () => crypto.ECDH.convertKey(
+                                u8,
+                                {
+                                    toString() {
+                                        structuredClone(ab, { transfer: [ab] });
+                                        return 'prime256v1';
+                                    },
+                                },
+                                undefined,
+                                'compressed',
+                            ),
+                            'ECDH.convertKey',
+                        );
+                    }
+                    return new Response('detach-all-clean');
+                }
+                if (u.pathname === '/healthy') {
+                    const crc = zlib.crc32(Buffer.from('hello'));
+                    const dk = crypto.scryptSync('p', 's', 16, { N: 16, r: 1, p: 1 });
+                    const sig = crypto.sign('sha256', Buffer.from('msg'), rsaPair.privateKey);
+                    const ok = crypto.verify('sha256', Buffer.from('msg'), rsaPair.publicKey, sig);
+                    return new Response(JSON.stringify({
+                        crcOk: crc === 907060870,
+                        dkLen: dk.length,
+                        sigOk: ok,
+                    }));
+                }
+                return new Response('not-found', { status: 404 });
+            },
+        };
+    )JS";
+
+    WorkerSession sess;
+    spawn_worker(worker_path, src,
+                 WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT, true,
+                 {}, &sess);
+    require(sess.ready, "R-06 worker failed READY: " + sess.error);
+    auto [st1, b1] = sess.send_request(1, "GET", "http://local/detach");
+    require(st1 == 200 && b1 == "detach-all-clean", "R-06 /detach failed: " + b1);
+    auto [st2, b2] = sess.send_request(2, "GET", "http://local/healthy");
+    require(st2 == 200 && b2 == R"({"crcOk":true,"dkLen":16,"sigOk":true})",
+            "R-06 /healthy follow-up failed: " + b2);
+    graceful_shutdown_and_verify_clean_exit(&sess, "R-06");
+}
+
+void test_r09_websocket_101_nodejs_compat_lifecycle(const char* worker_path) {
+    const std::string src = R"JS(
+        import async_hooks, { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
+
+        const als = new AsyncLocalStorage();
+        let wsAsyncRes = null;
+        let wsHookInits = 0;
+        let wsHookBefores = 0;
+        let wsHookAfters = 0;
+        let wsClosedCount = 0;
+        let wsKeepTimer = null;
+        let wsTimerHits = 0;
+
+        export default {
+            async fetch(request) {
+                const url = new URL(request.url);
+                if (url.pathname === '/ws') {
+                    process.env.WS_SESSION = 'ws-session-1';
+                    const hook = async_hooks.createHook({
+                        init() { wsHookInits++; },
+                        before() { wsHookBefores++; },
+                        after() { wsHookAfters++; },
+                    });
+                    hook.enable();
+
+                    const unrefTimer = setTimeout(() => {}, 60000);
+                    unrefTimer.unref();
+
+                    wsKeepTimer = setTimeout(() => { wsTimerHits++; }, 5);
+
+                    const [client, server] = Object.values(new WebSocketPair());
+                    server.accept();
+
+                    als.run('ws-als-origin', () => {
+                        wsAsyncRes = new AsyncResource('WsSessionResource');
+                        server.addEventListener('message', async (ev) => {
+                            const frameNo = String(ev.data);
+                            const prevFrame = process.env.WS_FRAME || 'none';
+                            process.env.WS_FRAME = frameNo;
+                            wsKeepTimer.refresh();
+
+                            const immStore = await als.run('frame-als-' + frameNo, () =>
+                                new Promise((resolve) => {
+                                    setImmediate(() => resolve(als.getStore()));
+                                }),
+                            );
+                            await new Promise((resolve) => setTimeout(resolve, 8));
+                            let resourceStore = 'unset';
+                            wsAsyncRes.runInAsyncScope(() => {
+                                resourceStore = als.getStore();
+                            });
+
+                            server.send(JSON.stringify({
+                                frameNo,
+                                prevFrame,
+                                wsSession: process.env.WS_SESSION,
+                                baseEnv: process.env.BASE_TOKEN,
+                                httpLeak: process.env.HTTP_CONCURRENT || null,
+                                immStore,
+                                resourceStore,
+                                timerHits: wsTimerHits,
+                                hookActive: wsHookInits > 0 && wsHookBefores > 0 && wsHookAfters > 0,
+                                unrefOk: unrefTimer.hasRef() === false,
+                            }));
+                        });
+                        server.addEventListener('close', () => {
+                            wsClosedCount++;
+                            clearTimeout(wsKeepTimer);
+                        });
+                    });
+
+                    return new Response(null, { status: 101, webSocket: client });
+                }
+
+                if (url.pathname === '/http-concurrent') {
+                    const savedInits = wsHookInits;
+                    process.env.HTTP_CONCURRENT = 'isolated-http';
+                    await Promise.resolve();
+                    await new Promise((r) => setImmediate(r));
+                    return new Response(JSON.stringify({
+                        wsSessionInHttp: process.env.WS_SESSION || null,
+                        wsFrameInHttp: process.env.WS_FRAME || null,
+                        baseEnv: process.env.BASE_TOKEN,
+                        hookDeltaInHttp: wsHookInits - savedInits,
+                    }));
+                }
+
+                if (url.pathname === '/after-close') {
+                    const savedInits = wsHookInits;
+                    await Promise.resolve();
+                    let postCloseStore = 'unset';
+                    if (wsAsyncRes) {
+                        wsAsyncRes.runInAsyncScope(() => {
+                            postCloseStore = als.getStore();
+                        });
+                    }
+                    return new Response(JSON.stringify({
+                        wsClosedCount,
+                        postCloseStore: postCloseStore === undefined ? 'reclaimed' : String(postCloseStore),
+                        hookDeltaAfterClose: wsHookInits - savedInits,
+                        wsSessionAfterClose: process.env.WS_SESSION || null,
+                    }));
+                }
+
+                return new Response('not-found', { status: 404 });
+            },
+        };
+    )JS";
+
+    const uint32_t ws_caps =
+        WORKERLET_PROTOCOL_CAP_DUPLEX_CHANNEL | WORKERLET_PROTOCOL_CAP_UPGRADE |
+        WORKERLET_PROTOCOL_CAP_CHANNEL_LAYOUT_A2 | WORKERLET_PROTOCOL_CAP_CHANNEL_CONFIRM |
+        WORKERLET_PROTOCOL_CAP_CHANNEL_CLOSE_FINAL | WORKERLET_PROTOCOL_CAP_MODULE_WORKER |
+        WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT;
+
+    WorkerSession sess;
+    spawn_worker(worker_path, src, ws_caps, true, {{"BASE_TOKEN", "base-ok"}}, &sess);
+    require(sess.ready, "R-09 WS worker failed READY: " + sess.error);
+
+    // Begin WebSocket 101 upgrade on request_id=1, channel_id=1.
+    const uint32_t kChannelId = 1;
+    require(workerlet_worker_upgrade_begin(sess.worker, 1, kChannelId, 65536) == WORKERLET_OK,
+            "R-09 workerlet_worker_upgrade_begin failed");
+    workerlet_header ws_headers[2] = {
+        {{reinterpret_cast<const uint8_t*>("Upgrade"), 7},
+         {reinterpret_cast<const uint8_t*>("websocket"), 9}},
+        {{reinterpret_cast<const uint8_t*>("Connection"), 10},
+         {reinterpret_cast<const uint8_t*>("Upgrade"), 7}},
+    };
+    require(workerlet_worker_begin_bodyless_request(sess.worker, 1, "GET", "http://local/ws",
+                                                    ws_headers, 2) == WORKERLET_OK,
+            "R-09 begin_bodyless_request upgrade failed");
+
+    bool upgraded = false;
+    for (int i = 0; i < 400 && !upgraded; ++i) {
+        workerlet_result f = workerlet_worker_flush(sess.worker);
+        require(f == WORKERLET_OK || f == WORKERLET_WOULD_BLOCK, "R-09 flush failed");
+        workerlet_event ev{};
+        ev.struct_size = sizeof(ev);
+        workerlet_result r = workerlet_worker_next_event(sess.worker, &ev);
+        if (r == WORKERLET_OK) {
+            if (ev.type == WORKERLET_EVENT_RESPONSE_HEAD && ev.request_id == 1) {
+                require(ev.status == 101 &&
+                            (ev.flags & WORKERLET_RESPONSE_HEAD_FLAG_UPGRADE) != 0 &&
+                            ev.credit == kChannelId,
+                        "R-09 expected 101 upgrade response head");
+                upgraded = true;
+                require(workerlet_worker_channel_grant(sess.worker, kChannelId, 256u * 1024u) ==
+                            WORKERLET_OK,
+                        "R-09 channel_grant failed");
+            } else if (ev.type == WORKERLET_EVENT_ERROR || ev.type == WORKERLET_EVENT_EXIT) {
+                fail("R-09 unexpected error/exit during upgrade");
+            }
+        } else if (r == WORKERLET_WOULD_BLOCK) {
+            workerlet_pollfd pfd{};
+            pfd.fd = workerlet_worker_fd(sess.worker);
+            pfd.events = POLLIN;
+            workerlet::win32::workerlet_poll(&pfd, 1, 20);
+        } else {
+            fail("R-09 next_event failed during upgrade");
+        }
+    }
+    require(upgraded, "R-09 WebSocket upgrade did not commit");
+
+    auto exchange_ws_text_frame = [&](const std::string& msg) -> std::string {
+        require(workerlet_worker_channel_send(
+                    sess.worker, kChannelId, reinterpret_cast<const uint8_t*>(msg.data()),
+                    msg.size(),
+                    WORKERLET_CHANNEL_FLAG_START | WORKERLET_CHANNEL_FLAG_END |
+                        WORKERLET_CHANNEL_FLAG_TEXT) == WORKERLET_OK,
+                "R-09 channel_send failed");
+        std::string reply;
+        bool complete = false;
+        for (int i = 0; i < 400 && !complete; ++i) {
+            workerlet_result f = workerlet_worker_flush(sess.worker);
+            require(f == WORKERLET_OK || f == WORKERLET_WOULD_BLOCK, "R-09 flush failed");
+            workerlet_event ev{};
+            ev.struct_size = sizeof(ev);
+            workerlet_result r = workerlet_worker_next_event(sess.worker, &ev);
+            if (r == WORKERLET_OK) {
+                if (ev.type == WORKERLET_EVENT_CHANNEL_DATA) {
+                    workerlet_channel_event cev{};
+                    workerlet_channel_event_init(&cev);
+                    require(workerlet_channel_event_decode(&ev, &cev, sizeof(cev)) == WORKERLET_OK,
+                            "R-09 decode data failed");
+                    if (cev.channel_id == kChannelId && cev.message.data && cev.message.size) {
+                        reply.append(reinterpret_cast<const char*>(cev.message.data),
+                                     cev.message.size);
+                    }
+                    if ((ev.flags & WORKERLET_CHANNEL_FLAG_END) != 0) {
+                        complete = true;
+                    }
+                } else if (ev.type == WORKERLET_EVENT_ERROR || ev.type == WORKERLET_EVENT_EXIT) {
+                    fail("R-09 unexpected error/exit during WS frame");
+                }
+            } else if (r == WORKERLET_WOULD_BLOCK) {
+                workerlet_pollfd pfd{};
+                pfd.fd = workerlet_worker_fd(sess.worker);
+                pfd.events = POLLIN;
+                workerlet::win32::workerlet_poll(&pfd, 1, 20);
+            } else {
+                fail("R-09 next_event failed during WS frame");
+            }
+        }
+        require(complete, "R-09 timed out waiting for WS reply frame");
+        return reply;
+    };
+
+    // Frame 1
+    const std::string f1 = exchange_ws_text_frame("f1");
+    for (const char* k :
+         {"\"frameNo\":\"f1\"", "\"prevFrame\":\"none\"", "\"wsSession\":\"ws-session-1\"",
+          "\"baseEnv\":\"base-ok\"", "\"httpLeak\":null", "\"immStore\":\"frame-als-f1\"",
+          "\"resourceStore\":\"ws-als-origin\"", "\"hookActive\":true", "\"unrefOk\":true"}) {
+        require(f1.find(k) != std::string::npos,
+                std::string("R-09 frame 1 missing ") + k + " in " + f1);
+    }
+
+    // Concurrent HTTP request while WS 1 is open!
+    auto [st_http, b_http] = sess.send_request(2, "GET", "http://local/http-concurrent");
+    require(
+        st_http == 200 &&
+            b_http ==
+                R"({"wsSessionInHttp":null,"wsFrameInHttp":null,"baseEnv":"base-ok","hookDeltaInHttp":0})",
+        "R-09 concurrent HTTP request saw WS state: " + b_http);
+
+    // Frames 2 and 3 (3+ WS frames total!)
+    const std::string f2 = exchange_ws_text_frame("f2");
+    for (const char* k :
+         {"\"frameNo\":\"f2\"", "\"prevFrame\":\"f1\"", "\"wsSession\":\"ws-session-1\"",
+          "\"httpLeak\":null", "\"immStore\":\"frame-als-f2\"",
+          "\"resourceStore\":\"ws-als-origin\"", "\"hookActive\":true"}) {
+        require(f2.find(k) != std::string::npos,
+                std::string("R-09 frame 2 missing ") + k + " in " + f2);
+    }
+    const std::string f3 = exchange_ws_text_frame("f3");
+    for (const char* k :
+         {"\"frameNo\":\"f3\"", "\"prevFrame\":\"f2\"", "\"wsSession\":\"ws-session-1\"",
+          "\"httpLeak\":null", "\"immStore\":\"frame-als-f3\"",
+          "\"resourceStore\":\"ws-als-origin\"", "\"timerHits\":3", "\"hookActive\":true"}) {
+        require(f3.find(k) != std::string::npos,
+                std::string("R-09 frame 3 missing ") + k + " in " + f3);
+    }
+
+    // Close WebSocket cleanly and wait for worker's matching CHANNEL_CLOSE frame.
+    require(workerlet_worker_channel_close(sess.worker, kChannelId, 1000, "done") == WORKERLET_OK,
+            "R-09 channel_close failed");
+    bool saw_ws_close = false;
+    for (int i = 0; i < 400 && !saw_ws_close; ++i) {
+        workerlet_result f = workerlet_worker_flush(sess.worker);
+        require(f == WORKERLET_OK || f == WORKERLET_WOULD_BLOCK, "R-09 flush failed on close");
+        workerlet_event ev{};
+        ev.struct_size = sizeof(ev);
+        workerlet_result r = workerlet_worker_next_event(sess.worker, &ev);
+        if (r == WORKERLET_OK) {
+            if (ev.type == WORKERLET_EVENT_CHANNEL_CLOSE) {
+                saw_ws_close = true;
+            } else if (ev.type == WORKERLET_EVENT_ERROR || ev.type == WORKERLET_EVENT_EXIT) {
+                fail("R-09 unexpected error/exit on WS close");
+            }
+        } else if (r == WORKERLET_WOULD_BLOCK) {
+            workerlet_pollfd pfd{};
+            pfd.fd = workerlet_worker_fd(sess.worker);
+            pfd.events = POLLIN;
+            workerlet::win32::workerlet_poll(&pfd, 1, 20);
+        } else {
+            fail("R-09 next_event failed on WS close");
+        }
+    }
+    require(saw_ws_close, "R-09 timed out waiting for worker CHANNEL_CLOSE");
+
+    // Allow close event microtask turn to settle, then verify I/O origin state was reclaimed.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    auto [st_after, b_after] = sess.send_request(3, "GET", "http://local/after-close");
+    require(
+        st_after == 200 &&
+            b_after ==
+                R"({"wsClosedCount":1,"postCloseStore":"reclaimed","hookDeltaAfterClose":0,"wsSessionAfterClose":null})",
+        "R-09 WS origin state was not reclaimed on close: " + b_after);
+
+    graceful_shutdown_and_verify_clean_exit(&sess, "R-09");
+}
+
+void test_tc05_cross_feature_contracts(const char* worker_path) {
+    // ---- TC-05.1: nodejs_compat + service_worker_syntax combined ----
+    {
+        const uint32_t combined_caps = WORKERLET_PROTOCOL_CAP_MODULE_WORKER |
+                                       WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT |
+                                       WORKERLET_PROTOCOL_CAP_SERVICE_WORKER;
+        const std::string binding_src = R"JS(
+            export default function createBinding() {
+                return {
+                    async echo(v) { return 'kv:' + String(v); },
+                };
+            }
+        )JS";
+        const std::string noop_sw =
+            "addEventListener('fetch', (e) => e.respondWith(new Response('x')));";
+
+        // Global collision with nodejs_compat globals ("Buffer" and "process") MUST fail closed.
+        for (const char* bad_name : {"Buffer", "process"}) {
+            WorkerSession col_sess;
+            spawn_worker_with_binding(worker_path, "kv", bad_name, binding_src, noop_sw,
+                                      combined_caps, &col_sess);
+            require(!col_sess.ready && col_sess.failed &&
+                        col_sess.error.find("collides") != std::string::npos,
+                    std::string("TC-05.1 collision with ") + bad_name +
+                        " must fail closed: " + col_sess.error);
+        }
+
+        // Valid Binding facade + FetchEvent.waitUntil + ALS + process.env isolation +
+        // PROTO-ISO-01 delete globalThis.DOMException immunity.
+        const std::string combined_user_src = R"JS(
+            import { AsyncLocalStorage } from 'node:async_hooks';
+            const als = new AsyncLocalStorage();
+            let tailCompletedTag = 'none';
+
+            addEventListener('fetch', (event) => {
+                const u = new URL(event.request.url);
+                const tag = u.searchParams.get('tag') || 'default';
+
+                // PROTO-ISO-01: Delete globalThis.DOMException and verify duplicate respondWith
+                // still throws an instance of the startup-captured DOMException!
+                const SavedDOMException = globalThis.DOMException;
+                delete globalThis.DOMException;
+
+                const hadPrevEnv = process.env.SW_REQ_TAG || null;
+                process.env.SW_REQ_TAG = tag;
+
+                event.respondWith(
+                    als.run('als-' + tag, async () => {
+                        await new Promise((r) => setImmediate(r));
+                        const kvReply = await globalThis.KV.echo(Buffer.from(tag).toString('utf8'));
+                        const storeAfterRpc = als.getStore();
+                        event.waitUntil(
+                            new Promise((resolve) => {
+                                setTimeout(() => {
+                                    tailCompletedTag = tag + ':' + als.getStore();
+                                    resolve();
+                                }, 15);
+                            }),
+                        );
+                        return new Response(JSON.stringify({
+                            hadPrevEnv,
+                            curEnv: process.env.SW_REQ_TAG,
+                            kvReply,
+                            storeAfterRpc,
+                            prevTail: tailCompletedTag,
+                        }));
+                    }),
+                );
+
+                let dupName = '';
+                let dupIsIntrinsic = false;
+                try {
+                    event.respondWith(new Response('dup'));
+                } catch (e) {
+                    dupName = e && e.name;
+                    dupIsIntrinsic = SavedDOMException ? (e instanceof SavedDOMException) : true;
+                } finally {
+                    if (SavedDOMException) globalThis.DOMException = SavedDOMException;
+                }
+                if (dupName !== 'InvalidStateError' || !dupIsIntrinsic) {
+                    throw new Error('PROTO-ISO-01 FetchEvent DOMException mismatch: ' + dupName);
+                }
+            });
+        )JS";
+
+        WorkerSession ok_sess;
+        spawn_worker_with_binding(worker_path, "kv", "KV", binding_src, combined_user_src,
+                                  combined_caps, &ok_sess);
+        require(ok_sess.ready, "TC-05.1 combined worker failed READY: " + ok_sess.error);
+
+        auto [st1, b1] = ok_sess.send_request(1, "GET", "http://local/sw?tag=r1");
+        require(
+            st1 == 200 &&
+                b1 ==
+                    R"({"hadPrevEnv":null,"curEnv":"r1","kvReply":"kv:r1","storeAfterRpc":"als-r1","prevTail":"none"})",
+            "TC-05.1 req1 mismatch: " + b1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        auto [st2, b2] = ok_sess.send_request(2, "GET", "http://local/sw?tag=r2");
+        require(
+            st2 == 200 &&
+                b2 ==
+                    R"({"hadPrevEnv":null,"curEnv":"r2","kvReply":"kv:r2","storeAfterRpc":"als-r2","prevTail":"r1:als-r1"})",
+            "TC-05.1 req2 mismatch: " + b2);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        graceful_shutdown_and_verify_clean_exit(&ok_sess, "TC-05.1");
+    }
+
+    // ---- TC-05.2: nodejs_compat (ALS + createHook + node:zlib stream + async crypto.scrypt)
+    //               + mid-flight workerlet_worker_cancel + subsequent healthy request ----
+    {
+        const std::string cancel_src = R"JS(
+            import async_hooks, { AsyncLocalStorage } from 'node:async_hooks';
+            import crypto from 'node:crypto';
+            import zlib from 'node:zlib';
+
+            const als = new AsyncLocalStorage();
+            let req1HookEvents = 0;
+
+            export default {
+                async fetch(req) {
+                    const u = new URL(req.url);
+                    if (u.pathname === '/cancel-me') {
+                        process.env.CANCELLED_ENV = 'must-not-leak';
+                        const hook = async_hooks.createHook({
+                            init() { req1HookEvents++; },
+                            before() { req1HookEvents++; },
+                            after() { req1HookEvents++; },
+                        });
+                        hook.enable();
+
+                        return als.run('cancelled-store', async () => {
+                            const gz = zlib.createGzip();
+                            const gzChunks = [];
+                            gz.on('data', (c) => gzChunks.push(c));
+                            gz.write(Buffer.from('streaming-before-cancel'));
+
+                            // Launch async KDF in libuv threadpool + signal host via log that
+                            // mid-flight work is active, then park on a timer until cancelled.
+                            crypto.scrypt('password', 'salt', 32, { N: 1024, r: 8, p: 1 }, () => {});
+                            console.log('READY_FOR_MIDFLIGHT_CANCEL');
+                            await new Promise((resolve) => setTimeout(resolve, 5000));
+                            return new Response('should-be-cancelled');
+                        });
+                    }
+
+                    if (u.pathname === '/healthy-after-cancel') {
+                        const savedHooks = req1HookEvents;
+                        const res = await als.run('healthy-store', async () => {
+                            const dk = await new Promise((resolve, reject) => {
+                                crypto.scrypt('p2', 's2', 16, { N: 16, r: 1, p: 1 }, (err, key) =>
+                                    err ? reject(err) : resolve(key),
+                                );
+                            });
+                            const gz = zlib.gzipSync(dk);
+                            return {
+                                store: als.getStore(),
+                                roundTrip: zlib.gunzipSync(gz).equals(dk),
+                                leakedEnv: process.env.CANCELLED_ENV || null,
+                            };
+                        });
+                        return new Response(JSON.stringify({
+                            ...res,
+                            hookDelta: req1HookEvents - savedHooks,
+                        }));
+                    }
+                    return new Response('not-found', { status: 404 });
+                },
+            };
+        )JS";
+
+        WorkerSession sess;
+        spawn_worker(worker_path, cancel_src,
+                     WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT,
+                     true, {}, &sess);
+        require(sess.ready, "TC-05.2 worker failed READY: " + sess.error);
+
+        require(workerlet_worker_begin_bodyless_request(
+                    sess.worker, 1, "GET", "http://local/cancel-me", nullptr, 0) == WORKERLET_OK,
+                "TC-05.2 begin req1 failed");
+        bool saw_midflight = false;
+        for (int i = 0; i < 400 && !saw_midflight; ++i) {
+            workerlet_result f = workerlet_worker_flush(sess.worker);
+            require(f == WORKERLET_OK || f == WORKERLET_WOULD_BLOCK, "TC-05.2 flush failed");
+            workerlet_event ev{};
+            ev.struct_size = sizeof(ev);
+            workerlet_result r = workerlet_worker_next_event(sess.worker, &ev);
+            if (r == WORKERLET_OK) {
+                if (ev.type == WORKERLET_EVENT_LOG && ev.payload.data && ev.payload.size) {
+                    std::string log_msg(reinterpret_cast<const char*>(ev.payload.data),
+                                        ev.payload.size);
+                    if (log_msg.find("READY_FOR_MIDFLIGHT_CANCEL") != std::string::npos) {
+                        saw_midflight = true;
+                    }
+                } else if (ev.type == WORKERLET_EVENT_EXIT || ev.type == WORKERLET_EVENT_ERROR) {
+                    fail("TC-05.2 unexpected exit/error before cancel");
+                }
+            } else if (r == WORKERLET_WOULD_BLOCK) {
+                workerlet_pollfd pfd{};
+                pfd.fd = workerlet_worker_fd(sess.worker);
+                pfd.events = POLLIN;
+                workerlet::win32::workerlet_poll(&pfd, 1, 20);
+            }
+        }
+        require(saw_midflight, "TC-05.2 did not reach mid-flight marker");
+
+        require(workerlet_worker_cancel(sess.worker, 1) == WORKERLET_OK,
+                "TC-05.2 workerlet_worker_cancel failed");
+        require(workerlet_worker_flush(sess.worker) == WORKERLET_OK ||
+                    workerlet_worker_flush(sess.worker) == WORKERLET_WOULD_BLOCK,
+                "TC-05.2 flush cancel failed");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+
+        auto [st2, b2] = sess.send_request(2, "GET", "http://local/healthy-after-cancel");
+        require(
+            st2 == 200 &&
+                b2 ==
+                    R"({"store":"healthy-store","roundTrip":true,"leakedEnv":null,"hookDelta":0})",
+            "TC-05.2 post-cancel request failed: " + b2);
+        graceful_shutdown_and_verify_clean_exit(&sess, "TC-05.2");
+    }
+
+    // ---- TC-05.3: WAMR WebAssembly.Memory.grow(1) + Buffer.from(memory.buffer) detach safety ----
+    {
+        const std::string wasm_src = R"JS(
+            export default {
+                async fetch() {
+                    // 1. Direct WebAssembly.Memory.prototype.grow(1)
+                    const mem = new WebAssembly.Memory({ initial: 1, maximum: 3 });
+                    const oldBuf = Buffer.from(mem.buffer);
+                    const oldSlice = oldBuf.subarray(0, 16);
+                    oldBuf[0] = 0xde;
+                    oldBuf[1] = 0xad;
+                    oldBuf[2] = 0xbe;
+                    oldBuf[3] = 0xef;
+                    const prevPages = mem.grow(1);
+
+                    const jsGrowDetached =
+                        prevPages === 1 &&
+                        oldBuf.length === 0 &&
+                        oldBuf.byteLength === 0 &&
+                        oldBuf.buffer.byteLength === 0 &&
+                        oldSlice.length === 0 &&
+                        oldBuf[0] === undefined &&
+                        oldBuf.toString('hex') === '';
+
+                    const newBuf = Buffer.from(mem.buffer);
+                    const jsGrowDataPreserved =
+                        newBuf.byteLength === 131072 &&
+                        newBuf.subarray(0, 4).toString('hex') === 'deadbeef';
+
+                    // 2. WAMR-instantiated Wasm module executing (memory.grow (i32.const 1))
+                    //    (module
+                    //      (memory (export "mem") 1 3)
+                    //      (func (export "growOne") (result i32) (memory.grow (i32.const 1))))
+                    const wasmBytes = new Uint8Array([
+                        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+                        0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,
+                        0x03, 0x02, 0x01, 0x00,
+                        0x05, 0x04, 0x01, 0x01, 0x01, 0x03,
+                        0x07, 0x11, 0x02,
+                        0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
+                        0x07, 0x67, 0x72, 0x6f, 0x77, 0x4f, 0x6e, 0x65, 0x00, 0x00,
+                        0x0a, 0x08, 0x01, 0x06, 0x00, 0x41, 0x01, 0x40, 0x00, 0x0b,
+                    ]);
+                    const { instance } = await WebAssembly.instantiate(wasmBytes);
+                    const wMem = instance.exports.mem;
+                    const wOldBuf = Buffer.from(wMem.buffer);
+                    wOldBuf[0] = 0xca;
+                    wOldBuf[1] = 0xfe;
+                    const wPrevPages = instance.exports.growOne();
+                    // Access wMem.buffer after Wasm memory.grow so wrapper observes new backing store.
+                    const wNewAb = wMem.buffer;
+                    const wNewBuf = Buffer.from(wNewAb);
+                    const wasmGrowOk =
+                        wPrevPages === 1 &&
+                        wNewBuf.byteLength === 131072 &&
+                        wNewBuf.subarray(0, 2).toString('hex') === 'cafe' &&
+                        wOldBuf.length === 0 &&
+                        wOldBuf.byteLength === 0 &&
+                        wOldBuf[0] === undefined;
+
+                    return new Response(JSON.stringify({
+                        jsGrowDetached,
+                        jsGrowDataPreserved,
+                        wasmGrowOk,
+                    }));
+                },
+            };
+        )JS";
+
+        workerlet_worker_config cfg{};
+        workerlet_worker_config_init(&cfg);
+        cfg.worker_path = worker_path;
+        cfg.strict_sandbox = 1;
+        cfg.request_timeout_ms = 10000;
+
+        workerlet_permission_rule wasm_rule{};
+        workerlet_permission_rule_init(&wasm_rule);
+        wasm_rule.action = WORKERLET_PERMISSION_ALLOW;
+        wasm_rule.permission = WORKERLET_PERMISSION_ENGINE;
+        wasm_rule.resource = "wasm";
+        wasm_rule.rule_id = 1;
+
+        workerlet_capability_policy cap{};
+        workerlet_capability_policy_init(&cap);
+        cap.rules = &wasm_rule;
+        cap.rule_count = 1;
+        cfg.capability_policy = &cap;
+
+        workerlet_protocol_options opts{};
+        require(workerlet_protocol_options_init(&opts, sizeof(opts)) == WORKERLET_OK, "init opts");
+        opts.descriptor_version = WORKERLET_PROTOCOL_DESCRIPTOR_VERSION_2;
+        opts.capabilities =
+            WORKERLET_PROTOCOL_CAP_MODULE_WORKER | WORKERLET_PROTOCOL_CAP_NODEJS_COMPAT;
+        workerlet_module_worker_options mw{};
+        mw.struct_size = sizeof(mw);
+        mw.version = WORKERLET_MODULE_WORKER_OPTIONS_VERSION;
+        mw.tail_timeout_ms = 2000;
+        mw.max_active_tails = 8;
+        opts.module_worker = &mw;
+
+        WorkerSession sess;
+        require(workerlet_worker_spawn_ex(&cfg, &opts, &sess.worker) == WORKERLET_OK,
+                "TC-05.3 spawn failed");
+        require(workerlet_worker_load_bundle_named(
+                    sess.worker, reinterpret_cast<const uint8_t*>(wasm_src.data()), wasm_src.size(),
+                    "wasm-buffer-detach.js") == WORKERLET_OK,
+                "TC-05.3 load_bundle failed");
+        sess.pump_until_ready();
+        require(sess.ready, "TC-05.3 wasm worker failed READY: " + sess.error);
+
+        auto [st, body] = sess.send_request(1, "GET", "http://local/");
+        require(st == 200 &&
+                    body ==
+                        R"({"jsGrowDetached":true,"jsGrowDataPreserved":true,"wasmGrowOk":true})",
+                "TC-05.3 WAMR memory.grow Buffer detach safety mismatch: " + body);
+        graceful_shutdown_and_verify_clean_exit(&sess, "TC-05.3");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -3119,6 +4350,11 @@ int main(int argc, char** argv) {
     test_pr32_adversarial_security_and_parity_contracts(worker_path);
     test_pr32_r2_adversarial_regressions(worker_path);
     test_lazy_slice_isolation_and_zlib_oneshot_fast_path(worker_path);
+    test_r07_cold_start_laziness_and_private_bridge(worker_path);
+    test_r05_unified_timing_scopes_and_console_isolation(worker_path);
+    test_r06_typedarray_detachment_boundary_hardening(worker_path);
+    test_r09_websocket_101_nodejs_compat_lifecycle(worker_path);
+    test_tc05_cross_feature_contracts(worker_path);
     std::cout << "PASS" << std::endl;
     return 0;
 }

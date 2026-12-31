@@ -2,15 +2,42 @@
 #include "host/websocket_dialer.h"
 #include "host/channel_ledger.h"
 #include "helpers/host_ws_peer.h"
+#include <openssl/bio.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
+#include <openssl/x509_vfy.h>
+#include <openssl/x509v3.h>
 #include <atomic>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <vector>
 #ifdef _WIN32
 #include <mstcpip.h>
+#ifdef X509_NAME
+#undef X509_NAME
 #endif
-#ifdef __linux__
-#include <filesystem>
+#ifdef X509_EXTENSIONS
+#undef X509_EXTENSIONS
+#endif
+#ifdef X509_CERT_PAIR
+#undef X509_CERT_PAIR
+#endif
+#ifdef PKCS7_SIGNER_INFO
+#undef PKCS7_SIGNER_INFO
+#endif
+#ifdef OCSP_REQUEST
+#undef OCSP_REQUEST
+#endif
+#ifdef OCSP_RESPONSE
+#undef OCSP_RESPONSE
+#endif
 #endif
 
 using namespace workerlet_test;
@@ -682,6 +709,182 @@ void fetch_upgrade_host_header_and_active_stop() {
             "fetch upgrade stop returns all shared resources");
     std::puts("fetch upgrade Host-header guard and live-session stop PASS");
 }
+
+void set_tls_env_var(const char* name, const char* value) {
+#ifdef _WIN32
+    require(_putenv_s(name, value != nullptr ? value : "") == 0, std::string("update env ") + name);
+#else
+    if (value != nullptr) {
+        require(::setenv(name, value, 1) == 0, std::string("setenv ") + name);
+    } else {
+        require(::unsetenv(name) == 0, std::string("unsetenv ") + name);
+    }
+#endif
+}
+
+struct ScopedTlsEnvGuard {
+    std::string file_env = X509_get_default_cert_file_env();
+    std::string dir_env = X509_get_default_cert_dir_env();
+    std::optional<std::string> prev_file;
+    std::optional<std::string> prev_dir;
+
+    ScopedTlsEnvGuard() {
+        if (const char* f = std::getenv(file_env.c_str())) {
+            prev_file = std::string(f);
+        }
+        if (const char* d = std::getenv(dir_env.c_str())) {
+            prev_dir = std::string(d);
+        }
+    }
+
+    ~ScopedTlsEnvGuard() {
+        set_tls_env_var(file_env.c_str(), prev_file ? prev_file->c_str() : nullptr);
+        set_tls_env_var(dir_env.c_str(), prev_dir ? prev_dir->c_str() : nullptr);
+    }
+};
+
+bool verify_cert_against_ctx(SSL_CTX* ctx, X509* cert) {
+    X509_STORE* store = SSL_CTX_get_cert_store(ctx);
+    if (store == nullptr || cert == nullptr) {
+        return false;
+    }
+    X509_STORE_CTX* vctx = X509_STORE_CTX_new();
+    require(vctx != nullptr, "allocate X509_STORE_CTX");
+    const bool ok =
+        X509_STORE_CTX_init(vctx, store, cert, nullptr) == 1 && X509_verify_cert(vctx) == 1;
+    X509_STORE_CTX_free(vctx);
+    ERR_clear_error();
+    return ok;
+}
+
+X509* make_ephemeral_self_signed_ca(std::string* out_pem) {
+    EVP_PKEY* pkey = EVP_PKEY_Q_keygen(nullptr, nullptr, "ED25519");
+    require(pkey != nullptr, "generate ephemeral Ed25519 CA key");
+    X509* cert = X509_new();
+    require(cert != nullptr, "allocate X509");
+    require(X509_set_version(cert, 2) == 1, "set X509v3 version");
+    require(ASN1_INTEGER_set(X509_get_serialNumber(cert), 1) == 1, "set X509 serial");
+    require(X509_gmtime_adj(X509_getm_notBefore(cert), -60) != nullptr, "set notBefore");
+    require(X509_gmtime_adj(X509_getm_notAfter(cert), 3600) != nullptr, "set notAfter");
+    require(X509_set_pubkey(cert, pkey) == 1, "set X509 pubkey");
+
+    X509_NAME* subj = X509_get_subject_name(cert);
+    require(subj != nullptr && X509_NAME_add_entry_by_txt(subj, "CN", MBSTRING_ASC,
+                                                          reinterpret_cast<const unsigned char*>(
+                                                              "workerlet-ephemeral-test-ca"),
+                                                          -1, -1, 0) == 1,
+            "set X509 subject CN");
+    require(X509_set_issuer_name(cert, subj) == 1, "set X509 issuer");
+
+    X509V3_CTX ext_ctx;
+    X509V3_set_ctx_nodb(&ext_ctx);
+    X509V3_set_ctx(&ext_ctx, cert, cert, nullptr, nullptr, 0);
+    X509_EXTENSION* bc =
+        X509V3_EXT_conf_nid(nullptr, &ext_ctx, NID_basic_constraints, "critical,CA:TRUE");
+    require(bc != nullptr && X509_add_ext(cert, bc, -1) == 1, "add basicConstraints CA:TRUE");
+    X509_EXTENSION_free(bc);
+
+    X509_EXTENSION* ku =
+        X509V3_EXT_conf_nid(nullptr, &ext_ctx, NID_key_usage, "critical,keyCertSign,cRLSign");
+    require(ku != nullptr && X509_add_ext(cert, ku, -1) == 1, "add keyUsage");
+    X509_EXTENSION_free(ku);
+
+    require(X509_sign(cert, pkey, nullptr) > 0, "sign ephemeral Ed25519 X509 CA");
+    EVP_PKEY_free(pkey);
+
+    BIO* bio = BIO_new(BIO_s_mem());
+    require(bio != nullptr && PEM_write_bio_X509(bio, cert) == 1, "serialize CA to PEM");
+    BUF_MEM* mem = nullptr;
+    BIO_get_mem_ptr(bio, &mem);
+    require(mem != nullptr && mem->length > 0, "non-empty CA PEM");
+    out_pem->assign(mem->data, mem->length);
+    BIO_free(bio);
+    ERR_clear_error();
+    return cert;
+}
+
+void tls_trust_store_contract() {
+    ScopedTlsEnvGuard env_guard;
+    set_tls_env_var(env_guard.file_env.c_str(), nullptr);
+    set_tls_env_var(env_guard.dir_env.c_str(), nullptr);
+
+    require(configure_tls_trust_store(nullptr).ok == false,
+            "configure_tls_trust_store(nullptr) fails closed");
+
+    // 1. Default OS/system trust store when SSL_CERT_FILE / SSL_CERT_DIR are unset.
+    SSL_CTX* sys_ctx = SSL_CTX_new(TLS_client_method());
+    require(sys_ctx != nullptr, "allocate system SSL_CTX");
+    const TlsTrustStoreResult sys_res = configure_tls_trust_store(sys_ctx);
+    require(sys_res.ok && !sys_res.used_env_override && sys_res.certs_loaded > 0,
+            "configure_tls_trust_store loads OS/system roots when env vars are unset");
+
+    X509* system_root = nullptr;
+    if (STACK_OF(X509_OBJECT)* objs = X509_STORE_get1_objects(SSL_CTX_get_cert_store(sys_ctx))) {
+        const int count = sk_X509_OBJECT_num(objs);
+        for (int i = 0; i < count; ++i) {
+            X509* candidate = X509_OBJECT_get0_X509(sk_X509_OBJECT_value(objs, i));
+            if (candidate != nullptr && verify_cert_against_ctx(sys_ctx, candidate)) {
+                require(X509_up_ref(candidate) == 1, "retain live system root cert");
+                system_root = candidate;
+                break;
+            }
+        }
+        sk_X509_OBJECT_pop_free(objs, X509_OBJECT_free);
+    }
+    require(system_root != nullptr,
+            "configured OS/system TLS store must verify a live system root certificate");
+
+    std::string custom_pem;
+    X509* custom_ca = make_ephemeral_self_signed_ca(&custom_pem);
+    require(!verify_cert_against_ctx(sys_ctx, custom_ca),
+            "untrusted ephemeral CA must not verify against OS/system trust store");
+    SSL_CTX_free(sys_ctx);
+
+    // 2. Explicit SSL_CERT_FILE override trusts ONLY custom_ca and never mixes OS roots.
+    const std::filesystem::path temp_dir =
+        std::filesystem::temp_directory_path() /
+        ("workerlet-tls-trust-test-" + std::to_string(std::rand()));
+    std::error_code fs_ec;
+    require(std::filesystem::create_directories(temp_dir, fs_ec), "create temp TLS dir");
+    const std::filesystem::path custom_ca_file = temp_dir / "custom-ca.pem";
+    {
+        std::ofstream out(custom_ca_file, std::ios::binary | std::ios::trunc);
+        out.write(custom_pem.data(), static_cast<std::streamsize>(custom_pem.size()));
+        out.flush();
+        require(static_cast<bool>(out), "write custom-ca.pem");
+    }
+
+    const std::string custom_ca_str = custom_ca_file.string();
+    set_tls_env_var(env_guard.file_env.c_str(), custom_ca_str.c_str());
+    SSL_CTX* env_ctx = SSL_CTX_new(TLS_client_method());
+    require(env_ctx != nullptr, "allocate env-override SSL_CTX");
+    const TlsTrustStoreResult env_res = configure_tls_trust_store(env_ctx);
+    require(env_res.ok && env_res.used_env_override && env_res.certs_loaded == 1,
+            "SSL_CERT_FILE override loads exact custom CA count");
+    require(verify_cert_against_ctx(env_ctx, custom_ca),
+            "SSL_CERT_FILE override verifies custom CA");
+    require(!verify_cert_against_ctx(env_ctx, system_root),
+            "SSL_CERT_FILE override must not mix OS roots into explicit trust store");
+    SSL_CTX_free(env_ctx);
+
+    // 3. Nonexistent SSL_CERT_FILE fails closed with a clean OpenSSL error queue.
+    const std::string missing_ca_str = (temp_dir / "missing-ca.pem").string();
+    set_tls_env_var(env_guard.file_env.c_str(), missing_ca_str.c_str());
+    ERR_clear_error();
+    SSL_CTX* bad_ctx = SSL_CTX_new(TLS_client_method());
+    require(bad_ctx != nullptr, "allocate fail-closed SSL_CTX");
+    const TlsTrustStoreResult bad_res = configure_tls_trust_store(bad_ctx);
+    require(!bad_res.ok && bad_res.used_env_override && bad_res.certs_loaded == 0,
+            "nonexistent SSL_CERT_FILE must fail closed");
+    require(ERR_peek_error() == 0, "failed configure_tls_trust_store clears OpenSSL error queue");
+    SSL_CTX_free(bad_ctx);
+
+    X509_free(custom_ca);
+    X509_free(system_root);
+    std::filesystem::remove_all(temp_dir, fs_ec);
+    std::puts(
+        "TLS trust store: OS roots, X509_verify_cert, SSL_CERT_FILE isolation, and fail-closed PASS");
+}
 }
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--reserved-invalid") {
@@ -689,6 +892,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     require(argc == 1, "supported DNS lifecycle scenario");
+    tls_trust_store_contract();
     resolver_lifecycle();
     shared_pending_dial_budget();
     for (auto stage : {DialPhase::kDns, DialPhase::kTcp, DialPhase::kTls, DialPhase::kHandshake})

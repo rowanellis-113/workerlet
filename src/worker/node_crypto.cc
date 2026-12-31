@@ -1412,18 +1412,10 @@ JSValue js_cipher_create(JSContext* ctx, JSValueConst, int argc, JSValueConst* a
     if (spec.kind == CipherKind::kInvalid) {
         return throw_coded(ctx, "ERR_CRYPTO_UNKNOWN_CIPHER", "Unknown cipher");
     }
-    const uint8_t* key = nullptr;
-    size_t key_len = 0;
-    const uint8_t* iv = nullptr;
-    size_t iv_len = 0;
-    if (!read_bytes_view(ctx, argv[1], &key, &key_len) ||
-        !read_bytes_view(ctx, argv[2], &iv, &iv_len)) {
-        return JS_ThrowTypeError(ctx, "cipher key and iv must be byte views");
-    }
-    if (key_len != spec.key_len) {
-        return throw_coded(ctx, "ERR_CRYPTO_INVALID_KEYLEN", "Invalid key length", true);
-    }
-    const bool encrypt = JS_ToBool(ctx, argv[3]) != 0;
+    const int enc_bool = JS_ToBool(ctx, argv[3]);
+    if (enc_bool < 0)
+        return JS_EXCEPTION;
+    const bool encrypt = enc_bool != 0;
     uint32_t requested_tag_len = 0;
     bool tag_len_explicit = false;
     if (argc >= 5 && !JS_IsUndefined(argv[4])) {
@@ -1438,6 +1430,17 @@ JSValue js_cipher_create(JSContext* ctx, JSValueConst, int argc, JSValueConst* a
             requested_tag_len = static_cast<uint32_t>(tl);
             tag_len_explicit = true;
         }
+    }
+    const uint8_t* key = nullptr;
+    size_t key_len = 0;
+    const uint8_t* iv = nullptr;
+    size_t iv_len = 0;
+    if (!read_bytes_view(ctx, argv[1], &key, &key_len) ||
+        !read_bytes_view(ctx, argv[2], &iv, &iv_len)) {
+        return JS_ThrowTypeError(ctx, "cipher key and iv must be byte views");
+    }
+    if (key_len != spec.key_len) {
+        return throw_coded(ctx, "ERR_CRYPTO_INVALID_KEYLEN", "Invalid key length", true);
     }
 
     auto* c = new (std::nothrow) NativeCipher();
@@ -3147,13 +3150,13 @@ JSValue js_key_asymmetric_details(JSContext* ctx, JSValueConst, int argc, JSValu
         return JS_EXCEPTION;
     if (k->kind == KeyKind::kSecret)
         return JS_UNDEFINED;
-    JSValue details = JS_NewObject(ctx);
-    if (JS_IsException(details))
+    workerlet::qjs::JsValueGuard details(ctx, JS_NewObject(ctx));
+    if (details.is_exception())
         return JS_EXCEPTION;
     if (k->family == KeyFamily::kEd25519 || k->family == KeyFamily::kEd448 ||
         k->family == KeyFamily::kX25519 || k->family == KeyFamily::kX448 ||
         k->family == KeyFamily::kDh) {
-        return details;
+        return details.release();
     }
     const mbedtls_pk_type_t t = mbedtls_pk_get_type(&k->pk);
     if (t == MBEDTLS_PK_RSA || t == MBEDTLS_PK_RSASSA_PSS) {
@@ -3169,35 +3172,51 @@ JSValue js_key_asymmetric_details(JSContext* ctx, JSValueConst, int argc, JSValu
                     pub_exp = (pub_exp << 8) | eb[i];
             }
         }
-        JS_SetPropertyStr(ctx, details, "modulusLength", JS_NewUint32(ctx, mod_bits));
-        JS_SetPropertyStr(ctx, details, "publicExponent", JS_NewBigUint64(ctx, pub_exp));
+        if (JS_DefinePropertyValueStr(ctx, details.get(), "modulusLength",
+                                      JS_NewUint32(ctx, mod_bits), JS_PROP_C_W_E) < 0 ||
+            JS_DefinePropertyValueStr(ctx, details.get(), "publicExponent",
+                                      JS_NewBigUint64(ctx, pub_exp), JS_PROP_C_W_E) < 0) {
+            return JS_EXCEPTION;
+        }
         if (k->is_rsa_pss && k->pss_params.has_params) {
             if (!k->pss_params.hash_algo.empty()) {
-                JS_SetPropertyStr(ctx, details, "hashAlgorithm",
-                                  JS_NewStringLen(ctx, k->pss_params.hash_algo.data(),
-                                                  k->pss_params.hash_algo.size()));
+                if (JS_DefinePropertyValueStr(ctx, details.get(), "hashAlgorithm",
+                                              JS_NewStringLen(ctx, k->pss_params.hash_algo.data(),
+                                                              k->pss_params.hash_algo.size()),
+                                              JS_PROP_C_W_E) < 0) {
+                    return JS_EXCEPTION;
+                }
             }
             if (!k->pss_params.mgf1_algo.empty()) {
-                JS_SetPropertyStr(ctx, details, "mgf1HashAlgorithm",
-                                  JS_NewStringLen(ctx, k->pss_params.mgf1_algo.data(),
-                                                  k->pss_params.mgf1_algo.size()));
+                if (JS_DefinePropertyValueStr(ctx, details.get(), "mgf1HashAlgorithm",
+                                              JS_NewStringLen(ctx, k->pss_params.mgf1_algo.data(),
+                                                              k->pss_params.mgf1_algo.size()),
+                                              JS_PROP_C_W_E) < 0) {
+                    return JS_EXCEPTION;
+                }
             }
             if (k->pss_params.salt_len >= 0) {
-                JS_SetPropertyStr(ctx, details, "saltLength",
-                                  JS_NewInt32(ctx, k->pss_params.salt_len));
+                if (JS_DefinePropertyValueStr(ctx, details.get(), "saltLength",
+                                              JS_NewInt32(ctx, k->pss_params.salt_len),
+                                              JS_PROP_C_W_E) < 0) {
+                    return JS_EXCEPTION;
+                }
             }
         }
-        return details;
+        return details.release();
     }
     if (t == MBEDTLS_PK_ECKEY || t == MBEDTLS_PK_ECDSA) {
         const mbedtls_ecp_keypair* ec = mbedtls_pk_ec(k->pk);
         const char* cname = ecp_group_to_node_curve(ec->MBEDTLS_PRIVATE(grp).id);
         if (cname) {
-            JS_SetPropertyStr(ctx, details, "namedCurve", JS_NewString(ctx, cname));
+            if (JS_DefinePropertyValueStr(ctx, details.get(), "namedCurve",
+                                          JS_NewString(ctx, cname), JS_PROP_C_W_E) < 0) {
+                return JS_EXCEPTION;
+            }
         }
-        return details;
+        return details.release();
     }
-    return details;
+    return details.release();
 }
 
 JSValue js_key_symmetric_size(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
@@ -3212,43 +3231,53 @@ JSValue js_key_symmetric_size(JSContext* ctx, JSValueConst, int argc, JSValueCon
 }
 
 JSValue export_jwk(JSContext* ctx, const NativeKeyObject& k) {
-    JSValue jwk = JS_NewObject(ctx);
-    if (JS_IsException(jwk))
+    workerlet::qjs::JsValueGuard jwk(ctx, JS_NewObject(ctx));
+    if (jwk.is_exception())
         return JS_EXCEPTION;
+    auto def_str = [&](const char* prop, const char* s, size_t len) -> bool {
+        JSValue val = JS_NewStringLen(ctx, s, len);
+        return !JS_IsException(val) &&
+               JS_DefinePropertyValueStr(ctx, jwk.get(), prop, val, JS_PROP_C_W_E) >= 0;
+    };
+    auto def_cstr = [&](const char* prop, const char* s) -> bool {
+        return def_str(prop, s, std::strlen(s));
+    };
     if (k.kind == KeyKind::kSecret) {
-        JS_SetPropertyStr(ctx, jwk, "kty", JS_NewString(ctx, "oct"));
         const std::string k64 = b64url_encode(k.secret.data(), k.secret.size());
-        JS_SetPropertyStr(ctx, jwk, "k", JS_NewStringLen(ctx, k64.data(), k64.size()));
-        return jwk;
+        if (!def_cstr("kty", "oct") || !def_str("k", k64.data(), k64.size()))
+            return JS_EXCEPTION;
+        return jwk.release();
     }
     if (k.family == KeyFamily::kEd25519) {
-        JS_SetPropertyStr(ctx, jwk, "kty", JS_NewString(ctx, "OKP"));
-        JS_SetPropertyStr(ctx, jwk, "crv", JS_NewString(ctx, "Ed25519"));
         const std::string x = b64url_encode(k.ed_pk, 32);
-        JS_SetPropertyStr(ctx, jwk, "x", JS_NewStringLen(ctx, x.data(), x.size()));
+        if (!def_cstr("kty", "OKP") || !def_cstr("crv", "Ed25519") ||
+            !def_str("x", x.data(), x.size())) {
+            return JS_EXCEPTION;
+        }
         if (k.kind == KeyKind::kPrivate && k.ed_has_sk) {
             const std::string d = b64url_encode(k.ed_sk, 32);
-            JS_SetPropertyStr(ctx, jwk, "d", JS_NewStringLen(ctx, d.data(), d.size()));
+            if (!def_str("d", d.data(), d.size()))
+                return JS_EXCEPTION;
         }
-        return jwk;
+        return jwk.release();
     }
     if (k.family == KeyFamily::kEd448 || k.family == KeyFamily::kX25519 ||
         k.family == KeyFamily::kX448) {
         const char* crv = (k.family == KeyFamily::kEd448)
                               ? "Ed448"
                               : (k.family == KeyFamily::kX25519 ? "X25519" : "X448");
-        JS_SetPropertyStr(ctx, jwk, "kty", JS_NewString(ctx, "OKP"));
-        JS_SetPropertyStr(ctx, jwk, "crv", JS_NewString(ctx, crv));
         const std::string x = b64url_encode(k.okp_pub.data(), k.okp_pub.size());
-        JS_SetPropertyStr(ctx, jwk, "x", JS_NewStringLen(ctx, x.data(), x.size()));
+        if (!def_cstr("kty", "OKP") || !def_cstr("crv", crv) || !def_str("x", x.data(), x.size())) {
+            return JS_EXCEPTION;
+        }
         if (k.kind == KeyKind::kPrivate && !k.okp_priv.empty()) {
             const std::string d = b64url_encode(k.okp_priv.data(), k.okp_priv.size());
-            JS_SetPropertyStr(ctx, jwk, "d", JS_NewStringLen(ctx, d.data(), d.size()));
+            if (!def_str("d", d.data(), d.size()))
+                return JS_EXCEPTION;
         }
-        return jwk;
+        return jwk.release();
     }
     if (k.family == KeyFamily::kDh) {
-        JS_FreeValue(ctx, jwk);
         return throw_error_coded(ctx, "ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE",
                                  "Unsupported JWK Key Type.");
     }
@@ -3270,7 +3299,6 @@ JSValue export_jwk(JSContext* ctx, const NativeKeyObject& k) {
             crv = "secp256k1";
             coord_len = 32;
         } else {
-            JS_FreeValue(ctx, jwk);
             const char* cname = ecp_group_to_node_curve(ec->MBEDTLS_PRIVATE(grp).id);
             const std::string msg =
                 std::string("Unsupported JWK EC curve: ") + (cname ? cname : "unknown") + ".";
@@ -3282,27 +3310,26 @@ JSValue export_jwk(JSContext* ctx, const NativeKeyObject& k) {
                                            MBEDTLS_ECP_PF_UNCOMPRESSED, &olen, pt.data(),
                                            pt.size()) != 0 ||
             olen != pt.size()) {
-            JS_FreeValue(ctx, jwk);
             return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Failed to export EC JWK");
         }
-        JS_SetPropertyStr(ctx, jwk, "kty", JS_NewString(ctx, "EC"));
-        JS_SetPropertyStr(ctx, jwk, "crv", JS_NewString(ctx, crv));
         const std::string x = b64url_encode(pt.data() + 1, coord_len);
         const std::string y = b64url_encode(pt.data() + 1 + coord_len, coord_len);
-        JS_SetPropertyStr(ctx, jwk, "x", JS_NewStringLen(ctx, x.data(), x.size()));
-        JS_SetPropertyStr(ctx, jwk, "y", JS_NewStringLen(ctx, y.data(), y.size()));
+        if (!def_cstr("kty", "EC") || !def_cstr("crv", crv) || !def_str("x", x.data(), x.size()) ||
+            !def_str("y", y.data(), y.size())) {
+            return JS_EXCEPTION;
+        }
         if (k.kind == KeyKind::kPrivate) {
             std::vector<uint8_t> db(coord_len);
             if (mbedtls_mpi_write_binary(&ec->MBEDTLS_PRIVATE(d), db.data(), db.size()) != 0) {
-                JS_FreeValue(ctx, jwk);
                 return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
                                          "Failed to export EC private JWK");
             }
             const std::string d = b64url_encode(db.data(), db.size());
             mbedtls_platform_zeroize(db.data(), db.size());
-            JS_SetPropertyStr(ctx, jwk, "d", JS_NewStringLen(ctx, d.data(), d.size()));
+            if (!def_str("d", d.data(), d.size()))
+                return JS_EXCEPTION;
         }
-        return jwk;
+        return jwk.release();
     }
     if (t == MBEDTLS_PK_RSA || t == MBEDTLS_PK_RSASSA_PSS) {
         const mbedtls_rsa_context* rsa = mbedtls_pk_rsa(k.pk);
@@ -3315,11 +3342,12 @@ JSValue export_jwk(JSContext* ctx, const NativeKeyObject& k) {
             mbedtls_platform_zeroize(buf.data(), buf.size());
             return s;
         };
-        JS_SetPropertyStr(ctx, jwk, "kty", JS_NewString(ctx, "RSA"));
         const std::string n = mpi_b64(&rsa->MBEDTLS_PRIVATE(N));
         const std::string e = mpi_b64(&rsa->MBEDTLS_PRIVATE(E));
-        JS_SetPropertyStr(ctx, jwk, "n", JS_NewStringLen(ctx, n.data(), n.size()));
-        JS_SetPropertyStr(ctx, jwk, "e", JS_NewStringLen(ctx, e.data(), e.size()));
+        if (!def_cstr("kty", "RSA") || !def_str("n", n.data(), n.size()) ||
+            !def_str("e", e.data(), e.size())) {
+            return JS_EXCEPTION;
+        }
         if (k.kind == KeyKind::kPrivate) {
             const std::string d = mpi_b64(&rsa->MBEDTLS_PRIVATE(D));
             const std::string p = mpi_b64(&rsa->MBEDTLS_PRIVATE(P));
@@ -3327,16 +3355,14 @@ JSValue export_jwk(JSContext* ctx, const NativeKeyObject& k) {
             const std::string dp = mpi_b64(&rsa->MBEDTLS_PRIVATE(DP));
             const std::string dq = mpi_b64(&rsa->MBEDTLS_PRIVATE(DQ));
             const std::string qi = mpi_b64(&rsa->MBEDTLS_PRIVATE(QP));
-            JS_SetPropertyStr(ctx, jwk, "d", JS_NewStringLen(ctx, d.data(), d.size()));
-            JS_SetPropertyStr(ctx, jwk, "p", JS_NewStringLen(ctx, p.data(), p.size()));
-            JS_SetPropertyStr(ctx, jwk, "q", JS_NewStringLen(ctx, q.data(), q.size()));
-            JS_SetPropertyStr(ctx, jwk, "dp", JS_NewStringLen(ctx, dp.data(), dp.size()));
-            JS_SetPropertyStr(ctx, jwk, "dq", JS_NewStringLen(ctx, dq.data(), dq.size()));
-            JS_SetPropertyStr(ctx, jwk, "qi", JS_NewStringLen(ctx, qi.data(), qi.size()));
+            if (!def_str("d", d.data(), d.size()) || !def_str("p", p.data(), p.size()) ||
+                !def_str("q", q.data(), q.size()) || !def_str("dp", dp.data(), dp.size()) ||
+                !def_str("dq", dq.data(), dq.size()) || !def_str("qi", qi.data(), qi.size())) {
+                return JS_EXCEPTION;
+            }
         }
-        return jwk;
+        return jwk.release();
     }
-    JS_FreeValue(ctx, jwk);
     return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Unsupported key type for JWK");
 }
 
@@ -4274,22 +4300,56 @@ bool ecdsa_p1363_to_der(const uint8_t* raw, size_t raw_len, size_t expected_coor
 JSValue js_sign(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 3)
         return JS_ThrowTypeError(ctx, "sign requires algorithm, data, key");
-    const char* raw_algo = JS_ToCString(ctx, argv[0]);
+    workerlet::qjs::JsCStringGuard raw_algo(ctx, argv[0]);
     if (!raw_algo)
         return JS_EXCEPTION;
-    const std::string algo = normalize_algo_name(raw_algo);
-    JS_FreeCString(ctx, raw_algo);
+    const std::string algo = normalize_algo_name(raw_algo.c_str());
+    raw_algo.reset();
+
+    // R-06: Parse key AND read/coerce all RSA/DSA option properties BEFORE
+    // extracting raw byte pointers from argv[1] so user getters/valueOf()
+    // cannot detach argv[1]'s ArrayBuffer while C++ holds `data`.
+    NativeKeyObject key;
+    std::string key_err;
+    if (!parse_key_input_into(ctx, argv[2], true, &key, &key_err)) {
+        if (JS_HasException(ctx))
+            return JS_EXCEPTION;
+        return throw_error_coded(ctx, "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", key_err.c_str());
+    }
+
+    int32_t padding = 1; // RSA_PKCS1_PADDING
+    int32_t salt_len = -2;
+    std::string dsa_enc = "der";
+    if (JS_IsObject(argv[2])) {
+        workerlet::qjs::JsValueGuard pv(ctx, JS_GetPropertyStr(ctx, argv[2], "padding"));
+        if (pv.is_exception())
+            return JS_EXCEPTION;
+        if (!pv.is_undefined() && !JS_IsNull(pv.get())) {
+            if (JS_ToInt32(ctx, &padding, pv.get()) < 0)
+                return JS_EXCEPTION;
+        }
+        workerlet::qjs::JsValueGuard sv(ctx, JS_GetPropertyStr(ctx, argv[2], "saltLength"));
+        if (sv.is_exception())
+            return JS_EXCEPTION;
+        if (!sv.is_undefined() && !JS_IsNull(sv.get())) {
+            if (JS_ToInt32(ctx, &salt_len, sv.get()) < 0)
+                return JS_EXCEPTION;
+        }
+        workerlet::qjs::JsValueGuard dv(ctx, JS_GetPropertyStr(ctx, argv[2], "dsaEncoding"));
+        if (dv.is_exception())
+            return JS_EXCEPTION;
+        if (!dv.is_undefined() && !JS_IsNull(dv.get())) {
+            workerlet::qjs::JsCStringGuard ds(ctx, dv.get());
+            if (!ds)
+                return JS_EXCEPTION;
+            dsa_enc.assign(ds.get(), ds.size());
+        }
+    }
 
     const uint8_t* data = nullptr;
     size_t data_len = 0;
     if (!read_bytes_view(ctx, argv[1], &data, &data_len)) {
         return JS_ThrowTypeError(ctx, "sign data must be a byte view");
-    }
-
-    NativeKeyObject key;
-    std::string key_err;
-    if (!parse_key_input_into(ctx, argv[2], true, &key, &key_err)) {
-        return throw_error_coded(ctx, "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", key_err.c_str());
     }
 
     if (key.family == KeyFamily::kEd25519) {
@@ -4312,30 +4372,6 @@ JSValue js_sign(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     uint8_t digest[64];
     if (!compute_oneshot_hash(hspec, data, data_len, digest)) {
         return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Hash computation failed");
-    }
-
-    // Optional RSA PSS padding & ECDSA ieee-p1363
-    int32_t padding = 1; // RSA_PKCS1_PADDING
-    int32_t salt_len = -2;
-    std::string dsa_enc = "der";
-    if (JS_IsObject(argv[2])) {
-        JSValue pv = JS_GetPropertyStr(ctx, argv[2], "padding");
-        if (JS_IsNumber(pv))
-            (void)JS_ToInt32(ctx, &padding, pv);
-        JS_FreeValue(ctx, pv);
-        JSValue sv = JS_GetPropertyStr(ctx, argv[2], "saltLength");
-        if (JS_IsNumber(sv))
-            (void)JS_ToInt32(ctx, &salt_len, sv);
-        JS_FreeValue(ctx, sv);
-        JSValue dv = JS_GetPropertyStr(ctx, argv[2], "dsaEncoding");
-        if (JS_IsString(dv)) {
-            const char* ds = JS_ToCString(ctx, dv);
-            if (ds) {
-                dsa_enc = ds;
-                JS_FreeCString(ctx, ds);
-            }
-        }
-        JS_FreeValue(ctx, dv);
     }
 
     unsigned char sig[MBEDTLS_PK_SIGNATURE_MAX_SIZE];
@@ -4407,11 +4443,50 @@ JSValue js_sign(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 JSValue js_verify(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 4)
         return JS_ThrowTypeError(ctx, "verify requires algorithm, data, key, signature");
-    const char* raw_algo = JS_ToCString(ctx, argv[0]);
+    workerlet::qjs::JsCStringGuard raw_algo(ctx, argv[0]);
     if (!raw_algo)
         return JS_EXCEPTION;
-    const std::string algo = normalize_algo_name(raw_algo);
-    JS_FreeCString(ctx, raw_algo);
+    const std::string algo = normalize_algo_name(raw_algo.c_str());
+    raw_algo.reset();
+
+    // R-06: Parse key AND read/coerce all RSA/DSA option properties BEFORE
+    // extracting raw byte pointers from argv[1] and argv[3].
+    NativeKeyObject key;
+    std::string key_err;
+    if (!parse_key_input_into(ctx, argv[2], false, &key, &key_err)) {
+        if (JS_HasException(ctx))
+            return JS_EXCEPTION;
+        return throw_error_coded(ctx, "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", key_err.c_str());
+    }
+
+    int32_t padding = 1;
+    int32_t salt_len = -2;
+    std::string dsa_enc = "der";
+    if (JS_IsObject(argv[2])) {
+        workerlet::qjs::JsValueGuard pv(ctx, JS_GetPropertyStr(ctx, argv[2], "padding"));
+        if (pv.is_exception())
+            return JS_EXCEPTION;
+        if (!pv.is_undefined() && !JS_IsNull(pv.get())) {
+            if (JS_ToInt32(ctx, &padding, pv.get()) < 0)
+                return JS_EXCEPTION;
+        }
+        workerlet::qjs::JsValueGuard sv(ctx, JS_GetPropertyStr(ctx, argv[2], "saltLength"));
+        if (sv.is_exception())
+            return JS_EXCEPTION;
+        if (!sv.is_undefined() && !JS_IsNull(sv.get())) {
+            if (JS_ToInt32(ctx, &salt_len, sv.get()) < 0)
+                return JS_EXCEPTION;
+        }
+        workerlet::qjs::JsValueGuard dv(ctx, JS_GetPropertyStr(ctx, argv[2], "dsaEncoding"));
+        if (dv.is_exception())
+            return JS_EXCEPTION;
+        if (!dv.is_undefined() && !JS_IsNull(dv.get())) {
+            workerlet::qjs::JsCStringGuard ds(ctx, dv.get());
+            if (!ds)
+                return JS_EXCEPTION;
+            dsa_enc.assign(ds.get(), ds.size());
+        }
+    }
 
     const uint8_t* data = nullptr;
     size_t data_len = 0;
@@ -4420,12 +4495,6 @@ JSValue js_verify(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (!read_bytes_view(ctx, argv[1], &data, &data_len) ||
         !read_bytes_view(ctx, argv[3], &sig, &sig_len)) {
         return JS_ThrowTypeError(ctx, "verify data and signature must be byte views");
-    }
-
-    NativeKeyObject key;
-    std::string key_err;
-    if (!parse_key_input_into(ctx, argv[2], false, &key, &key_err)) {
-        return throw_error_coded(ctx, "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", key_err.c_str());
     }
 
     if (key.family == KeyFamily::kEd25519) {
@@ -4453,29 +4522,6 @@ JSValue js_verify(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     uint8_t digest[64];
     if (!compute_oneshot_hash(hspec, data, data_len, digest)) {
         return JS_FALSE;
-    }
-
-    int32_t padding = 1;
-    int32_t salt_len = -2;
-    std::string dsa_enc = "der";
-    if (JS_IsObject(argv[2])) {
-        JSValue pv = JS_GetPropertyStr(ctx, argv[2], "padding");
-        if (JS_IsNumber(pv))
-            (void)JS_ToInt32(ctx, &padding, pv);
-        JS_FreeValue(ctx, pv);
-        JSValue sv = JS_GetPropertyStr(ctx, argv[2], "saltLength");
-        if (JS_IsNumber(sv))
-            (void)JS_ToInt32(ctx, &salt_len, sv);
-        JS_FreeValue(ctx, sv);
-        JSValue dv = JS_GetPropertyStr(ctx, argv[2], "dsaEncoding");
-        if (JS_IsString(dv)) {
-            const char* ds = JS_ToCString(ctx, dv);
-            if (ds) {
-                dsa_enc = ds;
-                JS_FreeCString(ctx, ds);
-            }
-        }
-        JS_FreeValue(ctx, dv);
     }
 
     const mbedtls_pk_type_t pk_type = mbedtls_pk_get_type(&key.pk);
@@ -4781,14 +4827,22 @@ bool run_hkdf_impl(const HashAlgoSpec& spec, const std::vector<uint8_t>& ikm,
 JSValue js_pbkdf2_sync(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 5)
         return JS_ThrowTypeError(ctx, "pbkdf2Sync requires 5 arguments");
+    uint32_t iterations = 0, keylen = 0;
+    if (JS_ToUint32(ctx, &iterations, argv[2]) < 0 || JS_ToUint32(ctx, &keylen, argv[3]) < 0) {
+        return JS_ThrowTypeError(ctx, "invalid pbkdf2 arguments");
+    }
+    workerlet::qjs::JsCStringGuard raw_digest(ctx, argv[4]);
+    if (!raw_digest)
+        return JS_EXCEPTION;
+    const HashAlgoSpec spec = lookup_hash_algo(normalize_algo_name(raw_digest.c_str()));
+    raw_digest.reset();
+
     const uint8_t* pass = nullptr;
     size_t pass_len = 0;
     const uint8_t* salt = nullptr;
     size_t salt_len = 0;
-    uint32_t iterations = 0, keylen = 0;
     if (!read_bytes_view(ctx, argv[0], &pass, &pass_len) ||
-        !read_bytes_view(ctx, argv[1], &salt, &salt_len) ||
-        JS_ToUint32(ctx, &iterations, argv[2]) < 0 || JS_ToUint32(ctx, &keylen, argv[3]) < 0) {
+        !read_bytes_view(ctx, argv[1], &salt, &salt_len)) {
         return JS_ThrowTypeError(ctx, "invalid pbkdf2 arguments");
     }
     if (iterations == 0 || iterations > NodeCryptoQuotaState::kMaxPbkdf2Iterations ||
@@ -4796,18 +4850,17 @@ JSValue js_pbkdf2_sync(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
         return throw_coded(ctx, "ERR_OUT_OF_RANGE", "pbkdf2 iterations or keylen out of range",
                            true);
     }
-    const char* raw_digest = JS_ToCString(ctx, argv[4]);
-    if (!raw_digest)
-        return JS_EXCEPTION;
-    const HashAlgoSpec spec = lookup_hash_algo(normalize_algo_name(raw_digest));
-    JS_FreeCString(ctx, raw_digest);
     if (spec.kind == HashAlgoKind::kInvalid)
         return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest");
-    std::vector<uint8_t> out;
-    if (!run_pbkdf2_impl(spec, pass, pass_len, salt, salt_len, iterations, keylen, &out)) {
-        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "PBKDF2 failed");
+    try {
+        std::vector<uint8_t> out;
+        if (!run_pbkdf2_impl(spec, pass, pass_len, salt, salt_len, iterations, keylen, &out)) {
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "PBKDF2 failed");
+        }
+        return make_ab(ctx, out.data(), out.size());
+    } catch (const std::bad_alloc&) {
+        return JS_ThrowOutOfMemory(ctx);
     }
-    return make_ab(ctx, out.data(), out.size());
 }
 
 JSValue js_scrypt_sync(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
@@ -4816,17 +4869,19 @@ JSValue js_scrypt_sync(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
         static_cast<CryptoBridgeContext*>(JS_GetOpaque(func_data[0], g_bridge_holder_class_id));
     if (argc < 7)
         return JS_ThrowTypeError(ctx, "scryptSync requires 7 arguments");
+    uint32_t keylen = 0;
+    int64_t N = 0, r = 0, p = 0, maxmem = 0;
+    if (JS_ToUint32(ctx, &keylen, argv[2]) < 0 || JS_ToInt64(ctx, &N, argv[3]) < 0 ||
+        JS_ToInt64(ctx, &r, argv[4]) < 0 || JS_ToInt64(ctx, &p, argv[5]) < 0 ||
+        JS_ToInt64(ctx, &maxmem, argv[6]) < 0 || N < 0 || r < 0 || p < 0 || maxmem < 0) {
+        return JS_ThrowTypeError(ctx, "invalid scrypt arguments");
+    }
     const uint8_t* pass = nullptr;
     size_t pass_len = 0;
     const uint8_t* salt = nullptr;
     size_t salt_len = 0;
-    uint32_t keylen = 0;
-    int64_t N = 0, r = 0, p = 0, maxmem = 0;
     if (!read_bytes_view(ctx, argv[0], &pass, &pass_len) ||
-        !read_bytes_view(ctx, argv[1], &salt, &salt_len) ||
-        JS_ToUint32(ctx, &keylen, argv[2]) < 0 || JS_ToInt64(ctx, &N, argv[3]) < 0 ||
-        JS_ToInt64(ctx, &r, argv[4]) < 0 || JS_ToInt64(ctx, &p, argv[5]) < 0 ||
-        JS_ToInt64(ctx, &maxmem, argv[6]) < 0 || N < 0 || r < 0 || p < 0 || maxmem < 0) {
+        !read_bytes_view(ctx, argv[1], &salt, &salt_len)) {
         return JS_ThrowTypeError(ctx, "invalid scrypt arguments");
     }
     uint64_t needed = 0;
@@ -4854,50 +4909,66 @@ JSValue js_scrypt_sync(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
             }
         }
     }
-    std::vector<uint8_t> out(keylen);
-    const bool ok = run_scrypt_rfc7914(pass, pass_len, salt, salt_len, static_cast<uint64_t>(N),
-                                       static_cast<uint64_t>(r), static_cast<uint64_t>(p),
-                                       out.data(), out.size(), nullptr);
-    if (quota) {
-        quota->inflight_kdf_bytes.fetch_sub(needed, std::memory_order_acq_rel);
+    struct ScryptQuotaByteGuard {
+        NodeCryptoQuotaState* q;
+        uint64_t reserved;
+        ~ScryptQuotaByteGuard() {
+            if (q) {
+                q->inflight_kdf_bytes.fetch_sub(reserved, std::memory_order_acq_rel);
+            }
+        }
+    } quota_guard{quota, needed};
+    try {
+        std::vector<uint8_t> out(keylen);
+        const bool ok = run_scrypt_rfc7914(pass, pass_len, salt, salt_len, static_cast<uint64_t>(N),
+                                           static_cast<uint64_t>(r), static_cast<uint64_t>(p),
+                                           out.data(), out.size(), nullptr);
+        if (!ok) {
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "scrypt failed");
+        }
+        return make_ab(ctx, out.data(), out.size());
+    } catch (const std::bad_alloc&) {
+        return JS_ThrowOutOfMemory(ctx);
     }
-    if (!ok) {
-        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "scrypt failed");
-    }
-    return make_ab(ctx, out.data(), out.size());
 }
 
 JSValue js_hkdf_sync(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 5)
         return JS_ThrowTypeError(ctx, "hkdfSync requires 5 arguments");
-    const char* raw_digest = JS_ToCString(ctx, argv[0]);
+    workerlet::qjs::JsCStringGuard raw_digest(ctx, argv[0]);
     if (!raw_digest)
         return JS_EXCEPTION;
-    const HashAlgoSpec spec = lookup_hash_algo(normalize_algo_name(raw_digest));
-    JS_FreeCString(ctx, raw_digest);
+    const HashAlgoSpec spec = lookup_hash_algo(normalize_algo_name(raw_digest.c_str()));
+    raw_digest.reset();
     if (spec.kind == HashAlgoKind::kInvalid)
         return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest");
+    uint32_t keylen = 0;
+    if (JS_ToUint32(ctx, &keylen, argv[4]) < 0 || keylen > NodeCryptoQuotaState::kMaxKdfKeylen) {
+        return throw_coded(ctx, "ERR_OUT_OF_RANGE", "invalid hkdf arguments", true);
+    }
     const uint8_t* ikm = nullptr;
     size_t ikm_len = 0;
     const uint8_t* salt = nullptr;
     size_t salt_len = 0;
     const uint8_t* info = nullptr;
     size_t info_len = 0;
-    uint32_t keylen = 0;
     if (!read_bytes_view(ctx, argv[1], &ikm, &ikm_len) ||
         !read_bytes_view(ctx, argv[2], &salt, &salt_len) ||
-        !read_bytes_view(ctx, argv[3], &info, &info_len) ||
-        JS_ToUint32(ctx, &keylen, argv[4]) < 0 || keylen > NodeCryptoQuotaState::kMaxKdfKeylen) {
+        !read_bytes_view(ctx, argv[3], &info, &info_len)) {
         return throw_coded(ctx, "ERR_OUT_OF_RANGE", "invalid hkdf arguments", true);
     }
-    std::vector<uint8_t> v_ikm(ikm, ikm + ikm_len);
-    std::vector<uint8_t> v_salt(salt, salt + salt_len);
-    std::vector<uint8_t> v_info(info, info + info_len);
-    std::vector<uint8_t> out;
-    if (!run_hkdf_impl(spec, v_ikm, v_salt, v_info, keylen, &out)) {
-        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "HKDF failed");
+    try {
+        std::vector<uint8_t> v_ikm(ikm, ikm + ikm_len);
+        std::vector<uint8_t> v_salt(salt, salt + salt_len);
+        std::vector<uint8_t> v_info(info, info + info_len);
+        std::vector<uint8_t> out;
+        if (!run_hkdf_impl(spec, v_ikm, v_salt, v_info, keylen, &out)) {
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "HKDF failed");
+        }
+        return make_ab(ctx, out.data(), out.size());
+    } catch (const std::bad_alloc&) {
+        return JS_ThrowOutOfMemory(ctx);
     }
-    return make_ab(ctx, out.data(), out.size());
 }
 
 // ---- Async KDF jobs on libuv threadpool (NC-P0-2 & NC-P1-2 hardened) ----
@@ -4908,22 +4979,27 @@ void async_kdf_work_cb(uv_work_t* req) {
         job->error = "worker shutting down";
         return;
     }
-    if (job->kind == AsyncKdfKind::kPbkdf2) {
-        job->ok = run_pbkdf2_impl(job->hash_spec, job->a.data(), job->a.size(), job->b.data(),
-                                  job->b.size(), job->iterations, job->keylen, &job->out);
-        if (!job->ok)
-            job->error = "PBKDF2 failed";
-    } else if (job->kind == AsyncKdfKind::kScrypt) {
-        job->out.resize(job->keylen);
-        job->ok = run_scrypt_rfc7914(job->a.data(), job->a.size(), job->b.data(), job->b.size(),
-                                     job->N, job->r, job->p, job->out.data(), job->out.size(),
-                                     job->quota ? &job->quota->shutting_down : nullptr);
-        if (!job->ok)
-            job->error = "scrypt failed";
-    } else {
-        job->ok = run_hkdf_impl(job->hash_spec, job->a, job->b, job->c, job->keylen, &job->out);
-        if (!job->ok)
-            job->error = "HKDF failed";
+    try {
+        if (job->kind == AsyncKdfKind::kPbkdf2) {
+            job->ok = run_pbkdf2_impl(job->hash_spec, job->a.data(), job->a.size(), job->b.data(),
+                                      job->b.size(), job->iterations, job->keylen, &job->out);
+            if (!job->ok)
+                job->error = "PBKDF2 failed";
+        } else if (job->kind == AsyncKdfKind::kScrypt) {
+            job->out.resize(job->keylen);
+            job->ok = run_scrypt_rfc7914(job->a.data(), job->a.size(), job->b.data(), job->b.size(),
+                                         job->N, job->r, job->p, job->out.data(), job->out.size(),
+                                         job->quota ? &job->quota->shutting_down : nullptr);
+            if (!job->ok)
+                job->error = "scrypt failed";
+        } else {
+            job->ok = run_hkdf_impl(job->hash_spec, job->a, job->b, job->c, job->keylen, &job->out);
+            if (!job->ok)
+                job->error = "HKDF failed";
+        }
+    } catch (const std::bad_alloc&) {
+        job->ok = false;
+        job->error = "Out of memory";
     }
 }
 
@@ -4980,7 +5056,13 @@ bool enqueue_async_kdf_job(uv_loop_t* loop, AsyncKdfWork* job) {
     job->req.data = job;
     if (try_acquire_kdf_quota(q, job->reserved_bytes)) {
         job->queued_in_uv = true;
-        q->active_jobs.push_back(job);
+        try {
+            q->active_jobs.push_back(job);
+        } catch (const std::bad_alloc&) {
+            job->queued_in_uv = false;
+            release_kdf_quota(q, job->reserved_bytes);
+            return false;
+        }
         if (uv_queue_work(loop, &job->req, async_kdf_work_cb, async_kdf_after_cb) != 0) {
             unregister_active_job(q, job);
             release_kdf_quota(q, job->reserved_bytes);
@@ -4990,7 +5072,11 @@ bool enqueue_async_kdf_job(uv_loop_t* loop, AsyncKdfWork* job) {
     }
     if (q->pending_queue.size() < NodeCryptoQuotaState::kMaxQueuedKdfJobs) {
         job->queued_in_uv = false;
-        q->pending_queue.push_back(job);
+        try {
+            q->pending_queue.push_back(job);
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
         return true;
     }
     return false;
@@ -5058,14 +5144,22 @@ JSValue js_pbkdf2_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
         argc < 6 || !JS_IsFunction(ctx, argv[5])) {
         return JS_ThrowTypeError(ctx, "invalid pbkdf2 arguments");
     }
+    uint32_t iterations = 0, keylen = 0;
+    if (JS_ToUint32(ctx, &iterations, argv[2]) < 0 || JS_ToUint32(ctx, &keylen, argv[3]) < 0) {
+        return JS_ThrowTypeError(ctx, "invalid pbkdf2 arguments");
+    }
+    workerlet::qjs::JsCStringGuard raw_digest(ctx, argv[4]);
+    if (!raw_digest)
+        return JS_EXCEPTION;
+    const HashAlgoSpec spec = lookup_hash_algo(normalize_algo_name(raw_digest.c_str()));
+    raw_digest.reset();
+
     const uint8_t* pass = nullptr;
     size_t pass_len = 0;
     const uint8_t* salt = nullptr;
     size_t salt_len = 0;
-    uint32_t iterations = 0, keylen = 0;
     if (!read_bytes_view(ctx, argv[0], &pass, &pass_len) ||
-        !read_bytes_view(ctx, argv[1], &salt, &salt_len) ||
-        JS_ToUint32(ctx, &iterations, argv[2]) < 0 || JS_ToUint32(ctx, &keylen, argv[3]) < 0) {
+        !read_bytes_view(ctx, argv[1], &salt, &salt_len)) {
         return JS_ThrowTypeError(ctx, "invalid pbkdf2 arguments");
     }
     if (iterations == 0 || iterations > NodeCryptoQuotaState::kMaxPbkdf2Iterations ||
@@ -5073,11 +5167,6 @@ JSValue js_pbkdf2_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
         return throw_coded(ctx, "ERR_OUT_OF_RANGE", "pbkdf2 iterations or keylen out of range",
                            true);
     }
-    const char* raw_digest = JS_ToCString(ctx, argv[4]);
-    if (!raw_digest)
-        return JS_EXCEPTION;
-    const HashAlgoSpec spec = lookup_hash_algo(normalize_algo_name(raw_digest));
-    JS_FreeCString(ctx, raw_digest);
     if (spec.kind == HashAlgoKind::kInvalid)
         return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest");
 
@@ -5098,10 +5187,18 @@ JSValue js_pbkdf2_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
         delete job;
         return JS_EXCEPTION;
     }
-    if (pass && pass_len > 0)
-        job->a.assign(pass, pass + pass_len);
-    if (salt && salt_len > 0)
-        job->b.assign(salt, salt + salt_len);
+    try {
+        if (pass && pass_len > 0)
+            job->a.assign(pass, pass + pass_len);
+        if (salt && salt_len > 0)
+            job->b.assign(salt, salt + salt_len);
+    } catch (const std::bad_alloc&) {
+        tjs_release_ctx(ctx, job->ctx_data);
+        JS_FreeValue(ctx, job->als_snapshot);
+        JS_FreeValue(ctx, job->callback);
+        delete job;
+        return JS_ThrowOutOfMemory(ctx);
+    }
     job->hash_spec = spec;
     job->iterations = iterations;
     job->keylen = keylen;
@@ -5130,17 +5227,19 @@ JSValue js_scrypt_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
         argc < 8 || !JS_IsFunction(ctx, argv[7])) {
         return JS_ThrowTypeError(ctx, "invalid scrypt arguments");
     }
+    uint32_t keylen = 0;
+    int64_t N = 0, r = 0, p = 0, maxmem = 0;
+    if (JS_ToUint32(ctx, &keylen, argv[2]) < 0 || JS_ToInt64(ctx, &N, argv[3]) < 0 ||
+        JS_ToInt64(ctx, &r, argv[4]) < 0 || JS_ToInt64(ctx, &p, argv[5]) < 0 ||
+        JS_ToInt64(ctx, &maxmem, argv[6]) < 0 || N < 0 || r < 0 || p < 0 || maxmem < 0) {
+        return JS_ThrowTypeError(ctx, "invalid scrypt arguments");
+    }
     const uint8_t* pass = nullptr;
     size_t pass_len = 0;
     const uint8_t* salt = nullptr;
     size_t salt_len = 0;
-    uint32_t keylen = 0;
-    int64_t N = 0, r = 0, p = 0, maxmem = 0;
     if (!read_bytes_view(ctx, argv[0], &pass, &pass_len) ||
-        !read_bytes_view(ctx, argv[1], &salt, &salt_len) ||
-        JS_ToUint32(ctx, &keylen, argv[2]) < 0 || JS_ToInt64(ctx, &N, argv[3]) < 0 ||
-        JS_ToInt64(ctx, &r, argv[4]) < 0 || JS_ToInt64(ctx, &p, argv[5]) < 0 ||
-        JS_ToInt64(ctx, &maxmem, argv[6]) < 0 || N < 0 || r < 0 || p < 0 || maxmem < 0) {
+        !read_bytes_view(ctx, argv[1], &salt, &salt_len)) {
         return JS_ThrowTypeError(ctx, "invalid scrypt arguments");
     }
     uint64_t needed = 0;
@@ -5166,10 +5265,18 @@ JSValue js_scrypt_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
         delete job;
         return JS_EXCEPTION;
     }
-    if (pass && pass_len > 0)
-        job->a.assign(pass, pass + pass_len);
-    if (salt && salt_len > 0)
-        job->b.assign(salt, salt + salt_len);
+    try {
+        if (pass && pass_len > 0)
+            job->a.assign(pass, pass + pass_len);
+        if (salt && salt_len > 0)
+            job->b.assign(salt, salt + salt_len);
+    } catch (const std::bad_alloc&) {
+        tjs_release_ctx(ctx, job->ctx_data);
+        JS_FreeValue(ctx, job->als_snapshot);
+        JS_FreeValue(ctx, job->callback);
+        delete job;
+        return JS_ThrowOutOfMemory(ctx);
+    }
     job->keylen = keylen;
     job->N = static_cast<uint64_t>(N);
     job->r = static_cast<uint64_t>(r);
@@ -5200,13 +5307,17 @@ JSValue js_hkdf_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
         argc < 6 || !JS_IsFunction(ctx, argv[5])) {
         return JS_ThrowTypeError(ctx, "invalid hkdf arguments");
     }
-    const char* raw_digest = JS_ToCString(ctx, argv[0]);
+    workerlet::qjs::JsCStringGuard raw_digest(ctx, argv[0]);
     if (!raw_digest)
         return JS_EXCEPTION;
-    const HashAlgoSpec spec = lookup_hash_algo(normalize_algo_name(raw_digest));
-    JS_FreeCString(ctx, raw_digest);
+    const HashAlgoSpec spec = lookup_hash_algo(normalize_algo_name(raw_digest.c_str()));
+    raw_digest.reset();
     if (spec.kind == HashAlgoKind::kInvalid)
         return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest");
+    uint32_t keylen = 0;
+    if (JS_ToUint32(ctx, &keylen, argv[4]) < 0 || keylen > NodeCryptoQuotaState::kMaxKdfKeylen) {
+        return throw_coded(ctx, "ERR_OUT_OF_RANGE", "invalid hkdf arguments", true);
+    }
 
     const uint8_t* ikm = nullptr;
     size_t ikm_len = 0;
@@ -5214,11 +5325,9 @@ JSValue js_hkdf_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
     size_t salt_len = 0;
     const uint8_t* info = nullptr;
     size_t info_len = 0;
-    uint32_t keylen = 0;
     if (!read_bytes_view(ctx, argv[1], &ikm, &ikm_len) ||
         !read_bytes_view(ctx, argv[2], &salt, &salt_len) ||
-        !read_bytes_view(ctx, argv[3], &info, &info_len) ||
-        JS_ToUint32(ctx, &keylen, argv[4]) < 0 || keylen > NodeCryptoQuotaState::kMaxKdfKeylen) {
+        !read_bytes_view(ctx, argv[3], &info, &info_len)) {
         return throw_coded(ctx, "ERR_OUT_OF_RANGE", "invalid hkdf arguments", true);
     }
     const uint64_t reserved = 4096ULL + static_cast<uint64_t>(ikm_len) +
@@ -5240,12 +5349,20 @@ JSValue js_hkdf_async(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
         return JS_EXCEPTION;
     }
     job->hash_spec = spec;
-    if (ikm && ikm_len > 0)
-        job->a.assign(ikm, ikm + ikm_len);
-    if (salt && salt_len > 0)
-        job->b.assign(salt, salt + salt_len);
-    if (info && info_len > 0)
-        job->c.assign(info, info + info_len);
+    try {
+        if (ikm && ikm_len > 0)
+            job->a.assign(ikm, ikm + ikm_len);
+        if (salt && salt_len > 0)
+            job->b.assign(salt, salt + salt_len);
+        if (info && info_len > 0)
+            job->c.assign(info, info + info_len);
+    } catch (const std::bad_alloc&) {
+        tjs_release_ctx(ctx, job->ctx_data);
+        JS_FreeValue(ctx, job->als_snapshot);
+        JS_FreeValue(ctx, job->callback);
+        delete job;
+        return JS_ThrowOutOfMemory(ctx);
+    }
     job->keylen = keylen;
     if (!enqueue_async_kdf_job(b->loop, job)) {
         tjs_release_ctx(ctx, job->ctx_data);
@@ -5264,12 +5381,18 @@ JSValue js_get_hashes(JSContext* ctx, JSValueConst, int, JSValueConst*) {
         "md5",      "sha1",     "sha224",   "sha256",   "sha384",   "sha512",     "sha3-224",
         "sha3-256", "sha3-384", "sha3-512", "shake128", "shake256", "blake2b512", "blake2s256",
     };
-    JSValue arr = JS_NewArray(ctx);
+    workerlet::qjs::JsValueGuard arr(ctx, JS_NewArray(ctx));
+    if (arr.is_exception())
+        return JS_EXCEPTION;
     uint32_t i = 0;
     for (const char* name : kHashes) {
-        JS_SetPropertyUint32(ctx, arr, i++, JS_NewString(ctx, name));
+        JSValue s = JS_NewString(ctx, name);
+        if (JS_IsException(s) ||
+            JS_DefinePropertyValueUint32(ctx, arr.get(), i++, s, JS_PROP_C_W_E) < 0) {
+            return JS_EXCEPTION;
+        }
     }
-    return arr;
+    return arr.release();
 }
 
 JSValue js_get_ciphers(JSContext* ctx, JSValueConst, int, JSValueConst*) {
@@ -5300,12 +5423,18 @@ JSValue js_get_ciphers(JSContext* ctx, JSValueConst, int, JSValueConst*) {
         "id-aes192-wrap-pad",
         "id-aes256-wrap-pad",
     };
-    JSValue arr = JS_NewArray(ctx);
+    workerlet::qjs::JsValueGuard arr(ctx, JS_NewArray(ctx));
+    if (arr.is_exception())
+        return JS_EXCEPTION;
     uint32_t i = 0;
     for (const char* name : kCiphers) {
-        JS_SetPropertyUint32(ctx, arr, i++, JS_NewString(ctx, name));
+        JSValue s = JS_NewString(ctx, name);
+        if (JS_IsException(s) ||
+            JS_DefinePropertyValueUint32(ctx, arr.get(), i++, s, JS_PROP_C_W_E) < 0) {
+            return JS_EXCEPTION;
+        }
     }
-    return arr;
+    return arr.release();
 }
 
 void ensure_class_registered(JSRuntime* rt, JSClassID* id, const char* name,
@@ -5392,6 +5521,43 @@ void crypto_release_kdf_quota(NodeCryptoQuotaState* q, uint64_t bytes) {
 }
 void crypto_pump_pending_queue(NodeCryptoQuotaState* q, uv_loop_t* loop) {
     pump_pending_kdf_queue(q, loop);
+}
+
+void cancel_node_crypto_context(JSContext* ctx, const std::shared_ptr<NodeCryptoQuotaState>& quota,
+                                bool (*matches)(void* ctx_data, void* opaque), void* opaque) {
+    if (!quota || !matches)
+        return;
+    for (auto it = quota->pending_queue.begin(); it != quota->pending_queue.end();) {
+        AsyncKdfWork* job = *it;
+        if (job && job->ctx_data && matches(job->ctx_data, opaque)) {
+            it = quota->pending_queue.erase(it);
+            if (ctx) {
+                tjs_release_ctx(ctx, job->ctx_data);
+                JS_FreeValue(ctx, job->als_snapshot);
+                JS_FreeValue(ctx, job->callback);
+            }
+            job->ctx_data = nullptr;
+            delete job;
+        } else {
+            ++it;
+        }
+    }
+    cancel_node_crypto_keygen_context(ctx, quota, matches, opaque);
+    for (size_t i = 0; i < quota->active_jobs.size(); ++i) {
+        AsyncKdfWork* job = quota->active_jobs[i];
+        if (job && job->ctx_data && matches(job->ctx_data, opaque)) {
+            (void)uv_cancel(reinterpret_cast<uv_req_t*>(&job->req));
+            if (ctx) {
+                tjs_release_ctx(ctx, job->ctx_data);
+                JS_FreeValue(ctx, job->als_snapshot);
+                JS_FreeValue(ctx, job->callback);
+            }
+            job->ctx_data = nullptr;
+            job->als_snapshot = JS_UNDEFINED;
+            job->callback = JS_UNDEFINED;
+            job->ctx = nullptr;
+        }
+    }
 }
 
 void shutdown_node_crypto(JSContext* ctx, const std::shared_ptr<NodeCryptoQuotaState>& quota) {
@@ -5504,15 +5670,25 @@ bool install_node_crypto_natives(JSContext* ctx, uv_loop_t* loop, JSValue native
         JS_FreeValue(ctx, holder);
         return false;
     }
-    JSValue scrypt_sync_fn = JS_NewCFunctionData(ctx, js_scrypt_sync, 7, 0, 1, &holder);
-    JSValue pbkdf2_async_fn = JS_NewCFunctionData(ctx, js_pbkdf2_async, 6, 0, 1, &holder);
-    JSValue scrypt_async_fn = JS_NewCFunctionData(ctx, js_scrypt_async, 8, 0, 1, &holder);
-    JSValue hkdf_async_fn = JS_NewCFunctionData(ctx, js_hkdf_async, 6, 0, 1, &holder);
+    workerlet::qjs::JsValueGuard scrypt_sync_fn(
+        ctx, JS_NewCFunctionData(ctx, js_scrypt_sync, 7, 0, 1, &holder));
+    workerlet::qjs::JsValueGuard pbkdf2_async_fn(
+        ctx, JS_NewCFunctionData(ctx, js_pbkdf2_async, 6, 0, 1, &holder));
+    workerlet::qjs::JsValueGuard scrypt_async_fn(
+        ctx, JS_NewCFunctionData(ctx, js_scrypt_async, 8, 0, 1, &holder));
+    workerlet::qjs::JsValueGuard hkdf_async_fn(
+        ctx, JS_NewCFunctionData(ctx, js_hkdf_async, 6, 0, 1, &holder));
     JS_FreeValue(ctx, holder);
-    if (JS_DefinePropertyValueStr(ctx, native_obj, "cryptoScryptSync", scrypt_sync_fn, 0) < 0 ||
-        JS_DefinePropertyValueStr(ctx, native_obj, "cryptoPbkdf2Async", pbkdf2_async_fn, 0) < 0 ||
-        JS_DefinePropertyValueStr(ctx, native_obj, "cryptoScryptAsync", scrypt_async_fn, 0) < 0 ||
-        JS_DefinePropertyValueStr(ctx, native_obj, "cryptoHkdfAsync", hkdf_async_fn, 0) < 0) {
+    if (scrypt_sync_fn.is_exception() || pbkdf2_async_fn.is_exception() ||
+        scrypt_async_fn.is_exception() || hkdf_async_fn.is_exception() ||
+        JS_DefinePropertyValueStr(ctx, native_obj, "cryptoScryptSync", scrypt_sync_fn.release(),
+                                  0) < 0 ||
+        JS_DefinePropertyValueStr(ctx, native_obj, "cryptoPbkdf2Async", pbkdf2_async_fn.release(),
+                                  0) < 0 ||
+        JS_DefinePropertyValueStr(ctx, native_obj, "cryptoScryptAsync", scrypt_async_fn.release(),
+                                  0) < 0 ||
+        JS_DefinePropertyValueStr(ctx, native_obj, "cryptoHkdfAsync", hkdf_async_fn.release(), 0) <
+            0) {
         return false;
     }
     return true;

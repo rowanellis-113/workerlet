@@ -72,6 +72,9 @@ class ChannelRegistry {
     // `from` is the side that emitted the frame. HELLO must be the
     // first host frame; READY the first worker frame; versions never
     // mix on one connection.
+    // `validate` performs 100% of protocol/sequence/credit/reassembly
+    // checks with zero state mutation and zero heap allocations.
+    ApplyResult validate(ChannelSide from, const protocol::Frame& frame) const;
     ApplyResult apply(ChannelSide from, const protocol::Frame& frame);
     // Zero-copy fast path for ordinary (non-upgrade) worker ResponseHead
     // frames; identical validation and pending-handshake cleanup to apply().
@@ -114,6 +117,36 @@ class ChannelRegistry {
     bool dial_must_reject(uint64_t dial_id, uint32_t* reason) const;
 
   private:
+    ApplyResult validate_hello(const protocol::Frame& frame, uint32_t* out_caps) const;
+    ApplyResult validate_ready(const protocol::Frame& frame, uint32_t* out_caps) const;
+    ApplyResult validate_open(ChannelSide from, const protocol::Frame& f,
+                              ChannelEntry* out_entry) const;
+    ApplyResult validate_accept(ChannelSide from, const protocol::Frame& f, uint64_t* out_dial_id,
+                                ChannelEntry* out_entry) const;
+    ApplyResult validate_reject(ChannelSide from, const protocol::Frame& f,
+                                uint64_t* out_dial_id) const;
+    ApplyResult validate_data(ChannelSide from, const protocol::Frame& f, uint32_t* out_id,
+                              uint64_t* out_message_bytes, uint64_t* out_accumulated,
+                              uint64_t* out_reserved_after) const;
+    ApplyResult validate_credit(ChannelSide from, const protocol::Frame& f, uint32_t* out_id,
+                                ChannelSide* out_beneficiary, uint64_t* out_credit_after) const;
+    ApplyResult validate_half_close(ChannelSide from, const protocol::Frame& f,
+                                    uint32_t* out_id) const;
+    ApplyResult validate_close(ChannelSide from, const protocol::Frame& f, uint32_t* out_id,
+                               uint8_t* out_close_kind, bool* out_confirm_transport) const;
+    ApplyResult validate_cancel(ChannelSide from, const protocol::Frame& f,
+                                protocol::ChannelCancelPayload* out_cancel) const;
+    ApplyResult validate_ack(ChannelSide from, const protocol::Frame& f,
+                             protocol::ChannelAckPayload* out_ack) const;
+    ApplyResult
+    validate_connection_lifetime(ChannelSide from, const protocol::Frame& f,
+                                 protocol::ConnectionLifetimePayload* out_lifetime) const;
+    ApplyResult validate_request_head(ChannelSide from, const protocol::Frame& f,
+                                      bool* out_is_upgrade, ChannelEntry* out_entry) const;
+    ApplyResult validate_response_head(ChannelSide from, const protocol::Frame& f,
+                                       bool* out_is_upgrade, uint32_t* out_channel_id,
+                                       uint64_t* out_max_message_bytes) const;
+
     ApplyResult apply_hello(const protocol::Frame& frame);
     ApplyResult apply_ready(const protocol::Frame& frame);
     ApplyResult apply_open(ChannelSide from, const protocol::Frame& f);
@@ -130,6 +163,7 @@ class ChannelRegistry {
     ApplyResult apply_response_head(ChannelSide from, const protocol::Frame& f);
 
     bool has_capability(uint32_t bit) const { return (effective_caps_ & bit) != 0; }
+    const ChannelEntry* live_entry(uint32_t channel_id, std::string* error) const;
     ChannelEntry* live_entry(uint32_t channel_id, std::string* error);
     // Releases every reservation the entry holds; called exactly once
     // per terminal transition.

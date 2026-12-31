@@ -70,6 +70,7 @@ class WorkerNodeCompatState {
 
     WorkerRuntime* worker() const { return worker_; }
     const std::shared_ptr<NodeCryptoQuotaState>& crypto_quota() const { return crypto_quota_; }
+    JSValue get_dom_exception_ctor(JSContext* ctx) const;
 
     // Internal helpers invoked by C callbacks.
     JSValue env_get(JSContext* ctx, const std::string& key);
@@ -127,6 +128,7 @@ class WorkerNodeCompatState {
     JSValue native_bridge_ = JS_UNDEFINED;
     JSValue globals_state_ = JS_UNDEFINED;
     JSValue primordials_ = JS_UNDEFINED;
+    JSValue dom_exception_ctor_ = JS_UNDEFINED;
 
     enum SliceId : size_t {
         kSlicePath = 0,

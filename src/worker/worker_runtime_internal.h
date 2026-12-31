@@ -19,6 +19,7 @@
 #include "common/channel_io.h"
 #include "worker/worker_request_token.h"
 #include "worker/node_compat.h"
+#include "worker/qjs_raii.h"
 #include "worker/worker_startup_policy.h"
 #include <array>
 #include <cstdint>
@@ -712,6 +713,7 @@ class WorkerRuntime {
     static WorkerRuntime* current_instance() { return g_worker; }
     TJSRuntime* tjs_runtime() const { return runtime_; }
     WorkerNodeCompatState* node_compat() const { return node_compat_.get(); }
+    JSValue take_node_bootstrap_bridge();
     RequestToken* active_token() const { return current_token_; }
     bool is_in_user_top_level_eval() const { return in_user_top_level_eval_; }
     bool handle_scoped_microtask_exception(JSContext* ctx, JSValueConst error) {
@@ -794,6 +796,8 @@ class WorkerRuntime {
     void recycle_token(RequestToken* token);
     void retain_token(RequestToken* token);
     void release_token(RequestToken* token);
+    bool has_live_io_origin(uint64_t origin_gen) const;
+    void maybe_reclaim_io_origin_state(uint64_t origin_gen);
 
     uint64_t active_request_id() const;
     RequestToken* require_active_request(JSContext* ctx, uint64_t explicit_id, bool has_explicit,
@@ -1613,6 +1617,8 @@ class WorkerRuntime {
     JSValue wrapped_reader_read_;
     JSValue close_event_sources_;
     JSValue clear_user_timing_scope_;
+    JSValue node_bootstrap_bridge_;
+    std::unordered_set<uint64_t> origins_with_user_timing_;
     bool top_level_has_user_timing_ = false;
     JSAtom atom_then_;
     JSAtom atom_constructor_;

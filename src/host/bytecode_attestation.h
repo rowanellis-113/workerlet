@@ -1,6 +1,8 @@
 #ifndef WORKERLET_HOST_BYTECODE_ATTESTATION_H
 #define WORKERLET_HOST_BYTECODE_ATTESTATION_H
 
+#include "common/bytecode_attestation_format.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -10,11 +12,16 @@
 
 namespace workerlet::host {
 
-inline constexpr std::size_t kMaxBytecodeAttestationBytes = 64U * 1024U;
-inline constexpr std::size_t kMaxBytecodeAttestationClaimBytes = 1024U;
-inline constexpr std::size_t kEd25519PublicKeyBytes = 32U;
-inline constexpr std::size_t kEd25519SignatureBytes = 64U;
-inline constexpr std::string_view kBytecodeAttestationSchema = "workerlet-bytecode-v1";
+inline constexpr std::size_t kMaxBytecodeAttestationBytes =
+    workerlet::bytecode_format::kMaxAttestationBytes;
+inline constexpr std::size_t kMaxBytecodeAttestationClaimBytes =
+    workerlet::bytecode_format::kMaxAttestationClaimBytes;
+inline constexpr std::size_t kEd25519PublicKeyBytes =
+    workerlet::bytecode_format::kEd25519PublicKeyBytes;
+inline constexpr std::size_t kEd25519SignatureBytes =
+    workerlet::bytecode_format::kEd25519SignatureBytes;
+inline constexpr std::string_view kBytecodeAttestationSchema =
+    workerlet::bytecode_format::kAttestationSchema;
 
 enum class BytecodeArtifactSelection {
     kReject,

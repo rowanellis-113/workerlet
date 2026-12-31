@@ -1,7 +1,7 @@
 // Startup-captured, prototype-pollution-immune primordial table for workerlet
 // nodejs_compat (PROTO-ISO-01). Instantiated once before any user code runs.
 
-export function captureNodePrimordials() {
+export function captureNodePrimordials(bootBridge) {
   const ObjectCtor = Object;
   const FunctionCtor = Function;
   const ArrayCtor = Array;
@@ -92,10 +92,12 @@ export function captureNodePrimordials() {
     BigUint64Array: BigUint64ArrayCtor,
     TypedArrayProto,
 
-    // Web platform globals captured before user code executes
+    // Web platform globals captured before user code executes (R-07: lazy
+    // JS_PROP_AUTOINIT globals URLPattern and ReadableStream..CountQueuingStrategy
+    // are routed through private bootBridge getters below so cold start never
+    // materializes js/streams.js or urlpattern-polyfill while preserving PROTO-ISO-01).
     URL: globalThis.URL,
     URLSearchParams: globalThis.URLSearchParams,
-    URLPattern: globalThis.URLPattern,
     structuredClone: globalThis.structuredClone,
     TextEncoder: globalThis.TextEncoder,
     TextDecoder: globalThis.TextDecoder,
@@ -105,15 +107,26 @@ export function captureNodePrimordials() {
     Event: globalThis.Event,
     EventTarget: globalThis.EventTarget,
     Blob: globalThis.Blob,
-    ReadableStream: globalThis.ReadableStream,
-    WritableStream: globalThis.WritableStream,
-    TransformStream: globalThis.TransformStream,
-    ByteLengthQueuingStrategy: globalThis.ByteLengthQueuingStrategy,
-    CountQueuingStrategy: globalThis.CountQueuingStrategy,
     TextEncoderStream: globalThis.TextEncoderStream,
     TextDecoderStream: globalThis.TextDecoderStream,
     CompressionStream: globalThis.CompressionStream,
     DecompressionStream: globalThis.DecompressionStream,
+    getStreamGlobal:
+      bootBridge && typeof bootBridge.getStreamGlobal === 'function'
+        ? bootBridge.getStreamGlobal
+        : null,
+    getIntrinsicURLPattern:
+      bootBridge && typeof bootBridge.getIntrinsicURLPattern === 'function'
+        ? bootBridge.getIntrinsicURLPattern
+        : null,
+    getTimingScopeState:
+      bootBridge && typeof bootBridge.getTimingScopeState === 'function'
+        ? bootBridge.getTimingScopeState
+        : null,
+    readEntryFields:
+      bootBridge && typeof bootBridge.readEntryFields === 'function'
+        ? bootBridge.readEntryFields
+        : null,
     atob: globalThis.atob,
     btoa: globalThis.btoa,
     encodeURIComponent: globalThis.encodeURIComponent,
@@ -416,6 +429,40 @@ export function captureNodePrimordials() {
     }
     return P.typedArrayBufferGet(out);
   };
+
+  // Closure-memoized lazy accessors backed exclusively by the one-time
+  // private bootstrap bridge (never reading globalThis[name], never mutating
+  // frozen P).
+  let memoURLPattern;
+  ObjectCtor.defineProperty(P, 'URLPattern', {
+    enumerable: true,
+    configurable: false,
+    get() {
+      if (memoURLPattern === undefined && P.getIntrinsicURLPattern !== null) {
+        memoURLPattern = P.getIntrinsicURLPattern();
+      }
+      return memoURLPattern;
+    },
+  });
+  for (const streamName of [
+    'ReadableStream',
+    'WritableStream',
+    'TransformStream',
+    'ByteLengthQueuingStrategy',
+    'CountQueuingStrategy',
+  ]) {
+    let memoStreamCtor;
+    ObjectCtor.defineProperty(P, streamName, {
+      enumerable: true,
+      configurable: false,
+      get() {
+        if (memoStreamCtor === undefined && P.getStreamGlobal !== null) {
+          memoStreamCtor = P.getStreamGlobal(streamName);
+        }
+        return memoStreamCtor;
+      },
+    });
+  }
 
   return ObjectCtor.freeze(P);
 }

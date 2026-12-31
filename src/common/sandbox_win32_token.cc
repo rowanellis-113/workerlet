@@ -17,25 +17,14 @@ namespace win32_sandbox {
 namespace {
 
 bool utf8_to_wide_windows_path(const std::string& utf8, std::wstring* out) {
-    if (out == nullptr || utf8.empty()) {
+    if (out == nullptr || utf8.empty() || !workerlet::win32::utf8_to_wide(utf8, out)) {
         return false;
     }
-    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-                                           static_cast<int>(utf8.size()), NULL, 0);
-    if (needed <= 0) {
-        return false;
-    }
-    std::wstring wide(static_cast<size_t>(needed), L'\0');
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-                            static_cast<int>(utf8.size()), &wide[0], needed) != needed) {
-        return false;
-    }
-    for (size_t i = 0; i < wide.size(); ++i) {
-        if (wide[i] == L'/') {
-            wide[i] = L'\\';
+    for (size_t i = 0; i < out->size(); ++i) {
+        if ((*out)[i] == L'/') {
+            (*out)[i] = L'\\';
         }
     }
-    *out = std::move(wide);
     return true;
 }
 

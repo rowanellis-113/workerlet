@@ -385,3 +385,17 @@ index 727c28a..643ad90 100644
      for (i = optind; i < argc; i++) {
          const char *filename = argv[i];
          compile_file(ctx, fo, filename, module, out_var_prefix, modname);
+diff --git a/deps/wamr/core/shared/platform/common/posix/posix_memmap.c b/deps/wamr/core/shared/platform/common/posix/posix_memmap.c
+index 54ef7c0..a7d43b2 100644
+--- a/deps/wamr/core/shared/platform/common/posix/posix_memmap.c
++++ b/deps/wamr/core/shared/platform/common/posix/posix_memmap.c
+@@ -43,7 +43,8 @@ os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
+     int map_prot = PROT_NONE;
+ #if (defined(__APPLE__) || defined(__MACH__)) && defined(__arm64__) \
+     && defined(TARGET_OS_OSX) && TARGET_OS_OSX != 0
+-    int map_flags = MAP_ANONYMOUS | MAP_PRIVATE | MAP_JIT;
++    int map_flags =
++        MAP_ANONYMOUS | MAP_PRIVATE | ((prot & MMAP_PROT_EXEC) ? MAP_JIT : 0);
+ #else
+     int map_flags = MAP_ANONYMOUS | MAP_PRIVATE;
+ #endif

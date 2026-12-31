@@ -533,8 +533,8 @@ export function installNodeWhatwgUrlSupport(P, getUtil) {
     configurable: true,
   });
 
-  // ---- URLPattern (PR32-P0-2: delegates 100% of matching to real startup P.URLPattern) ----
-  const RealURLPattern = P.URLPattern;
+  // ---- URLPattern (PR32-P0-2 & R-07: lazily resolves intrinsic URLPattern on first use) ----
+  let RealURLPattern = null;
   const kPatternBrand = SymbolCtor('kURLPatternBrand');
 
   function assertPatternThis(self) {
@@ -632,7 +632,11 @@ export function installNodeWhatwgUrlSupport(P, getUtil) {
         }
       }
     }
-    const realInst = reflectConstruct(RealURLPattern, realArgs, RealURLPattern);
+    const Ctor =
+      RealURLPattern ||
+      (RealURLPattern =
+        typeof P.getIntrinsicURLPattern === 'function' ? P.getIntrinsicURLPattern() : P.URLPattern);
+    const realInst = reflectConstruct(Ctor, realArgs, Ctor);
     this[kPatternBrand] = realInst;
   }
 
@@ -714,6 +718,9 @@ export function installNodeWhatwgUrlSupport(P, getUtil) {
     configurable: true,
   });
 
+  // Delete the uninitialized JS_PROP_AUTOINIT slot before defining the wrapper so
+  // QuickJS JS_DefineProperty does not trigger JS_AutoInitProperty on cold start.
+  delete globalThis.URLPattern;
   objectDefineProperty(globalThis, 'URLPattern', {
     value: URLPattern,
     writable: true,

@@ -13,6 +13,7 @@
 #include "runtime/client_memory.h"
 
 #include "workerlet/runtime.h"
+#include "common/bytecode_attestation_format.h"
 #include "host/active_state.h"
 #include "host/artifact_safe_read.h"
 #include "host/config.h"
@@ -928,20 +929,15 @@ bool parse_generation_digest_document(const std::string& bytes, std::string* out
         return false;
     }
     json_error_t parse_error;
-    json_t* root = json_loadb(bytes.data(), bytes.size(), JSON_REJECT_DUPLICATES, &parse_error);
-    if (root == nullptr || !json_is_object(root) || json_object_size(root) != 1) {
-        if (root) {
-            json_decref(root);
-        }
+    UniqueJson root(json_loadb(bytes.data(), bytes.size(), JSON_REJECT_DUPLICATES, &parse_error));
+    if (!root || !json_is_object(root.get()) || json_object_size(root.get()) != 1) {
         return false;
     }
-    json_t* generation = json_object_get(root, "generation");
+    json_t* generation = json_object_get(root.get(), "generation");
     if (!json_is_string(generation)) {
-        json_decref(root);
         return false;
     }
     const std::string digest = json_string_value(generation);
-    json_decref(root);
     if (digest.size() != 71 || digest.compare(0, 7, "sha256:") != 0) {
         return false;
     }
@@ -1056,8 +1052,8 @@ CommittedBundleMeta capture_committed_bundle_meta(const ManagedHostOptions& opti
     }
     std::string sidecar_str;
     FileStatIdentity cache_st;
-    if (read_file_at(gen_dir, "bundle.cache.qjsb", kMaxArtifactFileBytes, &sidecar_str,
-                     &cache_st) == ReadFileStatus::kOk &&
+    if (read_file_at(gen_dir, workerlet::bytecode_format::kLocalCacheSidecarFile,
+                     kMaxArtifactFileBytes, &sidecar_str, &cache_st) == ReadFileStatus::kOk &&
         cache_st.size > 0) {
         const std::vector<std::uint8_t> sidecar_bytes(sidecar_str.begin(), sidecar_str.end());
         meta.has_cache_stat = true;
@@ -1094,8 +1090,8 @@ void ensure_generation_local_bytecode_cache(const ManagedDir& app_state_dir,
         expected_hex.remove_prefix(7U);
     }
     std::string existing_sidecar;
-    if (read_file_at(gen_dir, "bundle.cache.qjsb", kMaxArtifactFileBytes, &existing_sidecar) ==
-        ReadFileStatus::kOk) {
+    if (read_file_at(gen_dir, workerlet::bytecode_format::kLocalCacheSidecarFile,
+                     kMaxArtifactFileBytes, &existing_sidecar) == ReadFileStatus::kOk) {
         const std::span<const std::uint8_t> span(
             reinterpret_cast<const std::uint8_t*>(existing_sidecar.data()),
             existing_sidecar.size());
@@ -1121,11 +1117,13 @@ void ensure_generation_local_bytecode_cache(const ManagedDir& app_state_dir,
             &sidecar_bytes, &encode_err)) {
         return;
     }
-    const std::string tmp_name = "bundle.cache.qjsb.tmp." + operation_id;
+    const std::string tmp_name =
+        std::string(workerlet::bytecode_format::kLocalCacheSidecarFile) + ".tmp." + operation_id;
     std::string write_err;
     if (write_file_at(gen_dir, tmp_name, std::string(sidecar_bytes.begin(), sidecar_bytes.end()),
                       &write_err)) {
-        if (gen_dir.atomic_replace_file(tmp_name, "bundle.cache.qjsb")) {
+        if (gen_dir.atomic_replace_file(tmp_name,
+                                        workerlet::bytecode_format::kLocalCacheSidecarFile)) {
             (void)gen_dir.sync_dir_barrier();
         } else {
             (void)gen_dir.unlink_file(tmp_name, /*ignore_missing=*/true);
@@ -1170,7 +1168,8 @@ bool try_load_cached_generation_artifact(
     std::string sidecar_str;
     FileStatIdentity cache_st;
     const ReadFileStatus sidecar_status =
-        read_file_at(gen_dir, "bundle.cache.qjsb", kMaxArtifactFileBytes, &sidecar_str, &cache_st);
+        read_file_at(gen_dir, workerlet::bytecode_format::kLocalCacheSidecarFile,
+                     kMaxArtifactFileBytes, &sidecar_str, &cache_st);
     if (sidecar_status != ReadFileStatus::kOk) {
         return false;
     }
@@ -1403,18 +1402,14 @@ bool reject_unknown_keys(json_t* object, const std::set<std::string>& allowed) {
 bool parse_env_metadata(const std::string& json, std::vector<EnvironmentSnapshotMetadata>* out,
                         std::string* error) {
     json_error_t parse_error;
-    json_t* root = json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES, &parse_error);
-    if (root == nullptr || !json_is_object(root) || json_object_size(root) != 1) {
+    UniqueJson root(json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES, &parse_error));
+    if (!root || !json_is_object(root.get()) || json_object_size(root.get()) != 1) {
         *error = "invalid environment metadata snapshot";
-        if (root) {
-            json_decref(root);
-        }
         return false;
     }
-    json_t* environment = json_object_get(root, "environment");
+    json_t* environment = json_object_get(root.get(), "environment");
     if (!json_is_array(environment)) {
         *error = "invalid environment metadata snapshot";
-        json_decref(root);
         return false;
     }
     std::size_t index = 0;
@@ -1422,7 +1417,6 @@ bool parse_env_metadata(const std::string& json, std::vector<EnvironmentSnapshot
     json_array_foreach(environment, index, item) {
         if (!json_is_object(item)) {
             *error = "invalid environment metadata entry";
-            json_decref(root);
             return false;
         }
         static const std::set<std::string> kEntryFields = {
@@ -1433,7 +1427,6 @@ bool parse_env_metadata(const std::string& json, std::vector<EnvironmentSnapshot
         };
         if (!reject_unknown_keys(item, kEntryFields)) {
             *error = "unknown environment metadata field";
-            json_decref(root);
             return false;
         }
         json_t* name = json_object_get(item, "name");
@@ -1442,7 +1435,6 @@ bool parse_env_metadata(const std::string& json, std::vector<EnvironmentSnapshot
         json_t* revision = json_object_get(item, "revision");
         if (!json_is_string(name) || !json_is_string(source)) {
             *error = "invalid environment metadata entry";
-            json_decref(root);
             return false;
         }
         EnvironmentSnapshotMetadata metadata;
@@ -1451,7 +1443,6 @@ bool parse_env_metadata(const std::string& json, std::vector<EnvironmentSnapshot
         if (source_text == "secret") {
             if (!json_is_string(key_id) || !json_is_string(revision)) {
                 *error = "invalid secret environment metadata entry";
-                json_decref(root);
                 return false;
             }
             metadata.source = EnvironmentValueSource::kSecret;
@@ -1461,12 +1452,10 @@ bool parse_env_metadata(const std::string& json, std::vector<EnvironmentSnapshot
             metadata.source = EnvironmentValueSource::kLiteral;
         } else {
             *error = "invalid environment metadata source";
-            json_decref(root);
             return false;
         }
         out->push_back(std::move(metadata));
     }
-    json_decref(root);
     return true;
 }
 
@@ -1475,12 +1464,9 @@ bool parse_artifact_json(const std::string& json, SelectedArtifactKind* selected
                          std::string* source_name, std::string* attestation_digest,
                          std::string* error) {
     json_error_t parse_error;
-    json_t* root = json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES, &parse_error);
-    if (root == nullptr || !json_is_object(root)) {
+    UniqueJson root(json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES, &parse_error));
+    if (!root || !json_is_object(root.get())) {
         *error = "invalid artifact snapshot";
-        if (root) {
-            json_decref(root);
-        }
         return false;
     }
     // M2 item 7: "reason" is OPTIONAL — an old committed artifact record
@@ -1493,19 +1479,17 @@ bool parse_artifact_json(const std::string& json, SelectedArtifactKind* selected
         "attestationDigest",
         "reason",
     };
-    if (!reject_unknown_keys(root, kArtifactFields)) {
+    if (!reject_unknown_keys(root.get(), kArtifactFields)) {
         *error = "unknown artifact snapshot field";
-        json_decref(root);
         return false;
     }
-    json_t* kind = json_object_get(root, "selected");
-    json_t* name = json_object_get(root, "sourceName");
-    json_t* digest = json_object_get(root, "attestationDigest");
-    json_t* reason = json_object_get(root, "reason");
+    json_t* kind = json_object_get(root.get(), "selected");
+    json_t* name = json_object_get(root.get(), "sourceName");
+    json_t* digest = json_object_get(root.get(), "attestationDigest");
+    json_t* reason = json_object_get(root.get(), "reason");
     if (!json_is_string(kind) || !json_is_string(name) || !json_is_string(digest) ||
         (reason != nullptr && !json_is_string(reason))) {
         *error = "invalid artifact snapshot record";
-        json_decref(root);
         return false;
     }
     const std::string kind_text = json_string_value(kind);
@@ -1515,12 +1499,10 @@ bool parse_artifact_json(const std::string& json, SelectedArtifactKind* selected
         *selected = SelectedArtifactKind::kSource;
     } else {
         *error = "invalid artifact kind";
-        json_decref(root);
         return false;
     }
     *source_name = json_string_value(name);
     *attestation_digest = json_is_string(digest) ? json_string_value(digest) : "";
-    json_decref(root);
     return true;
 }
 
@@ -1693,18 +1675,14 @@ std::string host_policy_identity(const HostPolicy& host) {
 // defaults to "bundle.mjs".
 bool config_entry_name(const std::string& workerlet_json, std::string* out) {
     json_error_t parse_error;
-    json_t* root = json_loadb(workerlet_json.data(), workerlet_json.size(), JSON_REJECT_DUPLICATES,
-                              &parse_error);
-    if (root == nullptr || !json_is_object(root)) {
-        if (root) {
-            json_decref(root);
-        }
+    UniqueJson root(json_loadb(workerlet_json.data(), workerlet_json.size(), JSON_REJECT_DUPLICATES,
+                               &parse_error));
+    if (!root || !json_is_object(root.get())) {
         return false;
     }
-    json_t* entry = json_object_get(root, "entry");
+    json_t* entry = json_object_get(root.get(), "entry");
     if (entry == nullptr) {
         *out = "bundle.mjs";
-        json_decref(root);
         return true;
     }
     const bool ok =
@@ -1712,7 +1690,6 @@ bool config_entry_name(const std::string& workerlet_json, std::string* out) {
     if (ok) {
         *out = json_string_value(entry);
     }
-    json_decref(root);
     return ok;
 }
 
@@ -1749,7 +1726,7 @@ std::string derive_source_name(const std::string& application, const std::string
 std::string expected_source_suffix(const std::string& workerlet_json,
                                    bool bytecode_attestation_present) {
     if (bytecode_attestation_present) {
-        return "bundle.qjsb";
+        return workerlet::bytecode_format::kBytecodeArtifactFile;
     }
     std::string entry;
     if (config_entry_name(workerlet_json, &entry)) {
@@ -2369,7 +2346,8 @@ ValidatedGeneration validate_committed_generation(const ManagedDir& app_state_di
         const ReadFileStatus attestation_status = read_file_at(
             generation_dir, "attestation.json", kMaxAttestationFileBytes, &attestation_json);
         const ReadFileStatus signature_status =
-            read_file_at(generation_dir, "bytecode.sig", kBytecodeSignatureBytes, &signature_bytes);
+            read_file_at(generation_dir, workerlet::bytecode_format::kSignatureArtifactFile,
+                         kBytecodeSignatureBytes, &signature_bytes);
         const bool complete_snapshot =
             bundle_status == ReadFileStatus::kOk && source_status == ReadFileStatus::kOk &&
             effective_status == ReadFileStatus::kOk && env_status == ReadFileStatus::kOk &&
@@ -2874,7 +2852,7 @@ DeployOutcome run_deploy_operation(ManagedHostOptions* options, const std::strin
                       std::string(prepared.source_bytes.begin(), prepared.source_bytes.end()),
                       &error) &&
         (local_cache_sidecar.empty() ||
-         write_file_at(staging_dir, "bundle.cache.qjsb",
+         write_file_at(staging_dir, workerlet::bytecode_format::kLocalCacheSidecarFile,
                        std::string(local_cache_sidecar.begin(), local_cache_sidecar.end()),
                        &error)) &&
         (prepared.bytecode_bytes.empty() ||
@@ -2885,7 +2863,7 @@ DeployOutcome run_deploy_operation(ManagedHostOptions* options, const std::strin
          write_file_at(staging_dir, "attestation.json", prepared.attestation_json_text, &error)) &&
         (prepared.signature_bytes.empty() ||
          write_file_at(
-             staging_dir, "bytecode.sig",
+             staging_dir, workerlet::bytecode_format::kSignatureArtifactFile,
              std::string(prepared.signature_bytes.begin(), prepared.signature_bytes.end()),
              &error)) &&
         write_file_at(staging_dir, "effective.json", effective.effective_json, &error) &&

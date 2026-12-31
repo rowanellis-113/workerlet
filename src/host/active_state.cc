@@ -16,6 +16,7 @@
 
 #include "host/artifact_safe_read.h"
 #include "host/config.h"
+#include "host/json_codec.h"
 #include "common/json_escape.h"
 
 #include <jansson.h>
@@ -247,9 +248,9 @@ ActiveStateDocumentResult parse_active_state_json(std::string_view expected_appl
     }
 
     json_error_t parse_error;
-    json_t* root =
-        json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES | JSON_ALLOW_NUL, &parse_error);
-    if (root == nullptr) {
+    UniqueJson root(json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES | JSON_ALLOW_NUL,
+                               &parse_error));
+    if (!root) {
         const enum json_error_code parse_code = json_error_code(&parse_error);
         set_error(result.error,
                   parse_code == json_error_duplicate_key ? ErrorCode::kDuplicateKey
@@ -257,9 +258,8 @@ ActiveStateDocumentResult parse_active_state_json(std::string_view expected_appl
                   "", "invalid active state document");
         return result;
     }
-    if (!json_is_object(root)) {
+    if (!json_is_object(root.get())) {
         set_error(result.error, ErrorCode::kInvalidJson, "", "active state must be a JSON object");
-        json_decref(root);
         return result;
     }
 
@@ -268,14 +268,13 @@ ActiveStateDocumentResult parse_active_state_json(std::string_view expected_appl
     // string, which must not be confused with the field being absent.
     std::array<bool, kFieldCount> present{};
     std::string values[kFieldCount];
-    for (void* iter = json_object_iter(root); iter != nullptr;
-         iter = json_object_iter_next(root, iter)) {
+    for (void* iter = json_object_iter(root.get()); iter != nullptr;
+         iter = json_object_iter_next(root.get(), iter)) {
         const std::string_view key(json_object_iter_key(iter), json_object_iter_key_len(iter));
         // NUL bytes in keys are rejected by the upstream parser; this check
         // is defensive and must never splice the key into the path.
         if (key.find('\0') != std::string_view::npos) {
             set_error(result.error, ErrorCode::kInvalidValue, "", "object key contains a NUL byte");
-            json_decref(root);
             return result;
         }
         std::size_t index = 0;
@@ -287,20 +286,18 @@ ActiveStateDocumentResult parse_active_state_json(std::string_view expected_appl
         if (index == kFieldCount) {
             set_error(result.error, ErrorCode::kUnknownField, "/" + escape_pointer_component(key),
                       "unknown active state field");
-            json_decref(root);
             return result;
         }
         json_t* value = json_object_iter_value(iter);
         if (!json_is_string(value)) {
             set_error(result.error, ErrorCode::kInvalidValue, "/" + std::string(kFieldNames[index]),
                       "active state field must be a string");
-            json_decref(root);
             return result;
         }
         present[index] = true;
         values[index].assign(json_string_value(value), json_string_length(value));
     }
-    json_decref(root);
+    root.reset();
 
     if (values[kSchemaField] != kActiveStateSchema) {
         set_error(result.error, ErrorCode::kInvalidValue, "/schema",

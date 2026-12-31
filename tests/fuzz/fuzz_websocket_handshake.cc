@@ -2,11 +2,11 @@
 // The actual host request gate and response builder are linked, alongside
 // the custom codec. OpenSSL supplies an independent SHA-1 oracle only.
 #include "host/request_normalization.h"
-#include "host/request_header_budget.h"
 #include "host/ws_codec.h"
 #include "host/websocket_session.h"
 
 #include <openssl/evp.h>
+#include <boost/beast/core/buffers_prefix.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/system/system_error.hpp>
 #include <boost/asio/system_executor.hpp>
@@ -184,6 +184,87 @@ class InputStream {
     }
 };
 
+// Count the serialized request head, including its final CRLFCRLF, so the
+// 8192-byte fuzz read budget is independent of TCP/buffer fragmentation splits.
+class RequestHeaderBudget {
+  public:
+    explicit RequestHeaderBudget(std::size_t limit) : limit_(limit) {}
+
+    template <class ConstBuffers> bool observe(const ConstBuffers& buffers) {
+        if (complete_ || exceeded_)
+            return !exceeded_;
+        static constexpr char end[] = "\r\n\r\n";
+        auto at = boost::asio::buffer_sequence_begin(buffers);
+        const auto last = boost::asio::buffer_sequence_end(buffers);
+        for (; at != last; ++at) {
+            const auto buffer = *at;
+            const auto* data = static_cast<const unsigned char*>(buffer.data());
+            for (std::size_t i = 0; i < buffer.size(); ++i) {
+                if (bytes_ == limit_) {
+                    exceeded_ = true;
+                    return false;
+                }
+                ++bytes_;
+                const unsigned char byte = data[i];
+                matched_ = byte == static_cast<unsigned char>(end[matched_])
+                               ? matched_ + 1
+                               : (byte == '\r' ? 1 : 0);
+                if (matched_ == 4) {
+                    complete_ = true;
+                    return true;
+                }
+            }
+        }
+        return true;
+    }
+
+    bool exceeded() const { return exceeded_; }
+
+  private:
+    std::size_t limit_;
+    std::size_t bytes_ = 0;
+    unsigned matched_ = 0;
+    bool complete_ = false;
+    bool exceeded_ = false;
+};
+
+template <class Stream> class HeaderLimitedReadStream {
+  public:
+    using executor_type = typename Stream::executor_type;
+
+    HeaderLimitedReadStream(Stream& stream, std::size_t limit) : stream_(stream), budget_(limit) {}
+
+    executor_type get_executor() noexcept { return stream_.get_executor(); }
+
+    template <class ConstBuffers> bool observe_initial_buffer(const ConstBuffers& buffers) {
+        return budget_.observe(buffers);
+    }
+
+    template <class MutableBuffers>
+    std::size_t read_some(const MutableBuffers& buffers, boost::system::error_code& error) {
+        if (budget_.exceeded()) {
+            error = boost::beast::http::error::header_limit;
+            return 0;
+        }
+        const auto bytes = stream_.read_some(buffers, error);
+        if (!budget_.observe(boost::beast::buffers_prefix(bytes, buffers)))
+            error = boost::beast::http::error::header_limit;
+        return bytes;
+    }
+
+    template <class MutableBuffers> std::size_t read_some(const MutableBuffers& buffers) {
+        boost::system::error_code error;
+        const auto bytes = read_some(buffers, error);
+        if (error)
+            throw boost::system::system_error(error);
+        return bytes;
+    }
+
+  private:
+    Stream& stream_;
+    RequestHeaderBudget budget_;
+};
+
 HttpObserved http_request(const std::string& input, bool fragmented, size_t initial = 0) {
     namespace beast = boost::beast;
     namespace http = beast::http;
@@ -197,7 +278,7 @@ HttpObserved http_request(const std::string& input, bool fragmented, size_t init
     boost::asio::buffer_copy(buffer.prepare(initial), boost::asio::buffer(input.data(), initial));
     buffer.commit(initial);
     InputStream input_stream(input, fragmented, initial);
-    host::HeaderLimitedReadStream<InputStream> stream(input_stream, 8192);
+    HeaderLimitedReadStream<InputStream> stream(input_stream, 8192);
     HttpObserved out;
     if (!stream.observe_initial_buffer(buffer.data()))
         error = http::error::header_limit;

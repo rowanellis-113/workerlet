@@ -3,13 +3,19 @@
 
 #include "common/win32_compat.h"
 #if defined(_WIN32)
-extern "C" BOOL WINAPI workerlet_test_rollback_create(LPCSTR, LPSTR, LPSECURITY_ATTRIBUTES,
-                                                      LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID,
-                                                      LPCSTR, LPSTARTUPINFOA,
-                                                      LPPROCESS_INFORMATION);
+extern "C" BOOL WINAPI workerlet_test_rollback_create_w(LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES,
+                                                        LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID,
+                                                        LPCWSTR, LPSTARTUPINFOW,
+                                                        LPPROCESS_INFORMATION);
+extern "C" BOOL WINAPI workerlet_test_rollback_create_as_user_w(HANDLE, LPCWSTR, LPWSTR,
+                                                                LPSECURITY_ATTRIBUTES,
+                                                                LPSECURITY_ATTRIBUTES, BOOL, DWORD,
+                                                                LPVOID, LPCWSTR, LPSTARTUPINFOW,
+                                                                LPPROCESS_INFORMATION);
 extern "C" BOOL WINAPI workerlet_test_rollback_terminate(HANDLE, UINT);
 #if defined(WORKERLET_TEST_SPAWN_ROLLBACK_RENAME)
-#define CreateProcessA workerlet_test_rollback_create
+#define CreateProcessW workerlet_test_rollback_create_w
+#define CreateProcessAsUserW workerlet_test_rollback_create_as_user_w
 #define TerminateProcess workerlet_test_rollback_terminate
 #endif
 #else

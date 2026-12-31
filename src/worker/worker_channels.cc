@@ -415,8 +415,10 @@ JSValue WorkerRuntime::js_channel_open_impl(JSContext* ctx, int argc, JSValueCon
             // No OPEN was committed, so nothing exists at the peer to
             // cancel. Constructor admission is synchronous and bounded;
             // it cannot leave an unannounced owner after HTTP completion.
+            const uint64_t failed_origin_gen = pending->second.origin_generation;
             JS_FreeValue(ctx, pending->second.callback);
             g_worker->pending_connections_.erase(pending);
+            g_worker->maybe_reclaim_io_origin_state(failed_origin_gen);
             return JS_ThrowRangeError(ctx, "WebSocket IPC writer budget exceeded");
         }
         return JS_NewBigUint64(ctx, open.dial_id);
@@ -1849,11 +1851,13 @@ void WorkerRuntime::pump_channels() {
             !owner.lifetime_pinned && !native_proxy_peer_live(owner) &&
             !connection_http_request_active(owner) &&
             !channels_->registry().find(it->first, NULL)) {
+            const uint64_t closed_origin_gen = owner.origin_generation;
             JS_FreeValue(ctx_, owner.callback);
             cancel_binding_calls_for_owner(owner.request_id, owner.origin_generation);
             release_coupling(owner);
             release_origin_token(owner);
             it = connections_.erase(it);
+            maybe_reclaim_io_origin_state(closed_origin_gen);
         } else
             ++it;
     }
@@ -1868,8 +1872,10 @@ void WorkerRuntime::pump_channels() {
         if (owner.committed && !owner.active_event && owner.events.empty() &&
             !connection_http_request_active(owner) &&
             !channels_->registry().pending_dial(it->first)) {
+            const uint64_t closed_origin_gen = owner.origin_generation;
             JS_FreeValue(ctx_, owner.callback);
             it = pending_connections_.erase(it);
+            maybe_reclaim_io_origin_state(closed_origin_gen);
         } else
             ++it;
     }

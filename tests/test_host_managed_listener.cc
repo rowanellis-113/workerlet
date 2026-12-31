@@ -1367,13 +1367,16 @@ void test_e1_admission_queue(const std::string& worker_path) {
         const SocketHandle fd1 = connect_listener(listener.bound_port());
         send_raw_request(
             fd1,
-            "GET /@workerlet/q-one/?delay=250&id=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            "GET /@workerlet/q-one/?delay=800&id=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        const auto wait_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (pool->inflight() < 1 && std::chrono::steady_clock::now() < wait_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
         const SocketHandle fd2 = connect_listener(listener.bound_port());
         send_raw_request(
             fd2,
             "GET /@workerlet/q-one/?delay=0&id=2 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
         const SocketHandle fd3 = connect_listener(listener.bound_port());
         const HttpResponse full = http_exchange(
             fd3,

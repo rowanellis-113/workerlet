@@ -7,6 +7,7 @@
 #include "host/host_config_model.h"
 
 #include "host/config.h"
+#include "host/json_codec.h"
 #include "host/units.h"
 #include "common/node_builtin_modules.h"
 #include "common/protocol.h"
@@ -791,13 +792,12 @@ bool parse_recovery(json_t* root, RecoveryConfig* out) {
 
 bool parse_host_config(std::string_view json, ParsedHostConfig* out, std::string* error) {
     json_error_t parse_error;
-    json_t* root = json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES, &parse_error);
+    UniqueJson root_owner(
+        json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES, &parse_error));
+    json_t* root = root_owner.get();
     if (root == nullptr || !json_is_object(root)) {
         if (error != nullptr) {
             *error = "invalid host.json";
-        }
-        if (root != nullptr) {
-            json_decref(root);
         }
         return false;
     }
@@ -806,7 +806,6 @@ bool parse_host_config(std::string_view json, ParsedHostConfig* out, std::string
         if (error != nullptr) {
             *error = message;
         }
-        json_decref(root);
         return false;
     };
 
@@ -816,7 +815,6 @@ bool parse_host_config(std::string_view json, ParsedHostConfig* out, std::string
             *error = "unsupported apiVersion \"" + api_version +
                      "\"; workerlet requires \"workerlet/host-v3\"";
         }
-        json_decref(root);
         return false;
     }
     ParsedHostConfig config;
@@ -1014,7 +1012,6 @@ bool parse_host_config(std::string_view json, ParsedHostConfig* out, std::string
     }
 
     *out = std::move(config);
-    json_decref(root);
     return true;
 }
 

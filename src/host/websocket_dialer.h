@@ -2,9 +2,19 @@
 #define WORKERLET_HOST_WEBSOCKET_DIALER_H
 #include "common/egress_policy.h"
 #include "host/worker_executor.h"
+#include <cstddef>
 #include <memory>
 
+typedef struct ssl_ctx_st SSL_CTX;
+
 namespace workerlet::host {
+struct TlsTrustStoreResult {
+    bool ok = false;
+    bool used_env_override = false;
+    std::size_t certs_loaded = 0;
+};
+TlsTrustStoreResult configure_tls_trust_store(SSL_CTX* ctx);
+
 enum class DialPhase { kDns, kTcp, kTls, kHandshake, kProvisional, kOpen, kStopped };
 struct WebSocketDialerOptions {
     std::shared_ptr<ServiceChannelBudget> budget;

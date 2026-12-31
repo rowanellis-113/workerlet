@@ -34,8 +34,8 @@ struct WorkerSupervisorOptions {
     // generation.
     ManagedHostOptions* managed_options = nullptr;
     // Fallback application name used for probe URL authority and structured
-    // logs when managed_options is nullptr (e.g. custom health_check_reader,
-    // Windows builds, or embedded tests).
+    // logs when managed_options is nullptr (e.g. custom health_check_reader
+    // or embedded tests).
     std::string application;
     // The App's recovery policy — used only for the probe-interval
     // jitter basis points.

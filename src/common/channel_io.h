@@ -75,7 +75,6 @@ class ChannelIO {
                          std::string* error);
     bool next_fragment(protocol::Frame* frame,
                        size_t payload_capacity = protocol::kMaxPayloadSize - 4);
-    bool commit_fragment(const protocol::Frame& frame, std::string* error);
     std::shared_ptr<const ChannelMessage> take_message();
     void teardown_all(uint32_t reason);
     bool advance_time(uint64_t elapsed_ms);

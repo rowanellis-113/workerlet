@@ -327,50 +327,46 @@ void WebSocketSession::write() {
         write_timer_.expires_after(std::chrono::milliseconds(write_timeout_ms_));
         write_timer_.async_wait([self = shared_from_this()](beast::error_code error) {
             if (!error) {
-                if (getenv("WORKERLET_DEBUG_CREDIT"))
-                    fprintf(stderr, "[dbg] WRITE TIMEOUT abort\n");
                 self->abort();
             }
         });
     }
-    network_->write(asio::buffer(*item.bytes), [self = shared_from_this(),
-                                                item](beast::error_code error, size_t) {
-        if (self->stopped_)
-            return;
-        self->writing_ = false;
-        self->write_timer_.cancel();
-        if (error) {
-            if (getenv("WORKERLET_DEBUG_CREDIT"))
-                fprintf(stderr, "[dbg] WRITE ERROR abort: %s\n", error.message().c_str());
-            self->abort();
-            return;
-        }
-        self->queued_write_bytes_ -= item.bytes->size() + 256;
-        self->touch_idle();
-        self->writes_.pop_front();
-        if (item.handshake) {
-            self->upgraded_ = true;
-            self->pump_input();
-        }
-        if (item.credit && !self->host_closed_) {
-            // Credit was already returned at receive time (early
-            // window); completions only reopen the release gate
-            // once the queue has drained below the watermark.
-            self->release_credit();
-        }
-        if (item.close) {
-            self->close_written_ = true;
-            if (self->peer_closed_ || self->fail_after_write_) {
-                self->finish();
-                return;
-            }
-        }
-        if (self->fail_after_write_ && self->writes_.empty()) {
-            self->finish();
-            return;
-        }
-        self->write();
-    });
+    network_->write(asio::buffer(*item.bytes),
+                    [self = shared_from_this(), item](beast::error_code error, size_t) {
+                        if (self->stopped_)
+                            return;
+                        self->writing_ = false;
+                        self->write_timer_.cancel();
+                        if (error) {
+                            self->abort();
+                            return;
+                        }
+                        self->queued_write_bytes_ -= item.bytes->size() + 256;
+                        self->touch_idle();
+                        self->writes_.pop_front();
+                        if (item.handshake) {
+                            self->upgraded_ = true;
+                            self->pump_input();
+                        }
+                        if (item.credit && !self->host_closed_) {
+                            // Credit was already returned at receive time (early
+                            // window); completions only reopen the release gate
+                            // once the queue has drained below the watermark.
+                            self->release_credit();
+                        }
+                        if (item.close) {
+                            self->close_written_ = true;
+                            if (self->peer_closed_ || self->fail_after_write_) {
+                                self->finish();
+                                return;
+                            }
+                        }
+                        if (self->fail_after_write_ && self->writes_.empty()) {
+                            self->finish();
+                            return;
+                        }
+                        self->write();
+                    });
 }
 void WebSocketSession::read() {
     if (stopped_ || reading_ || !upgraded_ || peer_closed_ || !credit_ || pending_input_)

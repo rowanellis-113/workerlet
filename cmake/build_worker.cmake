@@ -600,7 +600,7 @@ if(WORKERLET_BUILD_WORKER)
         PRIVATE workerlet_compression
     )
     if(WIN32)
-        target_link_libraries(workerlet_worker_core PUBLIC advapi32 bcrypt)
+        target_link_libraries(workerlet_worker_core PUBLIC advapi32 bcrypt shell32)
     endif()
     target_compile_definitions(
         workerlet_worker_core PRIVATE
@@ -644,6 +644,9 @@ if(WORKERLET_BUILD_WORKER)
     target_link_libraries(workerlet-core PRIVATE
         workerlet_worker_core
         workerlet_warnings)
+    if(WIN32)
+        target_link_libraries(workerlet-core PRIVATE shell32)
+    endif()
     if(WORKERLET_GENERATE_LINK_MAP)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
            CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -687,6 +690,9 @@ if(WORKERLET_BUILD_WORKER)
             workerlet_jansson
             mbedcrypto
             workerlet_sanitizers)
+        if(WIN32)
+            target_link_libraries(workerlet-compile PRIVATE shell32)
+        endif()
         if(WORKERLET_ENABLE_LTO AND WORKERLET_IPO_SUPPORTED)
             set_property(TARGET workerlet-compile PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
         endif()

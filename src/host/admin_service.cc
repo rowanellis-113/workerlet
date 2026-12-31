@@ -74,14 +74,7 @@ bool utf8_to_wide_socket_path(const std::string& utf8, std::wstring* out) {
     if (utf8.empty()) {
         return false;
     }
-    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-                                           static_cast<int>(utf8.size()), nullptr, 0);
-    if (needed <= 0) {
-        return false;
-    }
-    out->assign(static_cast<std::size_t>(needed), L'\0');
-    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-                               static_cast<int>(utf8.size()), out->data(), needed) == needed;
+    return workerlet::win32::utf8_to_wide(utf8, out);
 }
 
 bool query_win32_af_unix_identity(const std::string& utf8_path, std::uint32_t* volume_serial,

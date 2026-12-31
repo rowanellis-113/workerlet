@@ -11,6 +11,11 @@
 #include <fcntl.h>
 #if defined(_WIN32)
 #include "common/win32_compat.h"
+#include <aclapi.h>
+#include <winioctl.h>
+#ifndef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+#define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x2
+#endif
 #else
 #include <sys/stat.h>
 #endif
@@ -81,15 +86,22 @@ struct Fixture {
     }
 
     ~Fixture() {
-        // Best-effort cleanup: unlink every entry (regular files and the
-        // symlink) then the dir itself.
+#if defined(_WIN32)
+        for (const std::wstring& junc : junctions) {
+            (void)RemoveDirectoryW(junc.c_str());
+        }
+#endif
         for (const std::string& entry : entries) {
             unlink((dir + "/" + entry).c_str());
         }
-        rmdir(dir.c_str());
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
     }
 
     std::vector<std::string> entries;
+#if defined(_WIN32)
+    std::vector<std::wstring> junctions;
+#endif
 
     std::string path(const std::string& name) const { return dir + "/" + name; }
 
@@ -151,8 +163,110 @@ void require_rejected(const std::vector<TrustedKeyDescriptor>& descriptors,
     TrustedKeyStore store = TrustedKeyStore::load(descriptors, &error);
     require(store.size() == 0, label + ": load accepted a bad descriptor");
     require(!error.empty(), label + ": no error text on rejection");
-    require(error.find('/') == std::string::npos, label + ": error leaks a path: '" + error + "'");
+    require(error.find('/') == std::string::npos && error.find('\\') == std::string::npos,
+            label + ": error leaks a path: '" + error + "'");
 }
+
+#if defined(_WIN32)
+void create_win32_directory_junction(const std::filesystem::path& junction_path,
+                                     const std::filesystem::path& target_dir) {
+    const std::wstring junc_w = junction_path.wstring();
+    require(CreateDirectoryW(junc_w.c_str(), nullptr) != FALSE,
+            "cannot create junction mount directory");
+    const std::wstring target_abs = std::filesystem::absolute(target_dir).wstring();
+    const std::wstring subst = L"\\??\\" + target_abs;
+    const std::wstring& print = target_abs;
+
+    const WORD subst_bytes = static_cast<WORD>(subst.size() * sizeof(WCHAR));
+    const WORD print_offset = static_cast<WORD>((subst.size() + 1) * sizeof(WCHAR));
+    const WORD print_bytes = static_cast<WORD>(print.size() * sizeof(WCHAR));
+    const WORD path_buf_bytes =
+        static_cast<WORD>((subst.size() + 1 + print.size() + 1) * sizeof(WCHAR));
+    const WORD reparse_data_len = static_cast<WORD>(8 + path_buf_bytes);
+
+    std::vector<std::uint8_t> buf(8 + reparse_data_len, 0);
+    const DWORD tag = IO_REPARSE_TAG_MOUNT_POINT;
+    std::memcpy(buf.data(), &tag, sizeof(DWORD));
+    std::memcpy(buf.data() + 4, &reparse_data_len, sizeof(WORD));
+    const WORD subst_offset = 0;
+    std::memcpy(buf.data() + 8, &subst_offset, sizeof(WORD));
+    std::memcpy(buf.data() + 10, &subst_bytes, sizeof(WORD));
+    std::memcpy(buf.data() + 12, &print_offset, sizeof(WORD));
+    std::memcpy(buf.data() + 14, &print_bytes, sizeof(WORD));
+    std::memcpy(buf.data() + 16, subst.c_str(), (subst.size() + 1) * sizeof(WCHAR));
+    std::memcpy(buf.data() + 16 + print_offset, print.c_str(), (print.size() + 1) * sizeof(WCHAR));
+
+    const HANDLE h =
+        CreateFileW(junc_w.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    require(h != INVALID_HANDLE_VALUE,
+            "cannot open junction directory for FSCTL_SET_REPARSE_POINT");
+    DWORD returned = 0;
+    const BOOL ok = DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, buf.data(),
+                                    static_cast<DWORD>(buf.size()), nullptr, 0, &returned, nullptr);
+    CloseHandle(h);
+    require(ok != FALSE, "FSCTL_SET_REPARSE_POINT failed");
+}
+
+void grant_win32_well_known_sid_on_handle(HANDLE h, WELL_KNOWN_SID_TYPE sid_type,
+                                          DWORD access_mask) {
+    BYTE sid_buf[SECURITY_MAX_SID_SIZE] = {};
+    DWORD sid_size = sizeof(sid_buf);
+    require(CreateWellKnownSid(sid_type, nullptr, sid_buf, &sid_size) != FALSE,
+            "CreateWellKnownSid failed");
+    PACL old_dacl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    require(GetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                            &old_dacl, nullptr, &sd) == ERROR_SUCCESS,
+            "GetSecurityInfo failed");
+    EXPLICIT_ACCESSW ea = {};
+    ea.grfAccessPermissions = access_mask;
+    ea.grfAccessMode = GRANT_ACCESS;
+    ea.grfInheritance = NO_INHERITANCE;
+    BuildTrusteeWithSidW(&ea.Trustee, sid_buf);
+    PACL new_dacl = nullptr;
+    const DWORD acl_rc = SetEntriesInAclW(1, &ea, old_dacl, &new_dacl);
+    if (acl_rc != ERROR_SUCCESS || new_dacl == nullptr) {
+        if (sd != nullptr) {
+            LocalFree(sd);
+        }
+        fail("SetEntriesInAclW failed");
+    }
+    const DWORD set_rc = SetSecurityInfo(
+        h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr,
+        nullptr, new_dacl, nullptr);
+    LocalFree(new_dacl);
+    if (sd != nullptr) {
+        LocalFree(sd);
+    }
+    require(set_rc == ERROR_SUCCESS, "SetSecurityInfo failed");
+}
+
+void grant_win32_well_known_sid_on_path(const std::string& file_path, WELL_KNOWN_SID_TYPE sid_type,
+                                        DWORD access_mask) {
+    const std::wstring wpath = std::filesystem::path(file_path).wstring();
+    const HANDLE h = CreateFileW(wpath.c_str(), READ_CONTROL | WRITE_DAC,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    require(h != INVALID_HANDLE_VALUE, "cannot open key file for DACL grant");
+    grant_win32_well_known_sid_on_handle(h, sid_type, access_mask);
+    CloseHandle(h);
+}
+
+int open_win32_key_fd_for_hook(const std::string& file_path, DWORD desired_access) {
+    const std::wstring wpath = std::filesystem::path(file_path).wstring();
+    const HANDLE h = CreateFileW(wpath.c_str(), desired_access,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    require(h != INVALID_HANDLE_VALUE, "cannot open Win32 key handle for verification test");
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDONLY | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(h);
+        fail("_open_osfhandle failed");
+    }
+    return fd;
+}
+#endif
 
 void test_valid_key_loads_and_owns_memory() {
     Fixture fixture;
@@ -205,13 +319,30 @@ void test_wrong_size_rejected() {
 }
 
 void test_symlink_rejected() {
-#if defined(_WIN32)
-    // Creating a file symlink needs the SeCreateSymbolicLinkPrivilege on
-    // Windows; the store's reparse-point rejection is exercised where the
-    // privilege exists (documented in docs/guides/build-on-windows.md).
-#else
     Fixture fixture;
     fixture.write_key("real.raw");
+#if defined(_WIN32)
+    // 1. Unprivileged NTFS directory junction reparse point.
+    const std::filesystem::path target_dir = std::filesystem::path(fixture.path("real-dir"));
+    std::error_code ec;
+    require(std::filesystem::create_directory(target_dir, ec) && !ec,
+            "cannot create Win32 junction target dir");
+    const std::filesystem::path junc_path = std::filesystem::path(fixture.path("junc.raw"));
+    create_win32_directory_junction(junc_path, target_dir);
+    fixture.junctions.push_back(junc_path.wstring());
+    require_rejected({descriptor("junc", fixture.path("junc.raw"))},
+                     "Win32 directory junction key");
+
+    // 2. File symlink when permitted (Developer Mode or elevated CI runner).
+    const std::wstring real_w = std::filesystem::path(fixture.path("real.raw")).wstring();
+    const std::wstring link_w = std::filesystem::path(fixture.path("link.raw")).wstring();
+    if (CreateSymbolicLinkW(link_w.c_str(), real_w.c_str(),
+                            SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0 ||
+        CreateSymbolicLinkW(link_w.c_str(), real_w.c_str(), 0) != 0) {
+        fixture.entries.push_back("link.raw");
+        require_rejected({descriptor("link", fixture.path("link.raw"))}, "Win32 file symlink key");
+    }
+#else
     require(symlink(fixture.path("real.raw").c_str(), fixture.path("link.raw").c_str()) == 0,
             "cannot create symlink");
     fixture.entries.push_back("link.raw");
@@ -220,10 +351,26 @@ void test_symlink_rejected() {
 }
 
 void test_non_regular_file_rejected() {
-#if defined(_WIN32)
-    // Windows has no FIFO nodes.
-#else
     Fixture fixture;
+#if defined(_WIN32)
+    // 1. Directory path rejected.
+    const std::filesystem::path dir_key = std::filesystem::path(fixture.path("dir.raw"));
+    std::error_code ec;
+    require(std::filesystem::create_directory(dir_key, ec) && !ec,
+            "cannot create Win32 directory fixture");
+    require_rejected({descriptor("dir", fixture.path("dir.raw"))}, "Win32 directory key");
+
+    // 2. Anonymous pipe descriptor rejected as non-regular file.
+    int pipe_fds[2] = {-1, -1};
+    require(_pipe(pipe_fds, 4096, _O_BINARY) == 0, "cannot create Win32 _pipe");
+    std::array<std::uint8_t, workerlet::host::kEd25519PublicKeyBytes> raw{};
+    std::string error;
+    const bool ok = TrustedKeyStore::load_verified_key_fd(pipe_fds[0], &raw, &error);
+    _close(pipe_fds[0]);
+    _close(pipe_fds[1]);
+    require(!ok && error == "trusted key file is not a regular file",
+            "Win32 pipe fd must be rejected as non-regular: '" + error + "'");
+#else
     require(mkfifo(fixture.path("fifo.raw").c_str(), 0600) == 0, "cannot create fifo");
     fixture.entries.push_back("fifo.raw");
     require_rejected({descriptor("fifo", fixture.path("fifo.raw"))}, "fifo key");
@@ -231,11 +378,26 @@ void test_non_regular_file_rejected() {
 }
 
 void test_group_or_world_writable_rejected() {
-#if defined(_WIN32)
-    // Windows has no uid/mode bits on files; the store skips the
-    // ownership gate and relies on NTFS ACLs (docs/guides/build-on-windows.md).
-#else
     Fixture fixture;
+#if defined(_WIN32)
+    fixture.write_key("auth-users-writable.raw");
+    grant_win32_well_known_sid_on_path(fixture.path("auth-users-writable.raw"),
+                                       WinAuthenticatedUserSid,
+                                       FILE_GENERIC_READ | FILE_GENERIC_WRITE);
+    fixture.write_key("world-writable.raw");
+    grant_win32_well_known_sid_on_path(fixture.path("world-writable.raw"), WinWorldSid,
+                                       FILE_GENERIC_READ | FILE_GENERIC_WRITE);
+    fixture.write_key("world-readable.raw");
+    grant_win32_well_known_sid_on_path(fixture.path("world-readable.raw"), WinWorldSid,
+                                       FILE_GENERIC_READ);
+
+    require_rejected({descriptor("auw", fixture.path("auth-users-writable.raw"))},
+                     "Authenticated Users writable key");
+    require_rejected({descriptor("ww", fixture.path("world-writable.raw"))},
+                     "Everyone writable key");
+    // Read-only for Everyone (no write/modify/DAC bits) is allowed, matching POSIX 0644.
+    require_ok({descriptor("wr", fixture.path("world-readable.raw"))}, "Everyone readable key");
+#else
     fixture.write_key("group-writable.raw", kKeyBytes.data(), kKeyBytes.size(), 0620, false);
     fixture.write_key("world-writable.raw", kKeyBytes.data(), kKeyBytes.size(), 0602, false);
     fixture.write_key("world-readable.raw", kKeyBytes.data(), kKeyBytes.size(), 0644, false);
@@ -283,10 +445,68 @@ void test_maximum_set_loads() {
 }
 
 void test_metadata_change_between_authorize_and_read_rejected() {
-#if !defined(_WIN32)
     Fixture fixture;
     fixture.write_key("mutable.raw", kKeyBytes.data(), kKeyBytes.size(), 0600, false);
+#if defined(_WIN32)
+    // 1. Stable authorized key loads cleanly via the single-snapshot path.
+    {
+        const int fd = open_win32_key_fd_for_hook(fixture.path("mutable.raw"), GENERIC_READ);
+        std::array<std::uint8_t, workerlet::host::kEd25519PublicKeyBytes> raw{};
+        std::string error;
+        const bool ok = TrustedKeyStore::load_verified_key_fd(fd, &raw, &error);
+        _close(fd);
+        require(ok, "stable Win32 authorized key must load: " + error);
+        require(std::memcmp(raw.data(), kKeyBytes.data(), kKeyBytes.size()) == 0,
+                "stable Win32 key bytes mismatch");
+    }
 
+    // 2a. Mid-read DACL weakening immediately after initial DACL authorization
+    //     (caught deterministically by post-read DACL re-validation even within
+    //     the same NTFS ChangeTime clock quantum).
+    {
+        const int fd = open_win32_key_fd_for_hook(fixture.path("mutable.raw"),
+                                                  GENERIC_READ | READ_CONTROL | WRITE_DAC);
+        std::array<std::uint8_t, workerlet::host::kEd25519PublicKeyBytes> raw{};
+        std::string error;
+        const bool ok = TrustedKeyStore::load_verified_key_fd(fd, &raw, &error, [](int open_fd) {
+            const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(open_fd));
+            require(h != INVALID_HANDLE_VALUE, "hook osfhandle");
+            grant_win32_well_known_sid_on_handle(h, WinWorldSid, FILE_GENERIC_WRITE);
+        });
+        _close(fd);
+        require(!ok, "key whose Win32 DACL weakened after authorization must be rejected");
+        require(error == "trusted key file changed during verification",
+                "unexpected Win32 DACL race error: '" + error + "'");
+    }
+
+    // 2b. Same-second (+1 100ns) ChangeTime mutation between initial stat/authorize
+    //     and read (without weakening DACL or altering bytes).
+    fixture.write_key("mutable-ctime.raw", kKeyBytes.data(), kKeyBytes.size(), 0600, false);
+    {
+        const int fd = open_win32_key_fd_for_hook(fixture.path("mutable-ctime.raw"),
+                                                  GENERIC_READ | FILE_WRITE_ATTRIBUTES);
+        std::array<std::uint8_t, workerlet::host::kEd25519PublicKeyBytes> raw{};
+        std::string error;
+        const bool ok = TrustedKeyStore::load_verified_key_fd(fd, &raw, &error, [](int open_fd) {
+            const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(open_fd));
+            require(h != INVALID_HANDLE_VALUE, "ctime hook osfhandle");
+            FILE_BASIC_INFO basic = {};
+            require(GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic)) != 0,
+                    "query FileBasicInfo in hook");
+            if ((basic.ChangeTime.QuadPart % 10000000LL) == 9999999LL) {
+                basic.ChangeTime.QuadPart -= 1;
+            } else {
+                basic.ChangeTime.QuadPart += 1;
+            }
+            require(SetFileInformationByHandle(h, FileBasicInfo, &basic, sizeof(basic)) != 0,
+                    "bump ChangeTime by 100ns in hook");
+        });
+        _close(fd);
+        require(!ok, "key whose Win32 100ns ChangeTime changed must be rejected");
+        require(error == "trusted key file changed during verification",
+                "unexpected Win32 ChangeTime race error: '" + error + "'");
+    }
+#else
     // 1. Stable authorized key loads cleanly via the single-snapshot path.
     {
         const int fd = open(fixture.path("mutable.raw").c_str(),

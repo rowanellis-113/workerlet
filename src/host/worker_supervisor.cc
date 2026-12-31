@@ -54,6 +54,12 @@ inline constexpr std::uint64_t kProbeSubmitSkipWindowMs = 250;
 //    gate, and nothing observed after stop counts toward any budget.
 
 WorkerSupervisor::WorkerSupervisor(WorkerSupervisorOptions options) : options_(std::move(options)) {
+    if (!options_.health_check_reader && options_.managed_options != nullptr) {
+        ManagedHostOptions* const managed = options_.managed_options;
+        options_.health_check_reader = [managed](const std::string& generation) {
+            return managed_read_health_check(managed, generation);
+        };
+    }
     thread_ = std::thread(&WorkerSupervisor::run, this);
 }
 
@@ -231,14 +237,6 @@ void WorkerSupervisor::rearm_probe(const std::shared_ptr<GenerationPool>& pool,
     if (options_.health_check_reader) {
         health_check_ = options_.health_check_reader(anchored_generation_);
     }
-#if !defined(_WIN32)
-    // managed_read_health_check lives in the managed coordinator, which
-    // is not built on Windows (see docs/guides/build-on-windows.md); managed_options is
-    // never wired there, so the default (unconfigured) probe applies.
-    else if (options_.managed_options != nullptr) {
-        health_check_ = managed_read_health_check(options_.managed_options, anchored_generation_);
-    }
-#endif
     // Every new worker gets at least one initial check: the initial
     // probe is due immediately, in parallel with the pool's stability
     // window.

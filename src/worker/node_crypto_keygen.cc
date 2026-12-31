@@ -2,6 +2,7 @@
 // bindings for workerlet node:crypto (Wave 5 D3: zero OpenSSL dependency).
 
 #include "worker/node_crypto_internal.h"
+#include "worker/qjs_raii.h"
 
 extern "C" {
 #include "ed25519.h"
@@ -636,32 +637,42 @@ JSValue js_get_curves(JSContext* ctx, JSValueConst, int, JSValueConst*) {
     static constexpr const char* kCurves[] = {
         "prime256v1", "secp256k1", "secp384r1", "secp521r1", "secp224r1",
     };
-    JSValue arr = JS_NewArray(ctx);
+    workerlet::qjs::JsValueGuard arr(ctx, JS_NewArray(ctx));
+    if (arr.is_exception())
+        return JS_EXCEPTION;
     uint32_t i = 0;
     for (const char* c : kCurves) {
-        JS_SetPropertyUint32(ctx, arr, i++, JS_NewString(ctx, c));
+        JSValue s = JS_NewString(ctx, c);
+        if (JS_IsException(s) ||
+            JS_DefinePropertyValueUint32(ctx, arr.get(), i++, s, JS_PROP_C_W_E) < 0) {
+            return JS_EXCEPTION;
+        }
     }
-    return arr;
+    return arr.release();
 }
 
 JSValue js_ecdh_convert_key(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 3)
         return JS_ThrowTypeError(ctx, "key, curve, format required");
+    // R-06: Coerce curve string and format scalar BEFORE extracting raw byte
+    // pointers from argv[0] so user toString()/valueOf() cannot detach argv[0].
+    workerlet::qjs::JsCStringGuard raw_curve(ctx, argv[1]);
+    if (!raw_curve)
+        return JS_EXCEPTION;
+    EcCurveSpec spec{};
+    const bool found = lookup_ec_curve(raw_curve.c_str(), &spec);
+    raw_curve.reset();
+    int32_t fmt = 0;
+    if (JS_ToInt32(ctx, &fmt, argv[2]) < 0)
+        return JS_EXCEPTION;
     const uint8_t* kb = nullptr;
     size_t klen = 0;
     if (!crypto_read_bytes_view(ctx, argv[0], &kb, &klen))
         return JS_ThrowTypeError(ctx, "key must be a byte view");
-    const char* raw_curve = JS_ToCString(ctx, argv[1]);
-    if (!raw_curve)
-        return JS_EXCEPTION;
-    EcCurveSpec spec{};
-    const bool found = lookup_ec_curve(raw_curve, &spec);
-    JS_FreeCString(ctx, raw_curve);
     if (!found) {
         return JS_ThrowTypeError(ctx, "Invalid EC curve name");
     }
-    int32_t fmt = 0;
-    if (JS_ToInt32(ctx, &fmt, argv[2]) < 0 || fmt < 0 || fmt > 2)
+    if (fmt < 0 || fmt > 2)
         return JS_ThrowTypeError(ctx, "Invalid ECDH format");
     mbedtls_ecp_group grp;
     mbedtls_ecp_point Q;
@@ -1477,21 +1488,22 @@ JSValue js_generate_keypair_sync(JSContext* ctx, JSValueConst, int argc, JSValue
     if (!run_keygen(req, &pub, &priv, &err_code, &err_msg)) {
         return crypto_throw_error_coded(ctx, err_code.c_str(), err_msg.c_str());
     }
-    JSValue arr = JS_NewArray(ctx);
-    JSValue pub_val = crypto_wrap_key_object(ctx, std::move(pub));
-    if (JS_IsException(pub_val)) {
-        JS_FreeValue(ctx, arr);
+    workerlet::qjs::JsValueGuard arr(ctx, JS_NewArray(ctx));
+    if (arr.is_exception())
+        return JS_EXCEPTION;
+    workerlet::qjs::JsValueGuard pub_val(ctx, crypto_wrap_key_object(ctx, std::move(pub)));
+    if (pub_val.is_exception()) {
         return JS_EXCEPTION;
     }
-    JSValue priv_val = crypto_wrap_key_object(ctx, std::move(priv));
-    if (JS_IsException(priv_val)) {
-        JS_FreeValue(ctx, pub_val);
-        JS_FreeValue(ctx, arr);
+    workerlet::qjs::JsValueGuard priv_val(ctx, crypto_wrap_key_object(ctx, std::move(priv)));
+    if (priv_val.is_exception()) {
         return JS_EXCEPTION;
     }
-    JS_SetPropertyUint32(ctx, arr, 0, pub_val);
-    JS_SetPropertyUint32(ctx, arr, 1, priv_val);
-    return arr;
+    if (JS_DefinePropertyValueUint32(ctx, arr.get(), 0, pub_val.release(), JS_PROP_C_W_E) < 0 ||
+        JS_DefinePropertyValueUint32(ctx, arr.get(), 1, priv_val.release(), JS_PROP_C_W_E) < 0) {
+        return JS_EXCEPTION;
+    }
+    return arr.release();
 }
 
 } // namespace
@@ -1508,6 +1520,7 @@ struct AsyncKeygenWork {
     KeygenRequest spec;
     std::unique_ptr<NativeKeyObject> pub;
     std::unique_ptr<NativeKeyObject> priv;
+    std::atomic<bool> cancelled{false};
     bool ok = false;
     std::string err_code;
     std::string err_msg;
@@ -1537,14 +1550,15 @@ void unregister_keygen_job(NodeCryptoQuotaState* quota, AsyncKeygenWork* job) {
 
 void async_keygen_work_cb(uv_work_t* req) {
     auto* job = static_cast<AsyncKeygenWork*>(req->data);
-    if (job->quota && job->quota->shutting_down.load(std::memory_order_acquire)) {
+    if (job->cancelled.load(std::memory_order_acquire) ||
+        (job->quota && job->quota->shutting_down.load(std::memory_order_acquire))) {
         job->ok = false;
         job->err_code = "ERR_CRYPTO_OPERATION_FAILED";
-        job->err_msg = "worker shutting down";
+        job->err_msg = "Key generation cancelled";
         return;
     }
-    const std::atomic<bool>* stop = job->quota ? &job->quota->shutting_down : nullptr;
-    job->ok = run_keygen(job->spec, &job->pub, &job->priv, &job->err_code, &job->err_msg, stop);
+    job->ok = run_keygen(job->spec, &job->pub, &job->priv, &job->err_code, &job->err_msg,
+                         &job->cancelled);
 }
 
 void async_keygen_after_cb(uv_work_t* req, int status);
@@ -1692,6 +1706,45 @@ JSValue js_generate_keypair_async_impl(JSContext* ctx, JSValueConst, int argc, J
 
 } // namespace
 
+void cancel_node_crypto_keygen_context(JSContext* ctx,
+                                       const std::shared_ptr<NodeCryptoQuotaState>& quota,
+                                       bool (*matches)(void* ctx_data, void* opaque),
+                                       void* opaque) {
+    if (!quota || !matches)
+        return;
+    for (auto it = quota->pending_keygen_queue.begin(); it != quota->pending_keygen_queue.end();) {
+        AsyncKeygenWork* job = *it;
+        if (job && job->ctx_data && matches(job->ctx_data, opaque)) {
+            it = quota->pending_keygen_queue.erase(it);
+            if (ctx) {
+                tjs_release_ctx(ctx, job->ctx_data);
+                JS_FreeValue(ctx, job->als_snapshot);
+                JS_FreeValue(ctx, job->callback);
+            }
+            job->ctx_data = nullptr;
+            delete job;
+        } else {
+            ++it;
+        }
+    }
+    for (size_t i = 0; i < quota->active_keygen_jobs.size(); ++i) {
+        AsyncKeygenWork* job = quota->active_keygen_jobs[i];
+        if (job && job->ctx_data && matches(job->ctx_data, opaque)) {
+            job->cancelled.store(true, std::memory_order_release);
+            (void)uv_cancel(reinterpret_cast<uv_req_t*>(&job->req));
+            if (ctx) {
+                tjs_release_ctx(ctx, job->ctx_data);
+                JS_FreeValue(ctx, job->als_snapshot);
+                JS_FreeValue(ctx, job->callback);
+            }
+            job->ctx_data = nullptr;
+            job->als_snapshot = JS_UNDEFINED;
+            job->callback = JS_UNDEFINED;
+            job->ctx = nullptr;
+        }
+    }
+}
+
 void shutdown_node_crypto_keygen(JSContext* ctx,
                                  const std::shared_ptr<NodeCryptoQuotaState>& quota) {
     if (!quota)
@@ -1711,6 +1764,7 @@ void shutdown_node_crypto_keygen(JSContext* ctx,
     }
     for (size_t i = 0; i < quota->active_keygen_jobs.size(); ++i) {
         AsyncKeygenWork* job = quota->active_keygen_jobs[i];
+        job->cancelled.store(true, std::memory_order_release);
         (void)uv_cancel(reinterpret_cast<uv_req_t*>(&job->req));
         if (job->ctx_data && ctx) {
             tjs_release_ctx(ctx, job->ctx_data);

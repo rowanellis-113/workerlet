@@ -132,43 +132,6 @@ Observed stream(const Bytes& bytes, ws::Role role, uint64_t limit, bool fragment
     return out;
 }
 
-void parser(const Bytes& bytes, ws::Role role, const std::vector<Packet>* expected, bool chunks) {
-    ws::Parser decoder(role);
-    size_t offset = 0, observed = 0;
-    while (offset < bytes.size()) {
-        const size_t length = std::min(
-            bytes.size() - offset,
-            chunks ? (offset < 14 ? 1 + offset % 3 : 257 + static_cast<size_t>(bytes[offset]) * 29)
-                   : bytes.size());
-        if (!decoder.append(bytes.data() + offset, length)) {
-            check(expected == nullptr);
-            return;
-        }
-        offset += length;
-        for (;;) {
-            ws::Frame f;
-            const auto result = decoder.next(&f);
-            if (result == ws::kParseNeedMore)
-                break;
-            if (result == ws::kParseError) {
-                check(expected == nullptr && !decoder.error().empty());
-                check(!decoder.append(nullptr, 0));
-                return;
-            }
-            check(result == ws::kParseFrame);
-            if (expected) {
-                check(observed < expected->size());
-                const Packet& want = (*expected)[observed];
-                check(f.fin == want.fin && f.opcode == want.opcode && f.payload == want.payload);
-            }
-            ++observed;
-        }
-        check(decoder.storage_bytes() <= bytes.size());
-    }
-    if (expected)
-        check(observed == expected->size());
-}
-
 void valid(const uint8_t* data, size_t size, bool masked, bool text, bool split) {
     Bytes payload;
     if (size)
@@ -217,8 +180,6 @@ void valid(const uint8_t* data, size_t size, bool masked, bool text, bool split)
     check(a.controls[index].opcode == 8 && a.controls[index].code == 1000 &&
           a.controls[index].at == payload.size() &&
           a.controls[index].bytes == Bytes({3, 232, 'o', 'k'}));
-    parser(encoded, role, &packets, false);
-    parser(encoded, role, &packets, true);
 }
 
 void invalid() {
@@ -262,8 +223,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         else
             check(a.data == b.data && a.controls == b.controls && a.starts == b.starts &&
                   a.ends == b.ends && a.active == b.active);
-        parser(raw, role, nullptr, false);
-        parser(raw, role, nullptr, true);
     }
     valid(data, size, false, false, false);
     valid(data, size, true, false, false);

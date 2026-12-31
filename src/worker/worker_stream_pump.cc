@@ -398,7 +398,12 @@ bool WorkerRuntime::stream_pump_ensure_handle(JSContext* ctx, uint64_t id, JSVal
     if (JS_IsException(obj)) {
         return false;
     }
-    StreamPumpState* pump = new StreamPumpState();
+    StreamPumpState* pump = new (std::nothrow) StreamPumpState();
+    if (pump == NULL) {
+        JS_FreeValue(ctx, obj);
+        JS_ThrowOutOfMemory(ctx);
+        return false;
+    }
     pump->request_id = id;
     pump->id_val = JS_DupValue(ctx, id_val);
     pump->state_obj = JS_DupValue(ctx, *state_obj_inout);
@@ -1802,7 +1807,7 @@ void WorkerRuntime::resolve_pending(ResponseState& state) {
         JSValue result = JS_Call(ctx_, pending.resolve, JS_UNDEFINED, 0, NULL);
         current_token_ = saved_token;
         if (JS_IsException(result)) {
-            JS_FreeValue(ctx_, JS_GetException(ctx_));
+            workerlet::qjs::js_clear_catchable_exception(ctx_);
         }
         JS_FreeValue(ctx_, result);
     }
@@ -1812,18 +1817,33 @@ void WorkerRuntime::resolve_pending(ResponseState& state) {
 }
 
 void WorkerRuntime::reject_pending(ResponseState& state, const char* message) {
+    JSRuntime* rt = JS_GetRuntime(ctx_);
     while (state.has_pending()) {
         PendingWrite& pending = state.front_pending();
-        if (!JS_IsUndefined(pending.reject)) {
+        if (!JS_IsUndefined(pending.reject) && !JS_IsHardUnwindActive(rt)) {
             JSValue argument = JS_NewString(ctx_, message);
-            // Native callbacks preserve the request context for the
-            // promise rejection just as resolve_pending does.
-            RequestToken* saved_token = current_token_;
-            current_token_ = state.token;
-            JSValue result = JS_Call(ctx_, pending.reject, JS_UNDEFINED, 1, &argument);
-            current_token_ = saved_token;
-            JS_FreeValue(ctx_, result);
-            JS_FreeValue(ctx_, argument);
+            bool skip_call = false;
+            if (JS_IsException(argument)) {
+                if (JS_IsHardUnwindActive(rt)) {
+                    skip_call = true;
+                } else {
+                    workerlet::qjs::js_clear_catchable_exception(ctx_);
+                    argument = JS_UNDEFINED;
+                }
+            }
+            if (!skip_call) {
+                // Native callbacks preserve the request context for the
+                // promise rejection just as resolve_pending does.
+                RequestToken* saved_token = current_token_;
+                current_token_ = state.token;
+                JSValue result = JS_Call(ctx_, pending.reject, JS_UNDEFINED, 1, &argument);
+                current_token_ = saved_token;
+                if (JS_IsException(result)) {
+                    workerlet::qjs::js_clear_catchable_exception(ctx_);
+                }
+                JS_FreeValue(ctx_, result);
+                JS_FreeValue(ctx_, argument);
+            }
         }
         JS_FreeValue(ctx_, pending.resolve);
         JS_FreeValue(ctx_, pending.reject);

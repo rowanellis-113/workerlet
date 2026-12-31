@@ -40,7 +40,6 @@ if(WORKERLET_BUILD_HOST)
         src/host/generation_pool.cc
         src/host/host_config_model.cc
         src/host/inspector_service.cc
-        src/host/ipc_metrics.cc
         src/host/json_codec.cc
         src/host/listener_cors.cc
         src/host/local_bytecode_cache.cc
@@ -185,7 +184,13 @@ if(WORKERLET_BUILD_HOST)
         endif()
         include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/host_dns.cmake")
         target_link_libraries(workerlet_host_core PRIVATE OpenSSL::SSL)
-        target_compile_definitions(workerlet_host_core PUBLIC WORKERLET_HOST_NETWORKING=1)
+        if(WIN32)
+            target_link_libraries(workerlet_host_core PRIVATE crypt32)
+        elseif(APPLE)
+            target_link_libraries(workerlet_host_core PRIVATE
+                "-framework Security"
+                "-framework CoreFoundation")
+        endif()
         # LocalDevHost and the managed coordinator reference this
         # transport. Keep its implementation in the same archive so core
         # consumers need no private source copy to satisfy the link closure.
@@ -240,6 +245,9 @@ if(WORKERLET_BUILD_HOST)
             OpenSSL::Crypto
             Boost::system
             workerlet_sanitizers)
+        if(WIN32)
+            target_link_libraries(workerlet PRIVATE shell32)
+        endif()
         set_target_properties(workerlet PROPERTIES
             CXX_STANDARD 20
             CXX_STANDARD_REQUIRED ON

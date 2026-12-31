@@ -2,6 +2,7 @@
 
 #include "host/artifact_safe_read.h"
 
+#include "host/json_codec.h"
 #include "host/managed_fs.h"
 #include "host/safe_fd_read.h"
 
@@ -23,6 +24,8 @@
 #include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#else
+#error "workerlet host safe-read requires Linux, macOS or Windows"
 #endif
 
 namespace workerlet::host {
@@ -64,6 +67,8 @@ bool valid_relative_path(std::string_view path) {
     }
     return true;
 }
+
+#if !defined(_WIN32)
 
 #if defined(__linux__)
 
@@ -136,102 +141,75 @@ int open_beneath(int root_fd, const char* path) {
     return -1;
 }
 
-#elif defined(_WIN32)
+#endif
 
-// Component-wise walk with reparse-point rejection: every intermediate
-// directory is opened with FILE_FLAG_OPEN_REPARSE_POINT so a
-// symlink/junction is detected (via its reparse attribute) instead of
-// being followed; the final component is opened with the same flag, so a
-// symlinked file is rejected too. Deployment reads never traverse out of
-// the verified root.
-int open_beneath_handle(HANDLE root_handle, const char* path) {
-    if (root_handle == INVALID_HANDLE_VALUE || root_handle == nullptr) {
-        errno = EBADF;
-        return -1;
-    }
-    DWORD needed = GetFinalPathNameByHandleW(root_handle, nullptr, 0, FILE_NAME_NORMALIZED);
-    if (needed == 0) {
-        errno = EIO;
-        return -1;
-    }
-    std::wstring root_path(needed, L'\0');
-    const DWORD written =
-        GetFinalPathNameByHandleW(root_handle, &root_path[0], needed, FILE_NAME_NORMALIZED);
-    if (written == 0 || written >= needed) {
-        errno = EIO;
-        return -1;
-    }
-    root_path.resize(written);
-    // The relative path is validated UTF-8 text (valid_relative_path
-    // rejects NULs and traversals); convert it to wide for the Win32 APIs.
-    const int wide_size = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
-    if (wide_size <= 0) {
-        errno = EINVAL;
-        return -1;
-    }
-    std::wstring wide_path(static_cast<std::size_t>(wide_size - 1), L'\0');
-    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, &wide_path[0], wide_size) <= 0) {
-        errno = EINVAL;
-        return -1;
-    }
-    for (wchar_t& character : wide_path) {
-        if (character == L'/') {
-            character = L'\\';
+SafeReadResult read_regular_file_at(int fd, std::size_t max_bytes) {
+    SafeFile file;
+    FileStatIdentity st;
+    const ReadFdStatus status = read_regular_fd_bounded(fd, max_bytes, &file.bytes, &st);
+    switch (status) {
+    case ReadFdStatus::kOk:
+        file.identity.dev = st.dev;
+        file.identity.inode = st.inode;
+        file.identity.size = st.size;
+        file.identity.mtime_sec = st.mtime_sec;
+        file.identity.mtime_nsec = st.mtime_nsec;
+        file.identity.ctime_sec = st.ctime_sec;
+        file.identity.ctime_nsec = st.ctime_nsec;
+        {
+            SafeReadResult result;
+            result.code = SafeReadErrorCode::kNone;
+            result.file = std::move(file);
+            return result;
         }
+    case ReadFdStatus::kStatFailed:
+        return fail_result(SafeReadErrorCode::kIoError, "cannot stat deployment file");
+    case ReadFdStatus::kNotRegular:
+        return fail_result(SafeReadErrorCode::kNotRegularFile,
+                           "deployment path is not a regular file");
+    case ReadFdStatus::kTooLarge:
+        return fail_result(SafeReadErrorCode::kOverLimit, "deployment file exceeds the size limit");
+    case ReadFdStatus::kReadFailed:
+        return fail_result(SafeReadErrorCode::kIoError, "deployment file read failed");
+    case ReadFdStatus::kChangedDuringRead:
+        return fail_result(SafeReadErrorCode::kIdentityChanged,
+                           "deployment file changed while reading");
     }
-    std::wstring current = root_path;
-    if (!current.empty() && current.back() != L'\\') {
-        current.push_back(L'\\');
-    }
-    std::size_t begin = 0;
-    HANDLE final_handle = INVALID_HANDLE_VALUE;
-    while (begin < wide_path.size()) {
-        const std::size_t end = wide_path.find(L'\\', begin);
-        const std::wstring component =
-            wide_path.substr(begin, end == std::wstring::npos ? std::wstring::npos : end - begin);
-        const bool last = end == std::wstring::npos;
-        if (!current.empty() && current.back() != L'\\') {
-            current.push_back(L'\\');
-        }
-        current += component;
-        const HANDLE handle = CreateFileW(
-            current.c_str(), last ? GENERIC_READ : FILE_LIST_DIRECTORY,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-            (last ? FILE_ATTRIBUTE_NORMAL : FILE_FLAG_BACKUP_SEMANTICS) |
-                FILE_FLAG_OPEN_REPARSE_POINT,
-            nullptr);
-        if (handle == INVALID_HANDLE_VALUE) {
-            errno = GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND
-                        ? ENOENT
-                        : EIO;
-            return -1;
-        }
-        FILE_ATTRIBUTE_TAG_INFO attributes = {};
-        const bool reparse = GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &attributes,
-                                                          sizeof(attributes)) != 0 &&
-                             (attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-        if (reparse) {
-            CloseHandle(handle);
-            errno = ELOOP;
-            return -1;
-        }
-        if (last) {
-            final_handle = handle;
-            break;
-        }
-        CloseHandle(handle);
-        begin = end + 1;
-    }
-    if (final_handle == INVALID_HANDLE_VALUE) {
-        errno = ENOENT;
-        return -1;
-    }
-    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(final_handle), _O_RDONLY | _O_BINARY);
-    if (fd < 0) {
-        CloseHandle(final_handle);
-    }
-    return fd;
+    return fail_result(SafeReadErrorCode::kIoError, "deployment file read failed");
 }
+
+SafeReadResult safe_read_regular_file_posix_fd(int root_fd, std::string_view relative_path,
+                                               std::size_t max_bytes) {
+    if (root_fd < 0 || !valid_relative_path(relative_path)) {
+        return fail_result(SafeReadErrorCode::kInvalidPath, "invalid deployment relative path");
+    }
+    const std::string path(relative_path);
+    const int fd = open_beneath(root_fd, path.c_str());
+    if (fd < 0) {
+        if (errno == ENOSYS) {
+            return fail_result(SafeReadErrorCode::kIoError, "openat2 is required on Linux");
+        }
+        if (errno == ENOENT || errno == ENOTDIR) {
+            return fail_result(SafeReadErrorCode::kMissingFile, "deployment file does not exist");
+        }
+        if (errno == ELOOP) {
+            return fail_result(SafeReadErrorCode::kNotRegularFile,
+                               "deployment path contains a symlink");
+        }
+        struct stat node = {};
+        if (fstatat(root_fd, path.c_str(), &node, AT_SYMLINK_NOFOLLOW) == 0 &&
+            S_ISSOCK(node.st_mode)) {
+            return fail_result(SafeReadErrorCode::kNotRegularFile,
+                               "deployment path is not a regular file");
+        }
+        return fail_result(SafeReadErrorCode::kIoError, "cannot open deployment file");
+    }
+    SafeReadResult result = read_regular_file_at(fd, max_bytes);
+    close(fd);
+    return result;
+}
+
+#else // _WIN32
 
 void win32_filetime_to_unix(const FILETIME& ft, std::int64_t* sec, std::int64_t* nsec) {
     constexpr std::uint64_t kTicksPerSec = 10000000ULL;
@@ -320,16 +298,9 @@ SafeReadResult safe_read_regular_file_win32_handle(HANDLE root_handle,
     }
     current.resize(written);
 
-    const std::string path_str(relative_path);
-    const int wide_size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path_str.data(),
-                                              static_cast<int>(path_str.size()), nullptr, 0);
-    if (wide_size <= 0) {
-        return fail_result(SafeReadErrorCode::kInvalidPath, "invalid deployment relative path");
-    }
-    std::wstring wide_path(static_cast<std::size_t>(wide_size), L'\0');
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path_str.data(),
-                            static_cast<int>(path_str.size()), wide_path.data(),
-                            wide_size) != wide_size) {
+    std::wstring wide_path;
+    if (!workerlet::win32::utf8_to_wide(relative_path.data(), relative_path.size(), &wide_path) ||
+        wide_path.empty()) {
         return fail_result(SafeReadErrorCode::kInvalidPath, "invalid deployment relative path");
     }
     for (wchar_t& character : wide_path) {
@@ -458,49 +429,7 @@ SafeReadResult safe_read_regular_file_win32_handle(HANDLE root_handle,
     return result;
 }
 
-int open_beneath(int root_fd, const char* path) {
-    const HANDLE root_handle = reinterpret_cast<HANDLE>(_get_osfhandle(root_fd));
-    return open_beneath_handle(root_handle, path);
-}
-
-#else
-#error "workerlet host safe-read requires Linux, macOS or Windows"
 #endif
-
-SafeReadResult read_regular_file_at(int fd, std::size_t max_bytes) {
-    SafeFile file;
-    FileStatIdentity st;
-    const ReadFdStatus status = read_regular_fd_bounded(fd, max_bytes, &file.bytes, &st);
-    switch (status) {
-    case ReadFdStatus::kOk:
-        file.identity.dev = st.dev;
-        file.identity.inode = st.inode;
-        file.identity.size = st.size;
-        file.identity.mtime_sec = st.mtime_sec;
-        file.identity.mtime_nsec = st.mtime_nsec;
-        file.identity.ctime_sec = st.ctime_sec;
-        file.identity.ctime_nsec = st.ctime_nsec;
-        {
-            SafeReadResult result;
-            result.code = SafeReadErrorCode::kNone;
-            result.file = std::move(file);
-            return result;
-        }
-    case ReadFdStatus::kStatFailed:
-        return fail_result(SafeReadErrorCode::kIoError, "cannot stat deployment file");
-    case ReadFdStatus::kNotRegular:
-        return fail_result(SafeReadErrorCode::kNotRegularFile,
-                           "deployment path is not a regular file");
-    case ReadFdStatus::kTooLarge:
-        return fail_result(SafeReadErrorCode::kOverLimit, "deployment file exceeds the size limit");
-    case ReadFdStatus::kReadFailed:
-        return fail_result(SafeReadErrorCode::kIoError, "deployment file read failed");
-    case ReadFdStatus::kChangedDuringRead:
-        return fail_result(SafeReadErrorCode::kIdentityChanged,
-                           "deployment file changed while reading");
-    }
-    return fail_result(SafeReadErrorCode::kIoError, "deployment file read failed");
-}
 
 } // namespace
 
@@ -528,63 +457,22 @@ bool valid_app_version_id(std::string_view value, std::size_t max_length) {
     return true;
 }
 
-SafeReadResult safe_read_regular_file(int root_fd, std::string_view relative_path,
-                                      std::size_t max_bytes) {
-    if (root_fd < 0 || !valid_relative_path(relative_path)) {
-        return fail_result(SafeReadErrorCode::kInvalidPath, "invalid deployment relative path");
-    }
-    const std::string path(relative_path);
-    const int fd = open_beneath(root_fd, path.c_str());
-    if (fd < 0) {
-        if (errno == ENOSYS) {
-            return fail_result(SafeReadErrorCode::kIoError, "openat2 is required on Linux");
-        }
-        if (errno == ENOENT || errno == ENOTDIR) {
-            return fail_result(SafeReadErrorCode::kMissingFile, "deployment file does not exist");
-        }
-        if (errno == ELOOP) {
-            return fail_result(SafeReadErrorCode::kNotRegularFile,
-                               "deployment path contains a symlink");
-        }
-        // Socket nodes: Linux open(2) refuses them with ENXIO, but macOS
-        // (BSD) reports a different errno for the same node type. Classify
-        // by probing the node type instead of trusting either errno, so
-        // the mapping is platform-independent (§13.5). The probe is
-        // diagnostic only: open already failed, so either way the deploy
-        // is rejected fail-closed. (Windows has no fstatat; the open
-        // failure itself is the verdict there.)
-#if !defined(_WIN32)
-        struct stat node = {};
-        if (fstatat(root_fd, path.c_str(), &node, AT_SYMLINK_NOFOLLOW) == 0 &&
-            S_ISSOCK(node.st_mode)) {
-            return fail_result(SafeReadErrorCode::kNotRegularFile,
-                               "deployment path is not a regular file");
-        }
-#endif
-        return fail_result(SafeReadErrorCode::kIoError, "cannot open deployment file");
-    }
-    SafeReadResult result = read_regular_file_at(fd, max_bytes);
-    close(fd);
-    return result;
-}
-
 SafeReadResult safe_read_regular_file_dir(const ManagedDir& root_dir,
                                           std::string_view relative_path, std::size_t max_bytes) {
     if (!root_dir.is_open() || !valid_relative_path(relative_path)) {
         return fail_result(SafeReadErrorCode::kInvalidPath, "invalid deployment relative path");
     }
 #if !defined(_WIN32)
-    return safe_read_regular_file(root_dir.posix_fd(), relative_path, max_bytes);
+    return safe_read_regular_file_posix_fd(root_dir.posix_fd(), relative_path, max_bytes);
 #else
     return safe_read_regular_file_win32_handle(static_cast<HANDLE>(root_dir.native_handle()),
                                                relative_path, max_bytes);
 #endif
 }
 
-template <typename ReadOneFn>
-SafeReadResult safe_read_version_artifacts_impl(ReadOneFn&& read_one, std::string_view app,
-                                                std::string_view version,
-                                                std::size_t max_total_bytes) {
+SafeReadResult safe_read_version_artifacts_dir(const ManagedDir& root_dir, std::string_view app,
+                                               std::string_view version,
+                                               std::size_t max_total_bytes) {
     if (!valid_app_version_id(app, 64) || !valid_app_version_id(version, 128)) {
         return fail_result(SafeReadErrorCode::kInvalidPath, "invalid app or version identifier");
     }
@@ -598,7 +486,7 @@ SafeReadResult safe_read_version_artifacts_impl(ReadOneFn&& read_one, std::strin
     SafeFile attestation;
     SafeFile signature;
     const auto collect = [&](const char* name, SafeFile* target, std::size_t limit) -> bool {
-        SafeReadResult one = read_one(prefix + name, limit);
+        SafeReadResult one = safe_read_regular_file_dir(root_dir, prefix + name, limit);
         if (one.code != SafeReadErrorCode::kNone) {
             result = std::move(one);
             return false;
@@ -621,21 +509,17 @@ SafeReadResult safe_read_version_artifacts_impl(ReadOneFn&& read_one, std::strin
     std::string entry_name = "bundle.mjs";
     {
         json_error_t parse_error;
-        json_t* root = json_loadb(reinterpret_cast<const char*>(workerlet_json.bytes.data()),
-                                  workerlet_json.bytes.size(), 0, &parse_error);
-        if (root != nullptr) {
-            if (json_is_object(root)) {
-                json_t* entry = json_object_get(root, "entry");
-                if (entry != nullptr) {
-                    if (!json_is_string(entry) || json_string_value(entry)[0] == '\0' ||
-                        !valid_relative_path(json_string_value(entry))) {
-                        json_decref(root);
-                        return fail_result(SafeReadErrorCode::kInvalidPath, "invalid entry path");
-                    }
-                    entry_name = json_string_value(entry);
+        UniqueJson root(json_loadb(reinterpret_cast<const char*>(workerlet_json.bytes.data()),
+                                   workerlet_json.bytes.size(), 0, &parse_error));
+        if (root && json_is_object(root.get())) {
+            json_t* entry = json_object_get(root.get(), "entry");
+            if (entry != nullptr) {
+                if (!json_is_string(entry) || json_string_value(entry)[0] == '\0' ||
+                    !valid_relative_path(json_string_value(entry))) {
+                    return fail_result(SafeReadErrorCode::kInvalidPath, "invalid entry path");
                 }
+                entry_name = json_string_value(entry);
             }
-            json_decref(root);
         }
     }
     if (!collect(entry_name.c_str(), &bundle, kMaxBundleFileBytes)) {
@@ -646,9 +530,9 @@ SafeReadResult safe_read_version_artifacts_impl(ReadOneFn&& read_one, std::strin
     // independently; a partial set (any one or two present) is an
     // all-or-none violation, not a source-only version.
     const char* const bytecode_names[] = {
-        "bundle.qjsb",
-        "bytecode.json",
-        "bytecode.sig",
+        workerlet::bytecode_format::kBytecodeArtifactFile,
+        workerlet::bytecode_format::kAttestationArtifactFile,
+        workerlet::bytecode_format::kSignatureArtifactFile,
     };
     const std::size_t bytecode_limits[] = {
         kMaxBundleFileBytes,
@@ -658,7 +542,8 @@ SafeReadResult safe_read_version_artifacts_impl(ReadOneFn&& read_one, std::strin
     SafeReadResult probes[3];
     bool present[3] = {};
     for (std::size_t index = 0; index < 3; ++index) {
-        probes[index] = read_one(prefix + bytecode_names[index], bytecode_limits[index]);
+        probes[index] = safe_read_regular_file_dir(root_dir, prefix + bytecode_names[index],
+                                                   bytecode_limits[index]);
         present[index] = probes[index].code != SafeReadErrorCode::kMissingFile;
         if (present[index] && probes[index].code != SafeReadErrorCode::kNone) {
             return probes[index];
@@ -666,8 +551,6 @@ SafeReadResult safe_read_version_artifacts_impl(ReadOneFn&& read_one, std::strin
     }
     const int present_count = (present[0] ? 1 : 0) + (present[1] ? 1 : 0) + (present[2] ? 1 : 0);
     if (present_count != 0 && present_count != 3) {
-        // Partial set: any one or two of the three files is an
-        // all-or-none violation, not a source-only version.
         return fail_result(SafeReadErrorCode::kMissingFile,
                            "bytecode artifacts must be all-or-none");
     }
@@ -693,31 +576,10 @@ SafeReadResult safe_read_version_artifacts_impl(ReadOneFn&& read_one, std::strin
     artifacts.bytecode = std::move(bytecode);
     artifacts.attestation = std::move(attestation);
     artifacts.signature = std::move(signature);
-    // The snapshot file carries the whole version's byte total so the
-    // caller can bound staging without re-reading.
     snapshot.file.bytes.resize(0);
     snapshot.file.identity.size = static_cast<std::uint64_t>(total);
     snapshot.artifacts = std::move(artifacts);
     return snapshot;
-}
-
-SafeReadResult safe_read_version_artifacts(int root_fd, std::string_view app,
-                                           std::string_view version, std::size_t max_total_bytes) {
-    return safe_read_version_artifacts_impl(
-        [root_fd](const std::string& rel, std::size_t limit) {
-            return safe_read_regular_file(root_fd, rel, limit);
-        },
-        app, version, max_total_bytes);
-}
-
-SafeReadResult safe_read_version_artifacts_dir(const ManagedDir& root_dir, std::string_view app,
-                                               std::string_view version,
-                                               std::size_t max_total_bytes) {
-    return safe_read_version_artifacts_impl(
-        [&root_dir](const std::string& rel, std::size_t limit) {
-            return safe_read_regular_file_dir(root_dir, rel, limit);
-        },
-        app, version, max_total_bytes);
 }
 
 } // namespace workerlet::host

@@ -349,14 +349,15 @@ int run_managed(const ManagedRuntimeOptions& runtime_options) {
     {
         ManagedDir tmp_dir;
         std::string tmp_error;
-        if (state_dir.ensure_verified_subdir(".tmp", &tmp_dir, &tmp_error)) {
-            std::string tmp_path = config.state_root;
-            if (!tmp_path.empty() && tmp_path.back() != '/') {
-                tmp_path.push_back('/');
-            }
-            tmp_path += ".tmp";
-            workerlet::host::set_local_bytecode_cache_temp_dir(std::move(tmp_path));
+        if (!state_dir.ensure_verified_subdir(".tmp", &tmp_dir, &tmp_error)) {
+            fail("cannot verify state root .tmp directory: " + tmp_error);
         }
+        std::string tmp_path = config.state_root;
+        if (!tmp_path.empty() && tmp_path.back() != '/') {
+            tmp_path.push_back('/');
+        }
+        tmp_path += ".tmp";
+        workerlet::host::set_local_bytecode_cache_temp_dir(std::move(tmp_path));
     }
 #endif
     const std::vector<std::string> applications = discover_applications(apps_dir);

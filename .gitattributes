@@ -75,9 +75,10 @@
 /docs/data/performance-review.json -text
 /docs/data/performance-source-manifest.json -text
 
-# Packed transports are exact binary bytes, including split parts whose first
-# block may otherwise look textual to Git. Disable diff/merge/EOL conversion.
+# Packed transports and fuzz seed corpora are exact binary bytes. Disable diff/merge/EOL conversion.
 /perf-site/archives/** binary
+/tests/fuzz/corpus/** binary
+/tests/fuzz/*.json -text
 
 # Retained benchmark CSV files use the csv module's RFC-style CRLF records.
 /bench/results/**/*.csv -whitespace

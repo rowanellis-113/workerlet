@@ -19,16 +19,26 @@ export function initNodeStreamModules(P, native, globalsState) {
   };
 
   const streamWebModule = {
-    ReadableStream: P.ReadableStream,
-    WritableStream: P.WritableStream,
-    TransformStream: P.TransformStream,
-    ByteLengthQueuingStrategy: P.ByteLengthQueuingStrategy,
-    CountQueuingStrategy: P.CountQueuingStrategy,
     TextEncoderStream: P.TextEncoderStream,
     TextDecoderStream: P.TextDecoderStream,
     CompressionStream: P.CompressionStream,
     DecompressionStream: P.DecompressionStream,
   };
+  for (const k of [
+    'ReadableStream',
+    'WritableStream',
+    'TransformStream',
+    'ByteLengthQueuingStrategy',
+    'CountQueuingStrategy',
+  ]) {
+    P.objectDefineProperty(streamWebModule, k, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return P[k];
+      },
+    });
+  }
   streamWebModule.default = streamWebModule;
 
   const cache = { __proto__: null };

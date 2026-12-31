@@ -12,7 +12,6 @@
 
 #include "workerlet/runtime.h"
 #include "runtime/client_inspector.h"
-#include "runtime/client_ipc_metrics.h"
 #include "runtime/client_memory.h"
 #include "host/active_state.h"
 #include "host/binding_compile.h"
@@ -22,6 +21,7 @@
 #include "host/generation_identity.h"
 #include "host/generation_pool.h"
 #include "host/inspector_service.h"
+#include "host/json_codec.h"
 #include "host/local_bytecode_cache.h"
 #include "host/managed_fs.h"
 #include "host/managed_listener.h"
@@ -46,6 +46,8 @@
 #include <jansson.h>
 
 #include <boost/asio.hpp>
+#include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
 #include <boost/system/error_code.hpp>
 
 #if defined(_WIN32)
@@ -58,14 +60,12 @@
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <signal.h>
-#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #else
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
-#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -99,28 +99,6 @@ namespace asio = boost::asio;
 
 namespace {
 
-int wait_socket_ready(asio::ip::tcp::socket& socket, bool writing, int timeout_ms,
-                      boost::system::error_code* error) {
-#if defined(_WIN32)
-    WSAPOLLFD descriptor{};
-    descriptor.fd = socket.native_handle();
-    descriptor.events = writing ? POLLWRNORM : POLLRDNORM;
-    const int result = WSAPoll(&descriptor, 1, timeout_ms);
-    if (result == SOCKET_ERROR && error != nullptr) {
-        *error = boost::system::error_code(WSAGetLastError(), boost::system::system_category());
-    }
-#else
-    pollfd descriptor{};
-    descriptor.fd = socket.native_handle();
-    descriptor.events = writing ? POLLOUT : POLLIN;
-    const int result = poll(&descriptor, 1, timeout_ms);
-    if (result < 0 && error != nullptr) {
-        *error = boost::system::error_code(errno, boost::system::generic_category());
-    }
-#endif
-    return result;
-}
-
 constexpr std::size_t kMaxLocalConfigBytes = 1024U * 1024U;
 constexpr std::size_t kMaxLocalBundleBytes = 64U * 1024U * 1024U;
 constexpr std::size_t kMaxLocalSecretBytes = 16U * 1024U;
@@ -128,6 +106,7 @@ constexpr std::size_t kMaxLocalSecretKeyIdBytes = 128U;
 
 #if defined(_WIN32)
 std::atomic<HANDLE> g_local_dev_term_event{nullptr};
+std::atomic<HANDLE> g_local_dev_done_event{nullptr};
 
 BOOL WINAPI local_dev_console_handler(DWORD ctrl_type) {
     switch (ctrl_type) {
@@ -138,6 +117,12 @@ BOOL WINAPI local_dev_console_handler(DWORD ctrl_type) {
         const HANDLE event = g_local_dev_term_event.load(std::memory_order_acquire);
         if (event != nullptr) {
             SetEvent(event);
+        }
+        if (ctrl_type == CTRL_CLOSE_EVENT || ctrl_type == CTRL_SHUTDOWN_EVENT) {
+            const HANDLE done = g_local_dev_done_event.load(std::memory_order_acquire);
+            if (done != nullptr) {
+                (void)WaitForSingleObject(done, 4500);
+            }
         }
         return TRUE;
     }
@@ -433,7 +418,9 @@ bool probe_health_once(const std::string& address, std::uint16_t port, const std
                        const std::string& host_header, const std::string& header_name,
                        const std::string& header_value, std::uint64_t timeout_ms,
                        std::string* error) {
-    boost::system::error_code ec;
+    namespace beast = boost::beast;
+    namespace http = beast::http;
+    beast::error_code ec;
     const asio::ip::address probe_address = asio::ip::make_address(address, ec);
     if (ec) {
         if (error != nullptr) {
@@ -442,123 +429,48 @@ bool probe_health_once(const std::string& address, std::uint16_t port, const std
         return false;
     }
     asio::io_context probe_io;
-    asio::ip::tcp::socket socket(probe_io);
-    socket.open(probe_address.is_v4() ? asio::ip::tcp::v4() : asio::ip::tcp::v6(), ec);
-    if (ec) {
-        if (error != nullptr) {
-            *error = "probe socket open failed";
-        }
-        return false;
-    }
-    socket.non_blocking(true, ec);
-    const asio::ip::tcp::endpoint endpoint(probe_address, port);
-    socket.connect(endpoint, ec);
-    if (ec && ec != asio::error::in_progress && ec != asio::error::would_block) {
-        if (error != nullptr) {
-            *error = "probe connect failed";
-        }
-        return false;
-    }
-    const std::chrono::steady_clock::time_point deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    const auto remaining_ms = [&deadline]() -> long {
-        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-            deadline - std::chrono::steady_clock::now());
-        return left.count() > 0 ? static_cast<long>(left.count()) : 0;
-    };
-    if (ec) {
-        const long left = remaining_ms();
-        const int wait_result = wait_socket_ready(socket, true, static_cast<int>(left), &ec);
-        if (wait_result <= 0) {
-            if (error != nullptr) {
-                *error = wait_result == 0 ? "probe connect timed out" : "probe connect wait failed";
-            }
-            return false;
-        }
-        socket.connect(endpoint, ec);
-        if (ec && ec != asio::error::already_connected) {
-            if (error != nullptr) {
-                *error = "probe connect failed";
-            }
-            return false;
-        }
-    }
-    std::string request = "GET " + target + " HTTP/1.1\r\n";
-    request += "Host: " + host_header + "\r\n";
-    request += "Connection: close\r\n";
+    beast::tcp_stream stream(probe_io);
+    http::request<http::empty_body> req{http::verb::get, target, 11};
+    req.set(http::field::host, host_header);
+    req.set(http::field::connection, "close");
     if (!header_name.empty() && !header_value.empty()) {
-        request += header_name + ": " + header_value + "\r\n";
+        req.set(header_name, header_value);
     }
-    request += "\r\n";
-    std::size_t written = 0;
-    while (written < request.size()) {
-        const std::size_t count =
-            socket.write_some(asio::buffer(request.data() + written, request.size() - written), ec);
-        if (!ec) {
-            written += count;
-            continue;
-        }
-        if (ec != asio::error::would_block && ec != asio::error::try_again) {
-            if (error != nullptr)
-                *error = "probe request write failed";
-            return false;
-        }
-        const long left = remaining_ms();
-        if (left <= 0 || wait_socket_ready(socket, true, static_cast<int>(left), &ec) <= 0) {
-            if (error != nullptr)
-                *error = "probe request write timed out";
-            return false;
-        }
-    }
-    std::string received;
-    char buffer[512];
-    while (received.find("\r\n") == std::string::npos) {
-        const long left = remaining_ms();
-        if (left <= 0) {
-            if (error != nullptr) {
-                *error = "probe response timed out";
+    beast::flat_buffer buffer;
+    http::response_parser<http::empty_body> parser;
+    parser.skip(true);
+    stream.expires_after(std::chrono::milliseconds(timeout_ms));
+    stream.async_connect(
+        asio::ip::tcp::endpoint(probe_address, port), [&](beast::error_code connect_ec) {
+            if (connect_ec) {
+                ec = connect_ec;
+                return;
             }
-            return false;
-        }
-        const int wait_result = wait_socket_ready(socket, false, static_cast<int>(left), &ec);
-        if (wait_result <= 0) {
-            if (error != nullptr) {
-                *error =
-                    wait_result == 0 ? "probe response timed out" : "probe response wait failed";
-            }
-            return false;
-        }
-        boost::system::error_code read_ec;
-        const std::size_t received_bytes =
-            socket.read_some(asio::buffer(buffer, sizeof(buffer)), read_ec);
-        if (read_ec == asio::error::eof) {
-            break;
-        }
-        if (read_ec == asio::error::would_block || read_ec == asio::error::try_again) {
-            continue;
-        }
-        if (read_ec) {
-            if (error != nullptr) {
-                *error = "probe response read failed";
-            }
-            return false;
-        }
-        received.append(buffer, received_bytes);
-    }
-    const std::string::size_type first_space = received.find(' ');
-    if (first_space == std::string::npos) {
+            http::async_write(stream, req, [&](beast::error_code write_ec, std::size_t) {
+                if (write_ec) {
+                    ec = write_ec;
+                    return;
+                }
+                http::async_read_header(
+                    stream, buffer, parser,
+                    [&](beast::error_code read_ec, std::size_t) { ec = read_ec; });
+            });
+        });
+    probe_io.run();
+    beast::error_code close_ec;
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, close_ec);
+    stream.close();
+    if (ec) {
         if (error != nullptr) {
-            *error = "probe response has no status line";
+            *error =
+                ec == beast::error::timeout ? "probe timed out" : ("probe failed: " + ec.message());
         }
         return false;
     }
-    const std::string::size_type second_space = received.find(' ', first_space + 1);
-    const std::string status_text = received.substr(
-        first_space + 1,
-        second_space == std::string::npos ? std::string::npos : second_space - first_space - 1);
-    if (status_text.size() != 3 || status_text[0] != '2') {
+    const unsigned status = parser.get().result_int();
+    if (status < 200 || status >= 300) {
         if (error != nullptr) {
-            *error = "health check returned " + status_text;
+            *error = "health check returned " + std::to_string(status);
         }
         return false;
     }
@@ -633,14 +545,8 @@ bool discover_sibling_worker_path(std::string* out_path) {
         return false;
     }
     wide_buf.resize(len);
-    const int utf8_len =
-        WideCharToMultiByte(CP_UTF8, 0, wide_buf.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (utf8_len <= 1) {
-        return false;
-    }
-    std::string utf8_self(static_cast<std::size_t>(utf8_len - 1), '\0');
-    if (WideCharToMultiByte(CP_UTF8, 0, wide_buf.c_str(), -1, &utf8_self[0], utf8_len, nullptr,
-                            nullptr) <= 0) {
+    std::string utf8_self;
+    if (!workerlet::win32::wide_to_utf8(wide_buf, &utf8_self) || utf8_self.empty()) {
         return false;
     }
     self_path = std::filesystem::path(utf8_self);
@@ -885,25 +791,20 @@ bool LocalDevHostImpl::load_local_artifacts(const std::vector<std::uint8_t>* inl
     // 2. Extract optional "entry" and resolve bundle bytes safely.
     {
         json_error_t parse_err;
-        json_t* root = json_loadb(workerlet_text.data(), workerlet_text.size(),
-                                  JSON_REJECT_DUPLICATES, &parse_err);
-        if (root == nullptr || !json_is_object(root)) {
-            if (root != nullptr) {
-                json_decref(root);
-            }
+        UniqueJson root(json_loadb(workerlet_text.data(), workerlet_text.size(),
+                                   JSON_REJECT_DUPLICATES, &parse_err));
+        if (!root || !json_is_object(root.get())) {
             return fail_start(error, out->workerlet_label + ": invalid workerlet.json");
         }
-        json_t* entry = json_object_get(root, "entry");
+        json_t* entry = json_object_get(root.get(), "entry");
         if (json_is_string(entry)) {
             out->entry_name = json_string_value(entry);
             if (!valid_local_entry_name(out->entry_name)) {
-                json_decref(root);
                 return fail_start(error,
                                   out->workerlet_label +
                                       ": entry must be a plain file name inside the app directory");
             }
         }
-        json_decref(root);
     }
 
     std::string app_parse_error;
@@ -1586,9 +1487,6 @@ bool LocalDevHostImpl::start(const std::vector<std::uint8_t>* inline_bundle, std
             workerlet_worker_destroy(worker);
             return false;
         }
-        if (spec->ipc_metrics_enabled) {
-            client_ipc_metrics_enable(worker, true);
-        }
         *out_worker = worker;
         return true;
     };
@@ -1943,28 +1841,52 @@ int LocalDevHostImpl::run(const std::vector<std::uint8_t>* inline_bundle) {
     });
 #else
     HANDLE term_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    g_local_dev_term_event.store(term_event, std::memory_order_release);
-    if (term_event == nullptr || SetConsoleCtrlHandler(&local_dev_console_handler, TRUE) == 0) {
+    HANDLE done_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (term_event == nullptr || done_event == nullptr) {
+        if (term_event != nullptr) {
+            CloseHandle(term_event);
+        }
+        if (done_event != nullptr) {
+            CloseHandle(done_event);
+        }
         emit_log(options_.log, LogLane::kControl,
                  {.level = "error",
                   .event = log_events::kStartup,
                   .result = "fail",
                   .message = "cannot install stop handler"});
-        if (term_event != nullptr) {
-            g_local_dev_term_event.store(nullptr, std::memory_order_release);
-            CloseHandle(term_event);
-        }
         return 2;
     }
+    g_local_dev_term_event.store(term_event, std::memory_order_release);
+    g_local_dev_done_event.store(done_event, std::memory_order_release);
+    if (SetConsoleCtrlHandler(&local_dev_console_handler, TRUE) == 0) {
+        g_local_dev_term_event.store(nullptr, std::memory_order_release);
+        g_local_dev_done_event.store(nullptr, std::memory_order_release);
+        CloseHandle(term_event);
+        CloseHandle(done_event);
+        emit_log(options_.log, LogLane::kControl,
+                 {.level = "error",
+                  .event = log_events::kStartup,
+                  .result = "fail",
+                  .message = "cannot install stop handler"});
+        return 2;
+    }
+    struct Win32EventGuard {
+        HANDLE term;
+        HANDLE done;
+        ~Win32EventGuard() {
+            SetEvent(done);
+            (void)SetConsoleCtrlHandler(&local_dev_console_handler, FALSE);
+            g_local_dev_term_event.store(nullptr, std::memory_order_release);
+            g_local_dev_done_event.store(nullptr, std::memory_order_release);
+            CloseHandle(term);
+            CloseHandle(done);
+        }
+    } win32_event_guard{term_event, done_event};
 #endif
 
     if (!start(inline_bundle, &error)) {
 #if !defined(_WIN32)
         signals.cancel();
-#else
-        SetConsoleCtrlHandler(&local_dev_console_handler, FALSE);
-        g_local_dev_term_event.store(nullptr, std::memory_order_release);
-        CloseHandle(term_event);
 #endif
         emit_log(
             options_.log, LogLane::kControl,
@@ -1984,9 +1906,6 @@ int LocalDevHostImpl::run(const std::vector<std::uint8_t>* inline_bundle) {
             break;
         }
     }
-    SetConsoleCtrlHandler(&local_dev_console_handler, FALSE);
-    g_local_dev_term_event.store(nullptr, std::memory_order_release);
-    CloseHandle(term_event);
 #else
     while (!stop_requested_.load(std::memory_order_acquire)) {
         signal_io.run_for(std::chrono::milliseconds(50));

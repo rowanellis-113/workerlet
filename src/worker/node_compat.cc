@@ -74,13 +74,25 @@ WorkerNodeCompatState* get_compat_state(JSValueConst holder_val) {
     return (h && h->anchor) ? h->anchor->state : nullptr;
 }
 
+uint64_t resolve_owner_generation(const RequestToken* tok) {
+    if (!tok) {
+        return 0;
+    }
+    if ((tok->connection_id != 0 || tok->connection_dial_id != 0) && tok->origin_generation != 0) {
+        return tok->origin_generation;
+    }
+    return tok->generation;
+}
+
 JSValue throw_dom_invalid_state(JSContext* ctx, const char* msg) {
-    JSValue global = JS_GetGlobalObject(ctx);
-    JSValue dom_exc = JS_GetPropertyStr(ctx, global, "DOMException");
-    JS_FreeValue(ctx, global);
+    WorkerRuntime* w = WorkerRuntime::current_instance();
+    JSValue dom_exc =
+        (w && w->node_compat()) ? w->node_compat()->get_dom_exception_ctor(ctx) : JS_UNDEFINED;
     if (JS_IsConstructor(ctx, dom_exc)) {
         JSValue args[2] = {JS_NewString(ctx, msg), JS_NewString(ctx, "InvalidStateError")};
-        JSValue err = JS_CallConstructor(ctx, dom_exc, 2, args);
+        JSValue err = (JS_IsException(args[0]) || JS_IsException(args[1]))
+                          ? JS_EXCEPTION
+                          : JS_CallConstructor(ctx, dom_exc, 2, args);
         JS_FreeValue(ctx, args[0]);
         JS_FreeValue(ctx, args[1]);
         JS_FreeValue(ctx, dom_exc);
@@ -109,13 +121,16 @@ JSValue js_env_get(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, i
     WorkerNodeCompatState* st = get_compat_state(func_data[0]);
     if (!st || argc < 1)
         return JS_UNDEFINED;
-    size_t key_len = 0;
-    const char* key = JS_ToCStringLen(ctx, &key_len, argv[0]);
+    workerlet::qjs::JsCStringGuard key(ctx, argv[0]);
     if (!key)
         return JS_EXCEPTION;
-    std::string k(key, key_len);
-    JS_FreeCString(ctx, key);
-    return st->env_get(ctx, k);
+    try {
+        std::string k(key.get(), key.size());
+        key.reset();
+        return st->env_get(ctx, k);
+    } catch (const std::bad_alloc&) {
+        return JS_ThrowOutOfMemory(ctx);
+    }
 }
 
 JSValue js_env_set(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
@@ -123,24 +138,24 @@ JSValue js_env_set(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, i
     WorkerNodeCompatState* st = get_compat_state(func_data[0]);
     if (!st || argc < 2)
         return JS_UNDEFINED;
-    size_t key_len = 0;
-    const char* key = JS_ToCStringLen(ctx, &key_len, argv[0]);
+    workerlet::qjs::JsCStringGuard key(ctx, argv[0]);
     if (!key)
         return JS_EXCEPTION;
-    size_t val_len = 0;
-    const char* val = JS_ToCStringLen(ctx, &val_len, argv[1]);
-    if (!val) {
-        JS_FreeCString(ctx, key);
+    workerlet::qjs::JsCStringGuard val(ctx, argv[1]);
+    if (!val)
         return JS_EXCEPTION;
+    try {
+        std::string k(key.get(), key.size());
+        std::string v(val.get(), val.size());
+        key.reset();
+        val.reset();
+        if (!st->env_set(ctx, k, v)) {
+            return JS_EXCEPTION;
+        }
+        return JS_UNDEFINED;
+    } catch (const std::bad_alloc&) {
+        return JS_ThrowOutOfMemory(ctx);
     }
-    std::string k(key, key_len);
-    std::string v(val, val_len);
-    JS_FreeCString(ctx, key);
-    JS_FreeCString(ctx, val);
-    if (!st->env_set(ctx, k, v)) {
-        return JS_EXCEPTION;
-    }
-    return JS_UNDEFINED;
 }
 
 JSValue js_env_has(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
@@ -148,13 +163,16 @@ JSValue js_env_has(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, i
     WorkerNodeCompatState* st = get_compat_state(func_data[0]);
     if (!st || argc < 1)
         return JS_FALSE;
-    size_t key_len = 0;
-    const char* key = JS_ToCStringLen(ctx, &key_len, argv[0]);
+    workerlet::qjs::JsCStringGuard key(ctx, argv[0]);
     if (!key)
         return JS_EXCEPTION;
-    std::string k(key, key_len);
-    JS_FreeCString(ctx, key);
-    return JS_NewBool(ctx, st->env_has(k));
+    try {
+        std::string k(key.get(), key.size());
+        key.reset();
+        return JS_NewBool(ctx, st->env_has(k));
+    } catch (const std::bad_alloc&) {
+        return JS_ThrowOutOfMemory(ctx);
+    }
 }
 
 JSValue js_env_delete(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
@@ -162,16 +180,19 @@ JSValue js_env_delete(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
     WorkerNodeCompatState* st = get_compat_state(func_data[0]);
     if (!st || argc < 1)
         return JS_TRUE;
-    size_t key_len = 0;
-    const char* key = JS_ToCStringLen(ctx, &key_len, argv[0]);
+    workerlet::qjs::JsCStringGuard key(ctx, argv[0]);
     if (!key)
         return JS_EXCEPTION;
-    std::string k(key, key_len);
-    JS_FreeCString(ctx, key);
-    if (!st->env_delete(ctx, k)) {
-        return JS_EXCEPTION;
+    try {
+        std::string k(key.get(), key.size());
+        key.reset();
+        if (!st->env_delete(ctx, k)) {
+            return JS_EXCEPTION;
+        }
+        return JS_TRUE;
+    } catch (const std::bad_alloc&) {
+        return JS_ThrowOutOfMemory(ctx);
     }
-    return JS_TRUE;
 }
 
 JSValue js_env_keys(JSContext* ctx, JSValueConst, int, JSValueConst*, int, JSValue* func_data) {
@@ -254,14 +275,14 @@ JSValue js_als_is_top_level(JSContext* ctx, JSValueConst, int, JSValueConst*, in
     return JS_NewBool(ctx, top_level);
 }
 
-// ---- RequestToken generation isolation hooks (PR31-P0-2/P0-3/P0-5) ----
+// ---- RequestToken generation isolation hooks (PR31-P0-2/P0-3/P0-5 & R-09) ----
 JSValue js_current_request_generation(JSContext* ctx, JSValueConst, int, JSValueConst*, int,
                                       JSValue* func_data) {
     WorkerNodeCompatState* st = get_compat_state(func_data[0]);
     if (!st || !st->worker())
         return JS_NewFloat64(ctx, 0.0);
     const RequestToken* tok = st->worker()->active_token();
-    return JS_NewFloat64(ctx, tok ? static_cast<double>(tok->generation) : 0.0);
+    return JS_NewFloat64(ctx, static_cast<double>(resolve_owner_generation(tok)));
 }
 
 JSValue js_is_request_active(JSContext* ctx, JSValueConst, int, JSValueConst*, int,
@@ -270,7 +291,7 @@ JSValue js_is_request_active(JSContext* ctx, JSValueConst, int, JSValueConst*, i
     if (!st || !st->worker())
         return JS_FALSE;
     const RequestToken* tok = st->worker()->active_token();
-    return JS_NewBool(ctx, tok != nullptr && !tok->terminal);
+    return JS_NewBool(ctx, tok != nullptr && !tok->terminal && !tok->connection_jobs_revoked);
 }
 
 JSValue js_get_compat_override(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
@@ -294,7 +315,11 @@ JSValue js_set_compat_override(JSContext* ctx, JSValueConst, int argc, JSValueCo
     double value = 0.0;
     if (JS_ToInt32(ctx, &slot, argv[0]) < 0 || JS_ToFloat64(ctx, &value, argv[1]) < 0)
         return JS_EXCEPTION;
-    st->set_compat_override(slot, value);
+    try {
+        st->set_compat_override(slot, value);
+    } catch (const std::bad_alloc&) {
+        return JS_ThrowOutOfMemory(ctx);
+    }
     return JS_UNDEFINED;
 }
 
@@ -372,10 +397,14 @@ JSValue js_get_non_index_own_keys(JSContext* ctx, JSValueConst, int argc, JSValu
     for (uint32_t i = start; i < count; ++i) {
         JSValue k = JS_AtomToValue(ctx, props[i].atom);
         if (JS_IsException(k)) {
-            JS_FreeValue(ctx, JS_GetException(ctx));
+            workerlet::qjs::js_clear_catchable_exception(ctx);
             break;
         }
-        JS_SetPropertyUint32(ctx, arr, out_idx++, k);
+        if (JS_DefinePropertyValueUint32(ctx, arr, out_idx++, k, JS_PROP_C_W_E) < 0) {
+            JS_FreePropertyEnum(ctx, props, count);
+            JS_FreeValue(ctx, arr);
+            return JS_EXCEPTION;
+        }
     }
     JS_FreePropertyEnum(ctx, props, count);
     return arr;
@@ -383,17 +412,27 @@ JSValue js_get_non_index_own_keys(JSContext* ctx, JSValueConst, int argc, JSValu
 
 // ---- node:module & process.getBuiltinModule C++ bridge ----
 JSValue js_list_builtin_modules(JSContext* ctx, JSValueConst, int, JSValueConst*) {
-    JSValue arr = JS_NewArray(ctx);
+    workerlet::qjs::JsValueGuard arr(ctx, JS_NewArray(ctx));
+    if (arr.is_exception())
+        return JS_EXCEPTION;
     uint32_t idx = 0;
     for (const char* name : workerlet::kSupportedNodeBuiltinModules) {
         const char* bare = name + 5;
-        JS_SetPropertyUint32(ctx, arr, idx++, JS_NewString(ctx, bare));
+        JSValue s = JS_NewString(ctx, bare);
+        if (JS_IsException(s) ||
+            JS_DefinePropertyValueUint32(ctx, arr.get(), idx++, s, JS_PROP_C_W_E) < 0) {
+            return JS_EXCEPTION;
+        }
     }
     for (const char* name : workerlet::kUnsupportedNodeBuiltinModules) {
         const char* bare = name + 5;
-        JS_SetPropertyUint32(ctx, arr, idx++, JS_NewString(ctx, bare));
+        JSValue s = JS_NewString(ctx, bare);
+        if (JS_IsException(s) ||
+            JS_DefinePropertyValueUint32(ctx, arr.get(), idx++, s, JS_PROP_C_W_E) < 0) {
+            return JS_EXCEPTION;
+        }
     }
-    return arr;
+    return arr.release();
 }
 
 JSValue js_is_builtin_module(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
@@ -852,6 +891,8 @@ void WorkerNodeCompatState::shutdown(JSContext* ctx) {
     sw_dispatch_fn_ = JS_UNDEFINED;
     JS_FreeValue(active_ctx, sw_fetch_adapter_);
     sw_fetch_adapter_ = JS_UNDEFINED;
+    JS_FreeValue(active_ctx, dom_exception_ctor_);
+    dom_exception_ctor_ = JS_UNDEFINED;
     JS_FreeValue(active_ctx, primordials_);
     primordials_ = JS_UNDEFINED;
     JS_FreeValue(active_ctx, globals_state_);
@@ -876,6 +917,21 @@ void WorkerNodeCompatState::shutdown(JSContext* ctx) {
     hook_tracker_by_gen_.clear();
     active_job_stack_.clear();
     ctx_ = nullptr;
+}
+
+JSValue WorkerNodeCompatState::get_dom_exception_ctor(JSContext* ctx) const {
+    if (JS_IsConstructor(ctx, dom_exception_ctor_)) {
+        return JS_DupValue(ctx, dom_exception_ctor_);
+    }
+    if (JS_IsObject(primordials_)) {
+        JSValue ctor = JS_GetPropertyStr(ctx, primordials_, "DOMException");
+        if (JS_IsException(ctor)) {
+            workerlet::qjs::js_clear_catchable_exception(ctx);
+            return JS_UNDEFINED;
+        }
+        return ctor;
+    }
+    return JS_UNDEFINED;
 }
 
 void WorkerNodeCompatState::clear_request_env(uint64_t token_generation) {
@@ -906,7 +962,7 @@ WorkerNodeCompatState::capture_promise_job_envelope(JSContext*, RequestToken* to
     if (total_active_promise_hooks_ == 0) {
         return nullptr;
     }
-    const uint64_t gen = tok ? tok->generation : 0;
+    const uint64_t gen = resolve_owner_generation(tok);
     auto* env = new (std::nothrow) PromiseJobEnvelope();
     if (!env) {
         return nullptr;
@@ -947,7 +1003,12 @@ WorkerNodeCompatState::capture_promise_job_envelope(JSContext*, RequestToken* to
         }
     }
     if (tok) {
-        live_envelopes_by_token_[tok].push_back(env);
+        try {
+            live_envelopes_by_token_[tok].push_back(env);
+        } catch (const std::bad_alloc&) {
+            delete env;
+            return nullptr;
+        }
     }
     return env;
 }
@@ -992,7 +1053,7 @@ bool WorkerNodeCompatState::has_pending_tagged_job(JSRuntime* rt, const RequestT
 
 void WorkerNodeCompatState::on_job_enter(JSContext* ctx, PromiseJobEnvelope* env) {
     const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
-    const uint64_t gen = tok ? tok->generation : 0;
+    const uint64_t gen = resolve_owner_generation(tok);
     ActiveJobFrame frame;
     if (env) {
         frame.is_promise = env->meta.is_promise;
@@ -1039,7 +1100,10 @@ void WorkerNodeCompatState::on_job_enter(JSContext* ctx, PromiseJobEnvelope* env
             in_promise_hook_dispatch_ = false;
         }
     }
-    active_job_stack_.push_back(frame);
+    try {
+        active_job_stack_.push_back(frame);
+    } catch (const std::bad_alloc&) {
+    }
 }
 
 void WorkerNodeCompatState::on_job_leave(JSContext* ctx) {
@@ -1052,7 +1116,7 @@ void WorkerNodeCompatState::on_job_leave(JSContext* ctx) {
         total_active_promise_hooks_ > 0 && !in_promise_hook_dispatch_ &&
         JS_IsFunction(ctx, promise_hook_js_cb_)) {
         const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
-        const uint64_t gen = tok ? tok->generation : 0;
+        const uint64_t gen = resolve_owner_generation(tok);
         auto hit = active_promise_hooks_by_generation_.find(gen);
         if (hit != active_promise_hooks_by_generation_.end() && hit->second > 0) {
             in_promise_hook_dispatch_ = true;
@@ -1096,9 +1160,13 @@ bool WorkerNodeCompatState::set_promise_hook_handler(JSContext* ctx, JSValueCons
 
 bool WorkerNodeCompatState::acquire_promise_hook(JSContext* ctx) {
     const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
-    const uint64_t gen = tok ? tok->generation : 0;
-    uint32_t& count = active_promise_hooks_by_generation_[gen];
-    count += 1;
+    const uint64_t gen = resolve_owner_generation(tok);
+    try {
+        uint32_t& count = active_promise_hooks_by_generation_[gen];
+        count += 1;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
     total_active_promise_hooks_ += 1;
     if (total_active_promise_hooks_ == 1) {
         JS_SetPromiseHook(JS_GetRuntime(ctx), &WorkerNodeCompatState::on_promise_hook, this);
@@ -1108,7 +1176,7 @@ bool WorkerNodeCompatState::acquire_promise_hook(JSContext* ctx) {
 
 void WorkerNodeCompatState::release_promise_hook(JSContext* ctx) {
     const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
-    const uint64_t gen = tok ? tok->generation : 0;
+    const uint64_t gen = resolve_owner_generation(tok);
     auto it = active_promise_hooks_by_generation_.find(gen);
     if (it == active_promise_hooks_by_generation_.end() || it->second == 0)
         return;
@@ -1137,7 +1205,7 @@ void WorkerNodeCompatState::on_promise_hook(JSContext* ctx, JSPromiseHookType ty
         return;
     // HOOK-ISO-01: only dispatch if the active request generation owns at least one hook.
     const RequestToken* tok = self->worker_ ? self->worker_->active_token() : nullptr;
-    const uint64_t gen = tok ? tok->generation : 0;
+    const uint64_t gen = resolve_owner_generation(tok);
     auto it = self->active_promise_hooks_by_generation_.find(gen);
     if (it == self->active_promise_hooks_by_generation_.end() || it->second == 0)
         return;
@@ -1171,19 +1239,22 @@ void WorkerNodeCompatState::on_promise_hook(JSContext* ctx, JSPromiseHookType ty
         }
         JS_FreeValue(ctx, res);
     }
-    if (type == JS_PROMISE_HOOK_INIT) {
-        PerGenHookTracker& tr = self->hook_tracker_by_gen_[gen];
-        tr.last_init_async_id = assigned_id;
-        tr.last_init_promise_ptr =
-            JS_IsObject(promise) ? reinterpret_cast<uintptr_t>(JS_VALUE_GET_PTR(promise)) : 0;
-        tr.last_init_had_parent = !JS_IsUndefined(parent_promise) && !JS_IsNull(parent_promise);
-        tr.last_hook_was_init = true;
-    } else if (type == JS_PROMISE_HOOK_RESOLVE) {
-        PerGenHookTracker& tr = self->hook_tracker_by_gen_[gen];
-        tr.last_resolve_async_id = assigned_id;
-        tr.last_resolve_promise_ptr =
-            JS_IsObject(promise) ? reinterpret_cast<uintptr_t>(JS_VALUE_GET_PTR(promise)) : 0;
-        tr.last_hook_was_init = false;
+    try {
+        if (type == JS_PROMISE_HOOK_INIT) {
+            PerGenHookTracker& tr = self->hook_tracker_by_gen_[gen];
+            tr.last_init_async_id = assigned_id;
+            tr.last_init_promise_ptr =
+                JS_IsObject(promise) ? reinterpret_cast<uintptr_t>(JS_VALUE_GET_PTR(promise)) : 0;
+            tr.last_init_had_parent = !JS_IsUndefined(parent_promise) && !JS_IsNull(parent_promise);
+            tr.last_hook_was_init = true;
+        } else if (type == JS_PROMISE_HOOK_RESOLVE) {
+            PerGenHookTracker& tr = self->hook_tracker_by_gen_[gen];
+            tr.last_resolve_async_id = assigned_id;
+            tr.last_resolve_promise_ptr =
+                JS_IsObject(promise) ? reinterpret_cast<uintptr_t>(JS_VALUE_GET_PTR(promise)) : 0;
+            tr.last_hook_was_init = false;
+        }
+    } catch (const std::bad_alloc&) {
     }
     if (had_exc) {
         if (!JS_IsHardUnwindActive(rt)) {
@@ -1198,7 +1269,8 @@ void WorkerNodeCompatState::on_promise_hook(JSContext* ctx, JSPromiseHookType ty
 JSValue WorkerNodeCompatState::get_request_bag(JSContext* ctx, bool create) {
     const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
     if (tok != nullptr) {
-        auto it = request_js_bag_by_generation_.find(tok->generation);
+        const uint64_t gen = resolve_owner_generation(tok);
+        auto it = request_js_bag_by_generation_.find(gen);
         if (it != request_js_bag_by_generation_.end()) {
             return JS_DupValue(ctx, it->second);
         }
@@ -1209,7 +1281,12 @@ JSValue WorkerNodeCompatState::get_request_bag(JSContext* ctx, bool create) {
         if (JS_IsException(bag)) {
             return JS_EXCEPTION;
         }
-        request_js_bag_by_generation_[tok->generation] = bag;
+        try {
+            request_js_bag_by_generation_[gen] = bag;
+        } catch (const std::bad_alloc&) {
+            JS_FreeValue(ctx, bag);
+            return JS_ThrowOutOfMemory(ctx);
+        }
         return JS_DupValue(ctx, bag);
     }
     if (!JS_IsUndefined(top_level_js_bag_)) {
@@ -1232,7 +1309,8 @@ double WorkerNodeCompatState::get_compat_override(int slot, double fallback) con
     if (!reading_canonical_defaults_) {
         const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
         if (tok != nullptr) {
-            auto it = compat_overrides_by_generation_.find(tok->generation);
+            const uint64_t gen = resolve_owner_generation(tok);
+            auto it = compat_overrides_by_generation_.find(gen);
             if (it != compat_overrides_by_generation_.end() && it->second.has[slot]) {
                 return it->second.values[slot];
             }
@@ -1249,7 +1327,8 @@ void WorkerNodeCompatState::set_compat_override(int slot, double value) {
         return;
     const RequestToken* tok = worker_ ? worker_->active_token() : nullptr;
     if (tok != nullptr) {
-        CompatOverrides& ov = compat_overrides_by_generation_[tok->generation];
+        const uint64_t gen = resolve_owner_generation(tok);
+        CompatOverrides& ov = compat_overrides_by_generation_[gen];
         ov.has[slot] = true;
         ov.values[slot] = value;
     } else {
@@ -1347,20 +1426,20 @@ bool WorkerNodeCompatState::init_nodejs_compat(JSContext* ctx, uv_loop_t* loop,
 #else
     const char* arch_str = "x64";
 #endif
-    JSValue set_timeout_unref = JS_UNDEFINED;
-    JSValue register_structured_clone_hook = JS_UNDEFINED;
+    workerlet::qjs::JsValueGuard set_timeout_unref(ctx, JS_UNDEFINED);
+    workerlet::qjs::JsValueGuard register_structured_clone_hook(ctx, JS_UNDEFINED);
     if (worker_ && worker_->tjs_runtime()) {
         JSValue core = TJS_GetInternalCore(worker_->tjs_runtime());
-        set_timeout_unref = JS_GetPropertyStr(ctx, core, "setTimeoutUnref");
-        if (JS_IsException(set_timeout_unref)) {
-            JS_FreeValue(ctx, JS_GetException(ctx));
-            set_timeout_unref = JS_UNDEFINED;
+        set_timeout_unref.reset(JS_GetPropertyStr(ctx, core, "setTimeoutUnref"));
+        if (set_timeout_unref.is_exception()) {
+            workerlet::qjs::js_clear_catchable_exception(ctx);
+            set_timeout_unref.reset(JS_UNDEFINED);
         }
-        register_structured_clone_hook =
-            JS_GetPropertyStr(ctx, core, "_registerStructuredCloneHook");
-        if (JS_IsException(register_structured_clone_hook)) {
-            JS_FreeValue(ctx, JS_GetException(ctx));
-            register_structured_clone_hook = JS_UNDEFINED;
+        register_structured_clone_hook.reset(
+            JS_GetPropertyStr(ctx, core, "_registerStructuredCloneHook"));
+        if (register_structured_clone_hook.is_exception()) {
+            workerlet::qjs::js_clear_catchable_exception(ctx);
+            register_structured_clone_hook.reset(JS_UNDEFINED);
         }
     }
     bool ok = def_data("envGet", js_env_get, 1) && def_data("envSet", js_env_set, 2) &&
@@ -1372,10 +1451,10 @@ bool WorkerNodeCompatState::init_nodejs_compat(JSContext* ctx, uv_loop_t* loop,
               def_fn("alsSwapSnapshot", js_als_swap_snapshot, 1) &&
               def_fn("makeScopedRunner", js_make_scoped_runner, 3) &&
               def_data("alsIsTopLevel", js_als_is_top_level, 0) &&
-              JS_DefinePropertyValueStr(ctx, native_bridge_, "setTimeoutUnref", set_timeout_unref,
-                                        0) >= 0 &&
+              JS_DefinePropertyValueStr(ctx, native_bridge_, "setTimeoutUnref",
+                                        set_timeout_unref.release(), 0) >= 0 &&
               JS_DefinePropertyValueStr(ctx, native_bridge_, "registerStructuredCloneHook",
-                                        register_structured_clone_hook, 0) >= 0 &&
+                                        register_structured_clone_hook.release(), 0) >= 0 &&
               def_data("currentRequestGeneration", js_current_request_generation, 0) &&
               def_data("isRequestActive", js_is_request_active, 0) &&
               def_data("getCompatOverride", js_get_compat_override, 2) &&
@@ -1415,15 +1494,26 @@ bool WorkerNodeCompatState::init_nodejs_compat(JSContext* ctx, uv_loop_t* loop,
         *error = "failed to load node_compat globals slice";
         return false;
     }
-    JSValue args[1] = {native_bridge_};
-    globals_state_ = JS_Call(ctx, init_fn, JS_UNDEFINED, 1, args);
+    workerlet::qjs::JsValueGuard boot_bridge(ctx, worker_ ? worker_->take_node_bootstrap_bridge()
+                                                          : JS_UNDEFINED);
+    JSValue args[2] = {native_bridge_, boot_bridge.get()};
+    globals_state_ = JS_Call(ctx, init_fn, JS_UNDEFINED, 2, args);
     JS_FreeValue(ctx, init_fn);
+    boot_bridge.reset();
     if (JS_IsException(globals_state_) || !JS_IsObject(globals_state_)) {
         *error = "failed to evaluate node_compat globals";
         return false;
     }
 
     primordials_ = JS_GetPropertyStr(ctx, globals_state_, "primordials");
+    if (JS_IsObject(primordials_)) {
+        JS_FreeValue(ctx, dom_exception_ctor_);
+        dom_exception_ctor_ = JS_GetPropertyStr(ctx, primordials_, "DOMException");
+        if (JS_IsException(dom_exception_ctor_)) {
+            workerlet::qjs::js_clear_catchable_exception(ctx);
+            dom_exception_ctor_ = JS_UNDEFINED;
+        }
+    }
     JSValue buf_mod = JS_GetPropertyStr(ctx, globals_state_, "bufferModule");
     JSValue proc_mod = JS_GetPropertyStr(ctx, globals_state_, "processModule");
     if (JS_IsException(primordials_) || JS_IsException(buf_mod) || JS_IsException(proc_mod)) {
@@ -1738,7 +1828,8 @@ JSValue WorkerNodeCompatState::populate_c_module_exports(JSContext* ctx, JSModul
 JSValue WorkerNodeCompatState::env_get(JSContext* ctx, const std::string& key) {
     const RequestToken* tok = worker_->active_token();
     if (tok != nullptr) {
-        auto it = env_cow_by_generation_.find(tok->generation);
+        const uint64_t gen = resolve_owner_generation(tok);
+        auto it = env_cow_by_generation_.find(gen);
         if (it != env_cow_by_generation_.end()) {
             auto kv = it->second.entries.find(key);
             if (kv != it->second.entries.end()) {
@@ -1764,7 +1855,8 @@ bool WorkerNodeCompatState::env_set(JSContext* ctx, const std::string& key,
         JS_ThrowTypeError(ctx, "process.env is read-only during top-level module evaluation");
         return false;
     }
-    EnvCowOverlay& overlay = env_cow_by_generation_[tok->generation];
+    const uint64_t gen = resolve_owner_generation(tok);
+    EnvCowOverlay& overlay = env_cow_by_generation_[gen];
     const size_t new_entry_bytes = key.size() + value.size();
     auto it = overlay.entries.find(key);
     if (it != overlay.entries.end()) {
@@ -1808,7 +1900,8 @@ bool WorkerNodeCompatState::env_set(JSContext* ctx, const std::string& key,
 bool WorkerNodeCompatState::env_has(const std::string& key) {
     const RequestToken* tok = worker_->active_token();
     if (tok != nullptr) {
-        auto it = env_cow_by_generation_.find(tok->generation);
+        const uint64_t gen = resolve_owner_generation(tok);
+        auto it = env_cow_by_generation_.find(gen);
         if (it != env_cow_by_generation_.end()) {
             auto kv = it->second.entries.find(key);
             if (kv != it->second.entries.end())
@@ -1829,7 +1922,8 @@ bool WorkerNodeCompatState::env_delete(JSContext* ctx, const std::string& key) {
         JS_ThrowTypeError(ctx, "process.env is read-only during top-level module evaluation");
         return false;
     }
-    EnvCowOverlay& overlay = env_cow_by_generation_[tok->generation];
+    const uint64_t gen = resolve_owner_generation(tok);
+    EnvCowOverlay& overlay = env_cow_by_generation_[gen];
     auto it = overlay.entries.find(key);
     if (it != overlay.entries.end()) {
         if (it->second.present) {
@@ -1858,28 +1952,39 @@ bool WorkerNodeCompatState::env_delete(JSContext* ctx, const std::string& key) {
 }
 
 JSValue WorkerNodeCompatState::env_keys(JSContext* ctx) {
-    std::set<std::string> keys;
-    for (const auto& kv : worker_->authorized_env_entries()) {
-        keys.insert(kv.first);
-    }
-    const RequestToken* tok = worker_->active_token();
-    if (tok != nullptr) {
-        auto it = env_cow_by_generation_.find(tok->generation);
-        if (it != env_cow_by_generation_.end()) {
-            for (const auto& kv : it->second.entries) {
-                if (kv.second.present)
-                    keys.insert(kv.first);
-                else
-                    keys.erase(kv.first);
+    try {
+        std::set<std::string> keys;
+        for (const auto& kv : worker_->authorized_env_entries()) {
+            keys.insert(kv.first);
+        }
+        const RequestToken* tok = worker_->active_token();
+        if (tok != nullptr) {
+            const uint64_t gen = resolve_owner_generation(tok);
+            auto it = env_cow_by_generation_.find(gen);
+            if (it != env_cow_by_generation_.end()) {
+                for (const auto& kv : it->second.entries) {
+                    if (kv.second.present)
+                        keys.insert(kv.first);
+                    else
+                        keys.erase(kv.first);
+                }
             }
         }
+        workerlet::qjs::JsValueGuard arr(ctx, JS_NewArray(ctx));
+        if (arr.is_exception())
+            return JS_EXCEPTION;
+        uint32_t idx = 0;
+        for (const std::string& k : keys) {
+            JSValue s = JS_NewStringLen(ctx, k.data(), k.size());
+            if (JS_IsException(s) ||
+                JS_DefinePropertyValueUint32(ctx, arr.get(), idx++, s, JS_PROP_C_W_E) < 0) {
+                return JS_EXCEPTION;
+            }
+        }
+        return arr.release();
+    } catch (const std::bad_alloc&) {
+        return JS_ThrowOutOfMemory(ctx);
     }
-    JSValue arr = JS_NewArray(ctx);
-    uint32_t idx = 0;
-    for (const std::string& k : keys) {
-        JS_SetPropertyUint32(ctx, arr, idx++, JS_NewStringLen(ctx, k.data(), k.size()));
-    }
-    return arr;
 }
 
 // ---- Service Worker syntax (V070-DELTA-P2-2, real Event/EventTarget) ----
@@ -1911,6 +2016,16 @@ bool WorkerNodeCompatState::init_service_worker_syntax(JSContext* ctx, std::stri
         if (JS_NewClass(rt, g_fetch_event_class_id, &def) < 0) {
             *error = "failed to register RuntimeFetchEventState class";
             return false;
+        }
+    }
+
+    if (JS_IsUndefined(dom_exception_ctor_)) {
+        JSValue global = JS_GetGlobalObject(ctx);
+        dom_exception_ctor_ = JS_GetPropertyStr(ctx, global, "DOMException");
+        JS_FreeValue(ctx, global);
+        if (JS_IsException(dom_exception_ctor_)) {
+            workerlet::qjs::js_clear_catchable_exception(ctx);
+            dom_exception_ctor_ = JS_UNDEFINED;
         }
     }
 

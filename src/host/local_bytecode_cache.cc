@@ -16,12 +16,14 @@ namespace workerlet::host {
 
 namespace {
 
-constexpr char kSidecarMagic[8] = {'W', 'L', 'B', 'C', 'A', 'C', '0', '2'};
-constexpr std::size_t kCompatibilityIdLen = 71U;
-constexpr std::size_t kSidecarAuthPrefixBytes = 152U;
-constexpr std::size_t kSidecarHmacBytes = 32U;
-constexpr std::size_t kSidecarFixedHeaderBytes = kSidecarAuthPrefixBytes + kSidecarHmacBytes;
-constexpr std::size_t kMaxSourceNameBytes = 4096U;
+constexpr auto& kSidecarMagic = workerlet::bytecode_format::kCacheSidecarMagic;
+constexpr std::size_t kCompatibilityIdLen = workerlet::bytecode_format::kCompatibilityIdBytes;
+constexpr std::size_t kSidecarAuthPrefixBytes =
+    workerlet::bytecode_format::kCacheSidecarAuthPrefixBytes;
+constexpr std::size_t kSidecarHmacBytes = workerlet::bytecode_format::kCacheSidecarHmacBytes;
+constexpr std::size_t kSidecarFixedHeaderBytes =
+    workerlet::bytecode_format::kCacheSidecarFixedHeaderBytes;
+constexpr std::size_t kMaxSourceNameBytes = workerlet::bytecode_format::kMaxCacheSourceNameBytes;
 
 bool sha256_raw(std::span<const std::uint8_t> data, std::array<std::uint8_t, 32>* out) {
     unsigned int len = 0;

@@ -34,6 +34,7 @@
 #include "common/win32_compat.h"
 
 #include "host/config.h"
+#include "host/json_codec.h"
 #include "host/policy_compiler.h"
 #include "host/request_normalization.h"
 #include "host/secret_snapshot.h"
@@ -1681,9 +1682,9 @@ ConfigValidationResult validate_document(std::size_t byte_limit, std::string_vie
     // parser (json_error_null_byte_in_key -> kInvalidJson), and raw NUL
     // bytes in the input remain rejected by the lexer.
     json_error_t parse_error;
-    json_t* root =
-        json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES | JSON_ALLOW_NUL, &parse_error);
-    if (root == nullptr) {
+    UniqueJson root(json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES | JSON_ALLOW_NUL,
+                               &parse_error));
+    if (!root) {
         result.ok = false;
         const enum json_error_code parse_code = json_error_code(&parse_error);
         ConfigErrorCode code = ConfigErrorCode::kInvalidJson;
@@ -1704,18 +1705,16 @@ ConfigValidationResult validate_document(std::size_t byte_limit, std::string_vie
         return result;
     }
 
-    const Schema& schema = select_schema(root);
+    const Schema& schema = select_schema(root.get());
     const std::string root_path;
-    if (!check_unknown_fields(schema, root, root_path, result.error)) {
+    if (!check_unknown_fields(schema, root.get(), root_path, result.error)) {
         result.ok = false;
-        json_decref(root);
         return result;
     }
-    result.ok = validate_values(schema, root, root_path, result.error);
+    result.ok = validate_values(schema, root.get(), root_path, result.error);
     if (result.ok && post_check != nullptr) {
-        result.ok = post_check(root, result.error);
+        result.ok = post_check(root.get(), result.error);
     }
-    json_decref(root);
     return result;
 }
 
@@ -2110,20 +2109,16 @@ bool parse_public_origin(std::string_view text, std::string* scheme_out,
 bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
                        std::string* error) {
     json_error_t parse_error;
-    json_t* root = json_loadb(reinterpret_cast<const char*>(bytes.data()), bytes.size(),
-                              JSON_REJECT_DUPLICATES, &parse_error);
-    if (root == nullptr || !json_is_object(root)) {
+    UniqueJson root(json_loadb(reinterpret_cast<const char*>(bytes.data()), bytes.size(),
+                               JSON_REJECT_DUPLICATES, &parse_error));
+    if (!root || !json_is_object(root.get())) {
         *error = "invalid workerlet.json";
-        if (root) {
-            json_decref(root);
-        }
         return false;
     }
-    const std::string_view api_version = peek_api_version(root);
+    const std::string_view api_version = peek_api_version(root.get());
     if (api_version != "workerlet/app-v4") {
         *error = "unsupported apiVersion \"" + std::string(api_version) +
                  "\"; workerlet requires \"workerlet/app-v4\"";
-        json_decref(root);
         return false;
     }
     app->has_tail_timeout = false;
@@ -2157,18 +2152,16 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
         }
         return true;
     };
-    json_t* permissions = json_object_get(root, "permissions");
+    json_t* permissions = json_object_get(root.get(), "permissions");
     if (permissions != nullptr && json_is_object(permissions)) {
         if (!string_array(permissions, "modules", &app->modules)) {
             *error = "invalid workerlet.json permissions.modules";
-            json_decref(root);
             return false;
         }
         json_t* env_map = json_object_get(permissions, "env");
         if (env_map != nullptr) {
             if (!json_is_object(env_map)) {
                 *error = "invalid workerlet.json permissions.env";
-                json_decref(root);
                 return false;
             }
             const char* name = nullptr;
@@ -2176,7 +2169,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
             json_object_foreach(env_map, name, entry) {
                 if (!json_is_object(entry)) {
                     *error = "invalid workerlet.json permissions.env entry";
-                    json_decref(root);
                     return false;
                 }
                 AppRequest::EnvRequest request;
@@ -2190,7 +2182,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
                     request.literal = json_string_value(literal);
                 } else {
                     *error = "invalid workerlet.json env entry value";
-                    json_decref(root);
                     return false;
                 }
                 app->env.push_back(std::move(request));
@@ -2202,12 +2193,10 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
             if (read != nullptr && json_is_object(read)) {
                 if (!string_array(read, "allow", &app->fs_read)) {
                     *error = "invalid workerlet.json permissions.fs.read.allow";
-                    json_decref(root);
                     return false;
                 }
                 if (!string_array(read, "deny", &app->fs_read_deny)) {
                     *error = "invalid workerlet.json permissions.fs.read.deny";
-                    json_decref(root);
                     return false;
                 }
             }
@@ -2217,14 +2206,12 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
             std::vector<std::string> targets;
             if (!string_array(fetch, "allow", &targets)) {
                 *error = "invalid workerlet.json permissions.fetch.allow";
-                json_decref(root);
                 return false;
             }
             for (const std::string& target : targets) {
                 FetchTarget parsed;
                 if (!parse_outbound_target_text(target, &parsed)) {
                     *error = "invalid workerlet.json permissions.fetch.allow entry";
-                    json_decref(root);
                     return false;
                 }
                 app->fetch.push_back(std::move(parsed));
@@ -2235,7 +2222,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
             std::vector<std::string> namespaces;
             if (!string_array(storage, "namespaces", &namespaces)) {
                 *error = "invalid workerlet.json permissions.storage.namespaces";
-                json_decref(root);
                 return false;
             }
             // The Runtime storage module matches the exact namespace
@@ -2244,13 +2230,11 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
             for (const std::string& namespace_name : namespaces) {
                 if (namespace_name.empty() || namespace_name.size() > 128) {
                     *error = "invalid workerlet.json storage namespace";
-                    json_decref(root);
                     return false;
                 }
                 for (const unsigned char ch : namespace_name) {
                     if (!(std::isalnum(ch) || ch == '_' || ch == '-' || ch == '.')) {
                         *error = "invalid workerlet.json storage namespace";
-                        json_decref(root);
                         return false;
                     }
                 }
@@ -2262,7 +2246,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
         if (stdio != nullptr) {
             if (!json_is_array(stdio)) {
                 *error = "invalid workerlet.json permissions.stdio";
-                json_decref(root);
                 return false;
             }
             std::size_t index = 0;
@@ -2270,7 +2253,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
             json_array_foreach(stdio, index, item) {
                 if (!json_is_string(item)) {
                     *error = "invalid workerlet.json permissions.stdio";
-                    json_decref(root);
                     return false;
                 }
                 // The Runtime stdio grammar is exactly stdin/stdout/stderr;
@@ -2278,7 +2260,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
                 const std::string stream = json_string_value(item);
                 if (stream != "stdin" && stream != "stdout" && stream != "stderr") {
                     *error = "invalid workerlet.json permissions.stdio stream";
-                    json_decref(root);
                     return false;
                 }
                 app->stdio_streams.push_back(stream);
@@ -2289,27 +2270,24 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
         if (engine != nullptr) {
             if (!json_is_object(engine)) {
                 *error = "invalid workerlet.json permissions.engine";
-                json_decref(root);
                 return false;
             }
             std::vector<std::string> deny_ops;
             if (!string_array(engine, "deny", &deny_ops)) {
                 *error = "invalid workerlet.json permissions.engine.deny";
-                json_decref(root);
                 return false;
             }
             std::set<std::string> seen_ops;
             for (const std::string& op : deny_ops) {
                 if ((op != "eval" && op != "wasm") || !seen_ops.insert(op).second) {
                     *error = "invalid workerlet.json permissions.engine.deny operation";
-                    json_decref(root);
                     return false;
                 }
                 app->engine_deny.push_back(op);
             }
         }
     }
-    json_t* pool = json_object_get(root, "pool");
+    json_t* pool = json_object_get(root.get(), "pool");
     if (pool != nullptr && json_is_object(pool)) {
         json_t* workers = json_object_get(pool, "workers");
         json_t* min_ready = json_object_get(pool, "minReady");
@@ -2318,14 +2296,12 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
         if (workers != nullptr &&
             (min_ready != nullptr || max_workers != nullptr || idle_timeout != nullptr)) {
             *error = "invalid workerlet.json pool: cannot mix workers with elastic pool fields";
-            json_decref(root);
             return false;
         }
         if (json_is_integer(workers)) {
             const json_int_t value = json_integer_value(workers);
             if (value <= 0 || value > static_cast<json_int_t>(kMaxStaticPoolWorkers)) {
                 *error = "invalid workerlet.json pool.workers";
-                json_decref(root);
                 return false;
             }
             app->workers = static_cast<std::uint32_t>(value);
@@ -2337,7 +2313,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
             const json_int_t value = json_integer_value(min_ready);
             if (value < 0 || value > static_cast<json_int_t>(kMaxStaticPoolWorkers)) {
                 *error = "invalid workerlet.json pool.minReady";
-                json_decref(root);
                 return false;
             }
             app->has_min_ready = true;
@@ -2347,7 +2322,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
             const json_int_t value = json_integer_value(max_workers);
             if (value <= 0 || value > static_cast<json_int_t>(kMaxStaticPoolWorkers)) {
                 *error = "invalid workerlet.json pool.maxWorkers";
-                json_decref(root);
                 return false;
             }
             app->has_max_workers = true;
@@ -2356,14 +2330,12 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
         }
         if (app->has_min_ready && app->has_max_workers && app->min_ready > app->max_workers) {
             *error = "invalid workerlet.json pool: minReady exceeds maxWorkers";
-            json_decref(root);
             return false;
         }
         if (json_is_string(idle_timeout)) {
             if (!parse_duration_ms(json_string_value(idle_timeout), &app->idle_timeout_ms) ||
                 app->idle_timeout_ms == 0) {
                 *error = "invalid workerlet.json pool.idleTimeout";
-                json_decref(root);
                 return false;
             }
             app->has_idle_timeout = true;
@@ -2373,7 +2345,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
             const json_int_t value = json_integer_value(queue_requests);
             if (value < 0) {
                 *error = "invalid workerlet.json pool.queueRequests";
-                json_decref(root);
                 return false;
             }
             app->queue_requests = static_cast<std::uint64_t>(value);
@@ -2383,18 +2354,16 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
         if (json_is_string(queue_timeout)) {
             if (!parse_duration_ms(json_string_value(queue_timeout), &app->queue_timeout_ms)) {
                 *error = "invalid workerlet.json pool.queueTimeout";
-                json_decref(root);
                 return false;
             }
         }
     }
-    json_t* worker = json_object_get(root, "worker");
+    json_t* worker = json_object_get(root.get(), "worker");
     if (worker != nullptr && json_is_object(worker)) {
         json_t* memory_max = json_object_get(worker, "memoryMax");
         if (json_is_string(memory_max)) {
             if (!parse_size_bytes(json_string_value(memory_max), &app->memory_bytes)) {
                 *error = "invalid workerlet.json worker.memoryMax";
-                json_decref(root);
                 return false;
             }
         }
@@ -2402,7 +2371,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
         if (json_is_string(js_heap)) {
             if (!parse_size_bytes(json_string_value(js_heap), &app->js_heap_bytes)) {
                 *error = "invalid workerlet.json worker.jsHeap";
-                json_decref(root);
                 return false;
             }
         }
@@ -2411,13 +2379,12 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
             const json_int_t value = json_integer_value(descriptors);
             if (value <= 0 || value > std::numeric_limits<std::uint32_t>::max()) {
                 *error = "invalid workerlet.json worker.fileDescriptors";
-                json_decref(root);
                 return false;
             }
             app->file_descriptors = static_cast<std::uint64_t>(value);
         }
     }
-    json_t* request = json_object_get(root, "request");
+    json_t* request = json_object_get(root.get(), "request");
     if (request != nullptr && json_is_object(request)) {
         json_t* timeout = json_object_get(request, "timeout");
         if (json_is_string(timeout)) {
@@ -2426,7 +2393,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
                 app->request_timeout_ms >
                     static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
                 *error = "invalid workerlet.json request.timeout";
-                json_decref(root);
                 return false;
             }
         }
@@ -2435,7 +2401,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
             const json_int_t value = json_integer_value(max_inflight);
             if (value <= 0) {
                 *error = "invalid workerlet.json request.maxInflight";
-                json_decref(root);
                 return false;
             }
             app->requests_per_worker = static_cast<std::uint64_t>(value);
@@ -2446,18 +2411,16 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
                 !parse_duration_ms(json_string_value(tail_timeout), &app->tail_timeout_ms) ||
                 app->tail_timeout_ms > kMaxTailTimeoutMs) {
                 *error = "invalid workerlet.json request.tailTimeout";
-                json_decref(root);
                 return false;
             }
             app->has_tail_timeout = true;
         }
     }
     {
-        json_t* compatibility = json_object_get(root, "compatibility");
+        json_t* compatibility = json_object_get(root.get(), "compatibility");
         if (compatibility != nullptr) {
             if (!json_is_object(compatibility)) {
                 *error = "invalid workerlet.json compatibility";
-                json_decref(root);
                 return false;
             }
             json_t* date = json_object_get(compatibility, "date");
@@ -2466,7 +2429,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
                     !workerlet::is_valid_compatibility_date(
                         std::string_view(json_string_value(date), json_string_length(date)))) {
                     *error = "invalid workerlet.json compatibility.date";
-                    json_decref(root);
                     return false;
                 }
                 app->compatibility_date.assign(json_string_value(date), json_string_length(date));
@@ -2477,7 +2439,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
                 std::vector<std::string> parsed_flags;
                 if (!string_array(compatibility, "flags", &parsed_flags)) {
                     *error = "invalid workerlet.json compatibility.flags";
-                    json_decref(root);
                     return false;
                 }
                 std::set<std::string> seen_flags;
@@ -2485,18 +2446,16 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
                     if (!workerlet::is_valid_compatibility_flag(flag) ||
                         !seen_flags.insert(flag).second) {
                         *error = "invalid or duplicate workerlet.json compatibility.flags entry";
-                        json_decref(root);
                         return false;
                     }
                     app->compatibility_flags.push_back(flag);
                 }
             }
         }
-        json_t* bindings = json_object_get(root, "bindings");
+        json_t* bindings = json_object_get(root.get(), "bindings");
         if (bindings != nullptr) {
             if (!json_is_object(bindings)) {
                 *error = "invalid workerlet.json bindings";
-                json_decref(root);
                 return false;
             }
             const char* binding_id = nullptr;
@@ -2504,7 +2463,6 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
             json_object_foreach(bindings, binding_id, binding_entry) {
                 if (!valid_binding_id(binding_id) || !json_is_object(binding_entry)) {
                     *error = "invalid workerlet.json binding entry";
-                    json_decref(root);
                     return false;
                 }
                 AppRequest::BindingEnvRequest req;
@@ -2513,13 +2471,11 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
                 if (env_name != nullptr) {
                     if (!json_is_string(env_name)) {
                         *error = "invalid workerlet.json binding envName";
-                        json_decref(root);
                         return false;
                     }
                     req.env_name.assign(json_string_value(env_name), json_string_length(env_name));
                     if (!valid_binding_env_name(req.env_name)) {
                         *error = "invalid workerlet.json binding envName";
-                        json_decref(root);
                         return false;
                     }
                     req.has_env_name = true;
@@ -2539,7 +2495,7 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
     // config (fail closed: the Host never invents a probe target), and a
     // zero deadline is rejected — an immediate-timeout probe is a
     // degenerate config, not a decision.
-    json_t* health_check = json_object_get(root, "healthCheck");
+    json_t* health_check = json_object_get(root.get(), "healthCheck");
     if (health_check != nullptr && json_is_object(health_check)) {
         json_t* path = json_object_get(health_check, "path");
         if (json_is_string(path)) {
@@ -2554,13 +2510,11 @@ bool parse_app_request(const std::vector<std::uint8_t>& bytes, AppRequest* app,
             std::uint64_t timeout_ms = 0;
             if (!parse_duration_ms(json_string_value(timeout), &timeout_ms) || timeout_ms == 0) {
                 *error = "invalid workerlet.json healthCheck.timeout";
-                json_decref(root);
                 return false;
             }
             app->health_check.timeout_ms = timeout_ms;
         }
     }
-    json_decref(root);
     return true;
 }
 

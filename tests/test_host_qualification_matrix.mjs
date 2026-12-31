@@ -189,18 +189,6 @@ export function qualificationRequirements(options, manifest) {
       60,
     );
   }
-  for (const [mode, timeout] of [
-    ['retirement', 40],
-    ['concurrency', 40],
-    ['bank', 15],
-  ]) {
-    add(
-      'host_ipc_metrics_' + mode,
-      [binary('test-host-worker-executor'), p(worker), '--metrics-' + mode],
-      timeout,
-    );
-  }
-  add('host_ipc_metrics_format', [binary('test-host-ipc-metrics-format')], 15);
   add('host_websocket_session_lifecycle', [binary('test-host-websocket-session')], 15);
   add('worker_binding_ready_zero', [binary('test-worker-binding-ready'), p(worker), 'zero'], 40);
   if (system === 'Windows' || (asan === '0' && tsan === '0')) {

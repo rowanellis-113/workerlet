@@ -1,6 +1,8 @@
 #ifndef WORKERLET_HOST_LOCAL_BYTECODE_CACHE_H
 #define WORKERLET_HOST_LOCAL_BYTECODE_CACHE_H
 
+#include "common/bytecode_attestation_format.h"
+
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -11,11 +13,13 @@
 
 namespace workerlet::host {
 
-constexpr std::size_t kMaxLocalBytecodeCacheBytes = 16U * 1024U * 1024U;
+constexpr std::size_t kMaxLocalBytecodeCacheBytes =
+    workerlet::bytecode_format::kMaxBundleOrBytecodeBytes;
 // Below one OS page (4 KiB), a dedicated read-only mmap + VMA + compile
 // subprocess cannot reduce resident memory compared to loading source directly.
 constexpr std::size_t kMinLocalBytecodeCacheSourceBytes = 4096U;
-constexpr std::size_t kLocalBytecodeCacheHmacKeyBytes = 32U;
+constexpr std::size_t kLocalBytecodeCacheHmacKeyBytes =
+    workerlet::bytecode_format::kCacheSidecarHmacBytes;
 constexpr std::uint32_t kDefaultLocalCompileTimeoutMs = 10000U;
 
 // Move-only RAII wrapper around a read-only OS descriptor backing zero-copy

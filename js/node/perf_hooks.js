@@ -58,16 +58,29 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
 
   const origNow = P.fnBind.call(performance.now, performance);
   const bootstrapNow = origNow();
+  const readFields =
+    typeof P.readEntryFields === 'function'
+      ? P.readEntryFields
+      : (e) => ({
+          name: e.name,
+          entryType: e.entryType,
+          startTime: e.startTime,
+          duration: e.duration,
+        });
 
   function getPerfState(create) {
-    const bag = native.getRequestBag(create);
+    if (typeof P.getTimingScopeState === 'function') {
+      const st = P.getTimingScopeState(Boolean(create));
+      return st || null;
+    }
+    const bag = native.getRequestBag(Boolean(create));
     if (!bag) return null;
     if (!bag.perfState) {
       if (!create) return null;
       bag.perfState = {
         entries: [],
         head: 0,
-        observers: new SetCtor(),
+        observers: null,
       };
     }
     return bag.perfState;
@@ -283,7 +296,7 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
         const t = `${type}`;
         const out = [];
         for (let i = 0; i < snap.length; i++) {
-          if (snap[i].entryType === t) arrayPush(out, snap[i]);
+          if (readFields(snap[i]).entryType === t) arrayPush(out, snap[i]);
         }
         return out;
       },
@@ -294,7 +307,8 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
         const out = [];
         for (let i = 0; i < snap.length; i++) {
           const e = snap[i];
-          if (e.name === n && (!hasType || e.entryType === t)) {
+          const f = readFields(e);
+          if (f.name === n && (!hasType || f.entryType === t)) {
             arrayPush(out, e);
           }
         }
@@ -305,10 +319,11 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
 
   function notifyObservers(entry) {
     const st = getPerfState(false);
-    if (!st) return;
+    if (!st || !st.observers) return;
+    const entryType = readFields(entry).entryType;
     P.setForEach(st.observers, (obs) => {
       if (!obs._connected) return;
-      if (!setHas(obs._types, entry.entryType)) return;
+      if (!setHas(obs._types, entryType)) return;
       arrayPush(obs._pending, entry);
       if (!obs._scheduled) {
         obs._scheduled = true;
@@ -372,12 +387,17 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
       }
       const st = getPerfState(true);
       this._connected = true;
-      if (st) setAdd(st.observers, this);
+      if (st) {
+        if (!st.observers) {
+          st.observers = new SetCtor();
+        }
+        setAdd(st.observers, this);
+      }
       if (buffered && st && type !== undefined) {
         const t = `${type}`;
         for (let i = st.head; i < st.entries.length; i++) {
           const entry = st.entries[i];
-          if (entry && entry.entryType === t) {
+          if (entry && readFields(entry).entryType === t) {
             arrayPush(this._pending, entry);
           }
         }
@@ -401,7 +421,7 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
       this._connected = false;
       this._pending.length = 0;
       const st = getPerfState(false);
-      if (st) setDelete(st.observers, this);
+      if (st && st.observers) setDelete(st.observers, this);
     }
 
     takeRecords() {
@@ -443,8 +463,12 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
     if (!st || st.entries.length <= st.head) return [];
     const copy = compactEntries(st);
     const indexed = [];
-    for (let i = 0; i < copy.length; i++) arrayPush(indexed, [copy[i], i]);
-    arraySort(indexed, (a, b) => a[0].startTime - b[0].startTime || a[1] - b[1]);
+    for (let i = 0; i < copy.length; i++) {
+      if (copy[i] !== undefined) {
+        arrayPush(indexed, [copy[i], i, readFields(copy[i]).startTime]);
+      }
+    }
+    arraySort(indexed, (a, b) => a[2] - b[2] || a[1] - b[1]);
     const out = [];
     for (let i = 0; i < indexed.length; i++) arrayPush(out, indexed[i][0]);
     return out;
@@ -468,8 +492,10 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
     if (st) {
       for (let i = st.entries.length - 1; i >= st.head; i--) {
         const e = st.entries[i];
-        if (e.entryType === 'mark' && e.name === name) {
-          return e.startTime;
+        if (e === undefined) continue;
+        const f = readFields(e);
+        if (f.entryType === 'mark' && f.name === name) {
+          return f.startTime;
         }
       }
     }
@@ -509,7 +535,8 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
       if (!st) return;
       const list = compactEntries(st);
       for (let i = list.length - 1; i >= 0; i--) {
-        if (list[i].entryType === 'mark' && list[i].name === target) {
+        const f = readFields(list[i]);
+        if (f.entryType === 'mark' && f.name === target) {
           arraySplice(list, i, 1);
         }
       }
@@ -518,7 +545,7 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
     if (!st) return;
     const list = compactEntries(st);
     for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i].entryType === 'mark') arraySplice(list, i, 1);
+      if (readFields(list[i]).entryType === 'mark') arraySplice(list, i, 1);
     }
   }
 
@@ -591,7 +618,8 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
       if (!st) return;
       const list = compactEntries(st);
       for (let i = list.length - 1; i >= 0; i--) {
-        if (list[i].entryType === 'measure' && list[i].name === target) {
+        const f = readFields(list[i]);
+        if (f.entryType === 'measure' && f.name === target) {
           arraySplice(list, i, 1);
         }
       }
@@ -600,7 +628,7 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
     if (!st) return;
     const list = compactEntries(st);
     for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i].entryType === 'measure') arraySplice(list, i, 1);
+      if (readFields(list[i]).entryType === 'measure') arraySplice(list, i, 1);
     }
   }
 
@@ -655,7 +683,7 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
     if (!st) return;
     const list = compactEntries(st);
     for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i].entryType === 'resource') arraySplice(list, i, 1);
+      if (readFields(list[i]).entryType === 'resource') arraySplice(list, i, 1);
     }
   }
 
@@ -675,7 +703,7 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
     const all = getSortedEntries();
     const out = [];
     for (let i = 0; i < all.length; i++) {
-      if (all[i].entryType === t) arrayPush(out, all[i]);
+      if (readFields(all[i]).entryType === t) arrayPush(out, all[i]);
     }
     return out;
   }
@@ -695,7 +723,8 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
     const out = [];
     for (let i = 0; i < all.length; i++) {
       const e = all[i];
-      if (e.name === n && (!hasType || e.entryType === t)) arrayPush(out, e);
+      const f = readFields(e);
+      if (f.name === n && (!hasType || f.entryType === t)) arrayPush(out, e);
     }
     return out;
   }

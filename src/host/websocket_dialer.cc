@@ -3,11 +3,37 @@
 #include "host/websocket_session.h"
 #include <boost/asio/ssl.hpp>
 #include <boost/beast/http.hpp>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
+#include <openssl/x509_vfy.h>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <wincrypt.h>
+#undef X509_NAME
+#undef X509_EXTENSIONS
+#undef X509_CERT_PAIR
+#undef PKCS7_SIGNER_INFO
+#undef OCSP_REQUEST
+#undef OCSP_RESPONSE
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <limits>
 #include <mutex>
@@ -21,6 +47,222 @@ namespace beast = boost::beast;
 namespace http = beast::http;
 using tcp = asio::ip::tcp;
 using Error = beast::error_code;
+namespace {
+std::size_t count_store_certs(X509_STORE* store) {
+    if (store == nullptr)
+        return 0;
+    STACK_OF(X509_OBJECT)* objs = X509_STORE_get1_objects(store);
+    if (objs == nullptr)
+        return 0;
+    const int n = sk_X509_OBJECT_num(objs);
+    sk_X509_OBJECT_pop_free(objs, X509_OBJECT_free);
+    return n > 0 ? static_cast<std::size_t>(n) : 0U;
+}
+
+bool is_readable_nonempty_regular_file(const char* path) {
+    if (path == nullptr || path[0] == '\0')
+        return false;
+    std::error_code ec;
+    const std::filesystem::path fs_path(path);
+    const std::filesystem::file_status st = std::filesystem::status(fs_path, ec);
+    if (ec || !std::filesystem::is_regular_file(st))
+        return false;
+    const auto sz = std::filesystem::file_size(fs_path, ec);
+    if (ec || sz == 0)
+        return false;
+    std::ifstream in(fs_path, std::ios::binary);
+    return in.good();
+}
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+bool is_nonempty_directory(const char* path) {
+    if (path == nullptr || path[0] == '\0')
+        return false;
+    std::error_code ec;
+    const std::filesystem::path fs_path(path);
+    if (!std::filesystem::is_directory(fs_path, ec) || ec)
+        return false;
+    std::filesystem::directory_iterator it(fs_path, ec);
+    return !ec && it != std::filesystem::directory_iterator();
+}
+#endif
+} // namespace
+
+TlsTrustStoreResult configure_tls_trust_store(SSL_CTX* ctx) {
+    TlsTrustStoreResult result;
+    if (ctx == nullptr)
+        return result;
+    X509_STORE* store = SSL_CTX_get_cert_store(ctx);
+    if (store == nullptr)
+        return result;
+
+    const char* file_env_name = X509_get_default_cert_file_env();
+    const char* dir_env_name = X509_get_default_cert_dir_env();
+    const char* env_file = file_env_name != nullptr ? std::getenv(file_env_name) : nullptr;
+    const char* env_dir = dir_env_name != nullptr ? std::getenv(dir_env_name) : nullptr;
+    const bool has_env_file = env_file != nullptr && env_file[0] != '\0';
+    const bool has_env_dir = env_dir != nullptr && env_dir[0] != '\0';
+
+    if (has_env_file || has_env_dir) {
+        result.used_env_override = true;
+        if (has_env_file && !is_readable_nonempty_regular_file(env_file)) {
+            ERR_clear_error();
+            return result;
+        }
+        if (has_env_dir) {
+            std::error_code ec;
+            if (!std::filesystem::is_directory(std::filesystem::path(env_dir), ec) || ec) {
+                ERR_clear_error();
+                return result;
+            }
+        }
+        if (SSL_CTX_load_verify_locations(ctx, has_env_file ? env_file : nullptr,
+                                          has_env_dir ? env_dir : nullptr) != 1) {
+            ERR_clear_error();
+            return result;
+        }
+        ERR_clear_error();
+        result.certs_loaded = count_store_certs(store);
+        if (has_env_file && result.certs_loaded == 0)
+            return result;
+        result.ok = true;
+        return result;
+    }
+
+#if defined(_WIN32)
+    const char* default_file = X509_get_default_cert_file();
+    if (is_readable_nonempty_regular_file(default_file)) {
+        (void)SSL_CTX_load_verify_locations(ctx, default_file, nullptr);
+        ERR_clear_error();
+    }
+    HCERTSTORE sys_store = CertOpenSystemStoreW(0, L"ROOT");
+    if (sys_store != nullptr) {
+        PCCERT_CONTEXT cert_ctx = nullptr;
+        while ((cert_ctx = CertEnumCertificatesInStore(sys_store, cert_ctx)) != nullptr) {
+            if ((cert_ctx->dwCertEncodingType & X509_ASN_ENCODING) == 0 ||
+                cert_ctx->pbCertEncoded == nullptr || cert_ctx->cbCertEncoded == 0) {
+                continue;
+            }
+            DWORD eku_bytes = 0;
+            if (CertGetEnhancedKeyUsage(cert_ctx, CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG, nullptr,
+                                        &eku_bytes) &&
+                eku_bytes >= sizeof(CERT_ENHKEY_USAGE)) {
+                std::vector<unsigned char> eku_buf(eku_bytes);
+                auto* usage = reinterpret_cast<CERT_ENHKEY_USAGE*>(eku_buf.data());
+                if (CertGetEnhancedKeyUsage(cert_ctx, CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG, usage,
+                                            &eku_bytes) &&
+                    usage->cUsageIdentifier == 0) {
+                    continue;
+                }
+            }
+            const unsigned char* der = cert_ctx->pbCertEncoded;
+            X509* x509 = d2i_X509(nullptr, &der, static_cast<long>(cert_ctx->cbCertEncoded));
+            if (x509 != nullptr) {
+                (void)X509_STORE_add_cert(store, x509);
+                ERR_clear_error();
+                X509_free(x509);
+            } else {
+                ERR_clear_error();
+            }
+        }
+        (void)CertCloseStore(sys_store, 0);
+    }
+    result.certs_loaded = count_store_certs(store);
+    result.ok = result.certs_loaded > 0;
+    ERR_clear_error();
+    return result;
+#elif defined(__APPLE__)
+    const char* const bundle_candidates[] = {
+        X509_get_default_cert_file(),
+        "/etc/ssl/cert.pem",
+    };
+    std::set<std::string> seen_files;
+    for (const char* candidate : bundle_candidates) {
+        if (candidate == nullptr || candidate[0] == '\0' || !seen_files.insert(candidate).second)
+            continue;
+        if (is_readable_nonempty_regular_file(candidate)) {
+            (void)SSL_CTX_load_verify_locations(ctx, candidate, nullptr);
+            ERR_clear_error();
+            if (count_store_certs(store) > 0)
+                break;
+        }
+    }
+    if (count_store_certs(store) == 0) {
+        CFArrayRef anchors = nullptr;
+        if (SecTrustCopyAnchorCertificates(&anchors) == errSecSuccess && anchors != nullptr) {
+            const CFIndex count = CFArrayGetCount(anchors);
+            for (CFIndex i = 0; i < count; ++i) {
+                const void* item = CFArrayGetValueAtIndex(anchors, i);
+                if (item == nullptr)
+                    continue;
+                auto cert_ref = reinterpret_cast<SecCertificateRef>(const_cast<void*>(item));
+                CFDataRef der_data = SecCertificateCopyData(cert_ref);
+                if (der_data == nullptr)
+                    continue;
+                const unsigned char* der = CFDataGetBytePtr(der_data);
+                const CFIndex der_len = CFDataGetLength(der_data);
+                if (der != nullptr && der_len > 0) {
+                    X509* x509 = d2i_X509(nullptr, &der, static_cast<long>(der_len));
+                    if (x509 != nullptr) {
+                        (void)X509_STORE_add_cert(store, x509);
+                        ERR_clear_error();
+                        X509_free(x509);
+                    } else {
+                        ERR_clear_error();
+                    }
+                }
+                CFRelease(der_data);
+            }
+            CFRelease(anchors);
+        }
+    }
+    result.certs_loaded = count_store_certs(store);
+    result.ok = result.certs_loaded > 0;
+    ERR_clear_error();
+    return result;
+#else
+    const char* const bundle_candidates[] = {
+        X509_get_default_cert_file(),       "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem",
+        "/etc/ssl/ca-bundle.pem",           "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+        "/etc/pki/tls/cacert.pem",
+    };
+    std::set<std::string> seen_files;
+    for (const char* candidate : bundle_candidates) {
+        if (candidate == nullptr || candidate[0] == '\0' || !seen_files.insert(candidate).second)
+            continue;
+        if (is_readable_nonempty_regular_file(candidate)) {
+            if (SSL_CTX_load_verify_locations(ctx, candidate, nullptr) == 1 &&
+                count_store_certs(store) > 0) {
+                ERR_clear_error();
+                break;
+            }
+            ERR_clear_error();
+        }
+    }
+    const char* const dir_candidates[] = {
+        X509_get_default_cert_dir(),
+        "/etc/ssl/certs",
+        "/etc/pki/tls/certs",
+    };
+    std::set<std::string> seen_dirs;
+    bool loaded_dir = false;
+    for (const char* dir : dir_candidates) {
+        if (dir == nullptr || dir[0] == '\0' || !seen_dirs.insert(dir).second)
+            continue;
+        if (is_nonempty_directory(dir)) {
+            if (SSL_CTX_load_verify_locations(ctx, nullptr, dir) == 1) {
+                loaded_dir = true;
+            }
+            ERR_clear_error();
+        }
+    }
+    result.certs_loaded = count_store_certs(store);
+    result.ok = (result.certs_loaded > 0) || loaded_dir;
+    ERR_clear_error();
+    return result;
+#endif
+}
 namespace {
 struct Target {
     bool tls = false;
@@ -678,10 +920,8 @@ struct WebSocketDialer::Impl {
           sender(std::move(send)), release(std::move(free)) {
         if (!network_options.budget)
             network_options.budget = default_channel_budget();
-        Error error;
-        tls.set_default_verify_paths(error);
-        tls_ready =
-            !error && SSL_CTX_set_min_proto_version(tls.native_handle(), TLS1_2_VERSION) == 1;
+        tls_ready = configure_tls_trust_store(tls.native_handle()).ok &&
+                    SSL_CTX_set_min_proto_version(tls.native_handle(), TLS1_2_VERSION) == 1;
         thread = std::thread([this] { io.run(); });
     }
     void send(Command command) {

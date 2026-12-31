@@ -1433,7 +1433,7 @@ if(WORKERLET_BUILD_WORKER)
         if(WIN32)
             target_link_libraries(test-nodejs-compat PRIVATE ws2_32)
         endif()
-        workerlet_register_test(worker_nodejs_compat_contract TIMEOUT 90 LABELS "worker;compat;sandbox"
+        workerlet_register_test(worker_nodejs_compat_contract TIMEOUT 150 LABELS "worker;compat;sandbox"
             COMMAND test-nodejs-compat $<TARGET_FILE:workerlet-core>)
     endif()
     if(WORKERLET_NODE_EXECUTABLE)

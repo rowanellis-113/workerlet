@@ -400,10 +400,10 @@ index dbfecb6..c323f45 100644
  void tjs__lws_format_host(char *buf, size_t buflen, const char *scheme, const char *host, int port);
  void tjs__lws_request_path(const char *url, char *buf, size_t buflen);
 diff --git a/src/timers.c b/src/timers.c
-index 19fbe45..1d6a1dd 100644
+index 19fbe45..dcdc5b2 100644
 --- a/src/timers.c
 +++ b/src/timers.c
-@@ -35,6 +35,10 @@ struct TJSTimer {
+@@ -35,6 +35,11 @@ struct TJSTimer {
      uv_timer_t handle;
      UT_hash_handle hh;
      int interval;
@@ -411,10 +411,11 @@ index 19fbe45..1d6a1dd 100644
 +    int unref; /* platform-managed unreffed timer (e.g. AbortSignal.timeout) */
 +    void *ctx_data; /* captured async context */
 +    void *owner; /* immutable Binding resource owner */
++    JSValue als_snapshot;
      JSValue func;
      int argc;
      JSValue argv[];
-@@ -48,6 +52,10 @@ static void uv__timer_close(uv_handle_t *handle) {
+@@ -48,6 +53,10 @@ static void uv__timer_close(uv_handle_t *handle) {
  
  static void destroy_timer(TJSTimer *th) {
      JSContext *ctx = th->ctx;
@@ -425,7 +426,17 @@ index 19fbe45..1d6a1dd 100644
      TJSRuntime *qrt = JS_GetContextOpaque(ctx);
      CHECK_NOT_NULL(qrt);
  
-@@ -75,6 +83,30 @@ void tjs__destroy_timers(TJSRuntime *qrt) {
+@@ -56,6 +65,9 @@ static void destroy_timer(TJSTimer *th) {
+     JS_FreeValue(ctx, th->func);
+     th->func = JS_UNDEFINED;
+ 
++    JS_FreeValue(ctx, th->als_snapshot);
++    th->als_snapshot = JS_UNDEFINED;
++
+     for (int i = 0; i < th->argc; i++) {
+         JS_FreeValue(ctx, th->argv[i]);
+         th->argv[i] = JS_UNDEFINED;
+@@ -75,6 +87,30 @@ void tjs__destroy_timers(TJSRuntime *qrt) {
      }
  }
  
@@ -456,7 +467,7 @@ index 19fbe45..1d6a1dd 100644
  static void uv__timer_cb(uv_timer_t *handle) {
      TJSTimer *th = handle->data;
      CHECK_NOT_NULL(th);
-@@ -84,7 +116,14 @@ static void uv__timer_cb(uv_timer_t *handle) {
+@@ -84,7 +120,16 @@ static void uv__timer_cb(uv_timer_t *handle) {
          return;
      }
  
@@ -465,14 +476,16 @@ index 19fbe45..1d6a1dd 100644
 +        destroy_timer(th);
 +        return;
 +    }
++    JSValue prev_als = JS_SwapAsyncLocalSnapshot(th->ctx, JS_DupValue(th->ctx, th->als_snapshot));
 +    if (th->cleanup)
 +        tjs_call_handler_ctx(th->ctx, th->ctx_data, th->func, th->argc, th->argv);
 +    else
 +        tjs_call_timer_handler_ctx(th->ctx, th->ctx_data, th->func, th->argc, th->argv);
++    JS_FreeValue(th->ctx, JS_SwapAsyncLocalSnapshot(th->ctx, prev_als));
  
      if (uv_is_closing((uv_handle_t *) handle)) {
          return;
-@@ -114,6 +153,19 @@ static JSValue tjs_setTimeout(JSContext *ctx, JSValue this_val, int argc, JSValu
+@@ -114,6 +159,19 @@ static JSValue tjs_setTimeout(JSContext *ctx, JSValue this_val, int argc, JSValu
          return JS_EXCEPTION;
      }
  
@@ -492,7 +505,7 @@ index 19fbe45..1d6a1dd 100644
      int nargs = argc - 2;
      if (nargs < 0) {
          nargs = 0;
-@@ -130,22 +182,52 @@ static JSValue tjs_setTimeout(JSContext *ctx, JSValue this_val, int argc, JSValu
+@@ -130,22 +188,53 @@ static JSValue tjs_setTimeout(JSContext *ctx, JSValue this_val, int argc, JSValu
      }
  
      th->ctx = ctx;
@@ -522,6 +535,7 @@ index 19fbe45..1d6a1dd 100644
 +    th->interval = magic & 1;
 +    th->cleanup = (magic & 2) != 0;
 +    th->unref = (magic & 4) != 0;
++    th->als_snapshot = JS_GetAsyncLocalSnapshot(ctx);
      th->func = JS_DupValue(ctx, func);
      th->argc = nargs;
      for (int i = 0; i < nargs; i++) {
@@ -547,7 +561,7 @@ index 19fbe45..1d6a1dd 100644
  static JSValue tjs_clearTimeout(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
      TJSRuntime *qrt = JS_GetContextOpaque(ctx);
      CHECK_NOT_NULL(qrt);
-@@ -159,6 +241,11 @@ static JSValue tjs_clearTimeout(JSContext *ctx, JSValue this_val, int argc, JSVa
+@@ -159,6 +248,11 @@ static JSValue tjs_clearTimeout(JSContext *ctx, JSValue this_val, int argc, JSVa
      HASH_FIND_INT64(qrt->timers.timers, &timer_id, th);
  
      if (th != NULL) {
@@ -559,7 +573,7 @@ index 19fbe45..1d6a1dd 100644
          CHECK_EQ(uv_timer_stop(&th->handle), 0);
          destroy_timer(th);
      }
-@@ -169,6 +256,7 @@ static JSValue tjs_clearTimeout(JSContext *ctx, JSValue this_val, int argc, JSVa
+@@ -169,6 +263,7 @@ static JSValue tjs_clearTimeout(JSContext *ctx, JSValue this_val, int argc, JSVa
  static const JSCFunctionListEntry tjs_timer_funcs[] = { JS_CFUNC_MAGIC_DEF("setTimeout", 2, tjs_setTimeout, 0),
                                                          TJS_CFUNC_DEF("clearTimeout", 1, tjs_clearTimeout),
                                                          JS_CFUNC_MAGIC_DEF("setInterval", 2, tjs_setTimeout, 1),

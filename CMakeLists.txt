@@ -165,12 +165,26 @@ if(MSVC)
         "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${CMAKE_SOURCE_DIR}>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${CMAKE_BINARY_DIR}>"
     )
+    if(MSVC_VERSION GREATER_EQUAL 1930)
+        # Also scrub .debug$S S_OBJNAME paths embedded in static .lib archives
+        # (e.g. lib/workerlet_runtime.lib). /pathmap: requires /experimental:deterministic.
+        add_compile_options(
+            "$<$<COMPILE_LANGUAGE:C,CXX>:/experimental:deterministic>"
+            "$<$<COMPILE_LANGUAGE:C,CXX>:/pathmap:${_workerlet_native_source_dir}=workerlet>"
+            "$<$<COMPILE_LANGUAGE:C,CXX>:/pathmap:${_workerlet_native_binary_dir}=workerlet-build>"
+        )
+    endif()
     if(NOT _workerlet_real_source_dir STREQUAL CMAKE_SOURCE_DIR)
         file(TO_NATIVE_PATH "${_workerlet_real_source_dir}" _workerlet_native_real_source_dir)
         add_compile_options(
             "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${_workerlet_native_real_source_dir}>"
             "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${_workerlet_real_source_dir}>"
         )
+        if(MSVC_VERSION GREATER_EQUAL 1930)
+            add_compile_options(
+                "$<$<COMPILE_LANGUAGE:C,CXX>:/pathmap:${_workerlet_native_real_source_dir}=workerlet>"
+            )
+        endif()
     endif()
     if(NOT _workerlet_real_binary_dir STREQUAL CMAKE_BINARY_DIR)
         file(TO_NATIVE_PATH "${_workerlet_real_binary_dir}" _workerlet_native_real_binary_dir)
@@ -178,6 +192,11 @@ if(MSVC)
             "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${_workerlet_native_real_binary_dir}>"
             "$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${_workerlet_real_binary_dir}>"
         )
+        if(MSVC_VERSION GREATER_EQUAL 1930)
+            add_compile_options(
+                "$<$<COMPILE_LANGUAGE:C,CXX>:/pathmap:${_workerlet_native_real_binary_dir}=workerlet-build>"
+            )
+        endif()
     endif()
 elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     add_compile_options(

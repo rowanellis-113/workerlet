@@ -20,6 +20,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import {
+  prepareShortRunRoot,
+  secureOwnerOnlyDir,
+  unixAdminRequest,
+  waitForUnixAdminReady,
+} from './helpers/managed_process_tree.mjs';
 
 function parseArgs(argv) {
   const values = new Map();
@@ -92,37 +98,24 @@ async function unusedPort() {
 }
 
 async function admin(socketPath, target, body) {
-  return new Promise((resolve, reject) => {
-    const req = http.request(
-      {
-        socketPath,
-        path: target,
-        method: body ? 'POST' : 'GET',
-        headers: body ? { 'content-type': 'application/json' } : {},
-      },
-      (response) => {
-        const chunks = [];
-        response.on('data', (chunk) => chunks.push(chunk));
-        response.on('end', () => {
-          try {
-            resolve({ status: response.statusCode, json: JSON.parse(Buffer.concat(chunks)) });
-          } catch (error) {
-            reject(error);
-          }
-        });
-      },
-    );
-    req.setTimeout(5000, () => req.destroy(new Error('admin request timeout')));
-    req.on('error', reject);
-    req.end(body ? JSON.stringify(body) : undefined);
-  });
+  return unixAdminRequest(socketPath, target, body);
 }
 
 async function stopHost(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, 'exit');
-  child.kill('SIGTERM');
-  const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
+  if (child.stdio[4] && !child.stdio[4].destroyed) {
+    try {
+      child.stdio[4].write(Buffer.from([1]));
+    } catch {}
+  } else {
+    child.kill('SIGTERM');
+  }
+  const timer = setTimeout(() => {
+    try {
+      child.kill('SIGKILL');
+    } catch {}
+  }, 5000);
   try {
     await exited;
   } finally {
@@ -155,6 +148,7 @@ async function startHost(args) {
   let hostArgs = [];
   let port;
   let socketPath;
+  let externalRunRoot = null;
   if (mode !== 'managed') {
     const localDir = path.join(dir, 'local-app');
     fs.mkdirSync(localDir, { recursive: true, mode: 0o700 });
@@ -221,15 +215,25 @@ async function startHost(args) {
     ];
   } else {
     port = await unusedPort();
-    const applicationsRoot = path.join(dir, 'applications');
-    const stateRoot = path.join(dir, 'state');
-    const secrets = path.join(dir, 'secrets');
-    const runRoot = path.join(dir, 'run');
-    for (const directory of [applicationsRoot, stateRoot, secrets, runRoot]) {
-      fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const realDir = fs.realpathSync(dir);
+    const applicationsRoot = path.join(realDir, 'applications');
+    const stateRoot = path.join(realDir, 'state');
+    const secrets = path.join(realDir, 'secrets');
+    const shortRun = prepareShortRunRoot(realDir, 'wl-wsu-');
+    externalRunRoot = shortRun.externalRunRoot;
+    socketPath = shortRun.socketPath;
+    for (const directory of [
+      realDir,
+      applicationsRoot,
+      path.join(applicationsRoot, 'orders'),
+      stateRoot,
+      secrets,
+      path.join(secrets, 'orders'),
+    ]) {
+      secureOwnerOnlyDir(directory);
     }
     const versionRoot = path.join(applicationsRoot, 'orders', 'v1');
-    fs.mkdirSync(versionRoot, { recursive: true, mode: 0o700 });
+    secureOwnerOnlyDir(versionRoot);
     fs.copyFileSync(bundle, path.join(versionRoot, 'bundle.mjs'));
     fs.writeFileSync(
       path.join(versionRoot, 'workerlet.json'),
@@ -240,8 +244,7 @@ async function startHost(args) {
         pool: { workers: 1 },
       }),
     );
-    socketPath = path.join(runRoot, 'admin.sock');
-    const config = path.join(dir, 'host.json');
+    const config = path.join(realDir, 'host.json');
     fs.writeFileSync(
       config,
       JSON.stringify({
@@ -281,8 +284,16 @@ async function startHost(args) {
       '--worker',
       path.resolve(args.get('worker')),
     ];
+    if (process.platform === 'win32') {
+      hostArgs.push('--stop-fd', '4');
+    }
   }
-  const child = spawn(args.get('host'), hostArgs, { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
+  const useStopPipe = mode === 'managed' && process.platform === 'win32';
+  const child = spawn(args.get('host'), hostArgs, {
+    stdio: useStopPipe
+      ? ['ignore', 'pipe', 'pipe', 'pipe', 'pipe']
+      : ['ignore', 'pipe', 'pipe', 'pipe'],
+  });
   let stderr = '';
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (chunk) => {
@@ -291,13 +302,7 @@ async function startHost(args) {
   if (mode === 'managed') {
     try {
       const deadline = Date.now() + 20000;
-      while (!fs.existsSync(socketPath)) {
-        assert.ok(
-          Date.now() < deadline && child.exitCode === null && child.signalCode === null,
-          `managed admin startup failed: ${stderr}`,
-        );
-        await delay(25);
-      }
+      await waitForUnixAdminReady(child, socketPath, deadline, () => stderr);
       const deployment = await admin(socketPath, '/v1/deploy', { app: 'orders', version: 'v1' });
       assert.equal(deployment.status, 202, JSON.stringify(deployment.json));
       for (;;) {
@@ -311,10 +316,11 @@ async function startHost(args) {
         assert.ok(Date.now() < deadline, `managed deploy timed out: ${stderr}`);
         await delay(25);
       }
-      return { child, port, dir };
+      return { child, port, dir, externalRunRoot };
     } catch (error) {
       await stopHost(child);
       fs.rmSync(dir, { recursive: true, force: true });
+      if (externalRunRoot) fs.rmSync(externalRunRoot, { recursive: true, force: true });
       throw error;
     }
   }
@@ -355,7 +361,7 @@ const upgradeHeaders = {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const { child, port, dir } = await startHost(args);
+  const { child, port, dir, externalRunRoot } = await startHost(args);
   try {
     const ordinary = await request(port, { 'sec-websocket-key': ['one', 'two'] });
     assert.equal(ordinary.status, 200, 'ordinary HTTP ignores incidental duplicate WS keys');
@@ -498,6 +504,7 @@ async function main() {
   } finally {
     await stopHost(child);
     fs.rmSync(dir, { recursive: true, force: true });
+    if (externalRunRoot) fs.rmSync(externalRunRoot, { recursive: true, force: true });
   }
   console.log(`host ws upgrade gates (${args.get('mode') ?? 'single-worker'}): PASS`);
 }

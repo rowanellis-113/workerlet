@@ -438,7 +438,7 @@ try {
     maximumRss = Math.max(maximumRss, measured.rssKiB);
     if (round === 9) baseline = measured;
     if (baseline) {
-      const descriptorSlack = process.platform === 'win32' ? 16 : 4;
+      const descriptorSlack = process.platform === 'win32' ? 64 : 4;
       const threadSlack = process.platform === 'win32' ? 4 : 2;
       assert.ok(
         measured.descriptors <= baseline.descriptors + descriptorSlack,

@@ -32,10 +32,14 @@ export function secureOwnerOnlyDir(dirPath) {
   fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
   if (process.platform === 'win32') {
     const sid = getCurrentWindowsUserSid();
-    execFileSync(WIN_ICACLS, [dirPath, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`], {
-      stdio: 'ignore',
-      windowsHide: true,
-    });
+    execFileSync(
+      WIN_ICACLS,
+      [dirPath, '/inheritance:r', '/remove:d', `*${sid}`, '/grant:r', `*${sid}:(OI)(CI)F`],
+      {
+        stdio: 'ignore',
+        windowsHide: true,
+      },
+    );
   } else {
     fs.chmodSync(dirPath, 0o700);
   }

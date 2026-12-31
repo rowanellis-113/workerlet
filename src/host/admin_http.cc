@@ -111,8 +111,7 @@ int wait_fd(int fd, short events, std::uint32_t timeout_ms, int stop_fd = -1) {
             if (count == 2 && (descriptors[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
                 return -2;
             }
-            if ((events & POLLOUT) != 0 &&
-                (descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+            if ((events & POLLOUT) != 0 && (descriptors[0].revents & (POLLERR | POLLNVAL)) != 0) {
                 return -1;
             }
             return 1;

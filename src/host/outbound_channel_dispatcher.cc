@@ -72,12 +72,20 @@ namespace {
 std::size_t count_store_certs(X509_STORE* store) {
     if (store == nullptr)
         return 0;
+#if OPENSSL_VERSION_NUMBER >= 0x30300000L
     STACK_OF(X509_OBJECT)* objs = X509_STORE_get1_objects(store);
     if (objs == nullptr)
         return 0;
     const int n = sk_X509_OBJECT_num(objs);
     sk_X509_OBJECT_pop_free(objs, X509_OBJECT_free);
     return n > 0 ? static_cast<std::size_t>(n) : 0U;
+#else
+    STACK_OF(X509_OBJECT)* objs = X509_STORE_get0_objects(store);
+    if (objs == nullptr)
+        return 0;
+    const int n = sk_X509_OBJECT_num(objs);
+    return n > 0 ? static_cast<std::size_t>(n) : 0U;
+#endif
 }
 
 bool is_readable_nonempty_regular_file(const char* path) {

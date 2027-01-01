@@ -8,8 +8,8 @@
     "commit": "c5b166d0f82a008276bae89a282cc04f43ddedd8"
   },
   "overlay": {
-    "key": "fce98f25150c4ab3480f037ba4d5fc62f5ed31ab83b7092a2601a07c80c18fae",
-    "manifest": "13d19f9bb64cf7f3fd601dcf05ab3a473e41fc2e6148fd2bb91b359826ec5320"
+    "key": "4bb9d9f9d85d371807620f42de718e0b4afc6e8c97d9322c71f917540b40df18",
+    "manifest": "1d8bafcb9d957abce3e6dc2ff589fb421fc0b948387dffdba7741cc7f02e031d"
   },
   "conformance_deviations": {
     "WORKERLET-D001": "Accepted profile exclusion",

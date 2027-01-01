@@ -1,5 +1,5 @@
 diff --git a/deps/quickjs/quickjs.c b/deps/quickjs/quickjs.c
-index 8cbc85e..9a8220a 100644
+index 8cbc85e..94b68cb 100644
 --- a/deps/quickjs/quickjs.c
 +++ b/deps/quickjs/quickjs.c
 @@ -45,6 +45,10 @@
@@ -1187,7 +1187,15 @@ index 8cbc85e..9a8220a 100644
      for(i = 0; i < 2; i++)
          JS_FreeValue(ctx, resolving_funcs[i]);
      if (ret) {
-@@ -59554,6 +60236,31 @@ int JS_SetImmutableArrayBuffer(JSValueConst obj, bool immutable)
+@@ -59262,6 +59944,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
+     abuf->detached = false;
+     abuf->immutable = false;
+     abuf->shared = (class_id == JS_CLASS_SHARED_ARRAY_BUFFER);
++    abuf->non_detachable = false;
+     abuf->opaque = opaque;
+     abuf->realloc_func = realloc_func;
+     if (alloc_flag && buf)
+@@ -59554,6 +60237,31 @@ int JS_SetImmutableArrayBuffer(JSValueConst obj, bool immutable)
      return 0;
  }
  
@@ -1219,7 +1227,7 @@ index 8cbc85e..9a8220a 100644
  /* get an ArrayBuffer or SharedArrayBuffer */
  static JSArrayBuffer *js_get_array_buffer(JSContext *ctx, JSValueConst obj)
  {
-@@ -59663,6 +60370,8 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
+@@ -59663,6 +60371,8 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
          return JS_ThrowTypeErrorImmutableArrayBuffer(ctx);
      if (abuf->detached)
          return JS_ThrowTypeErrorDetachedArrayBuffer(ctx);
@@ -1228,7 +1236,7 @@ index 8cbc85e..9a8220a 100644
      pmax_len = NULL;
      if (magic == JS_ARRAY_BUFFER_TRANSFER) {
          if (array_buffer_is_resizable(abuf)) { // carry over maxByteLength
-@@ -63089,12 +63798,15 @@ static const JSCFunctionListEntry js_perf_proto_funcs[] = {
+@@ -63089,12 +63799,15 @@ static const JSCFunctionListEntry js_perf_proto_funcs[] = {
  
  int JS_AddPerformance(JSContext *ctx)
  {

@@ -373,59 +373,56 @@ export function createNodeGlobalTimers(P, native, hooks) {
     st.flushRefed = wantRefed;
     st.flushDelay = wantDelay;
     const sched = wantRefed ? intrinsicSetTimeout : intrinsicSetTimeoutUnref;
-    st.flushId = sched(
-      () => {
-        st.flushId = 0;
-        st.flushDelay = 0;
-        st.flushing = true;
-        // Process ONLY immediates queued prior to this turn; newly queued ones wait
-        // for the next event loop turn (after elapsed timers).
-        const batch = st.queue;
-        st.queue = [];
-        try {
-          for (let i = 0; i < batch.length; i++) {
-            const imm = batch[i];
-            if (imm._destroyed) continue;
-            imm._destroyed = true;
-            if (imm._refed) {
-              if (st.refedCount > 0) st.refedCount--;
-              trackImmediateActive(imm, false);
-            }
-            const prevAls = native.alsSwapSnapshot(imm._als);
-            const aid = imm._asyncId;
-            const tid = imm._triggerAsyncId;
-            const notifier = asyncHookNotifier;
-            const prevTimer = currentTimerResource;
-            const prevTickCb = currentTickCb;
-            const prevTickArgs = currentTickArgs;
-            currentTimerResource = imm;
-            currentTickCb = null;
-            currentTickArgs = null;
-            if (notifier) notifier.before(aid, tid, imm);
-            try {
-              reflectApply(imm._callback, imm, imm._args);
-            } catch (err) {
-              reportUncaughtCompatError(err);
-            } finally {
-              currentTimerResource = prevTimer;
-              currentTickCb = prevTickCb;
-              currentTickArgs = prevTickArgs;
-              if (notifier) notifier.after(aid);
-              native.alsSwapSnapshot(prevAls);
-            }
+    st.flushId = sched(() => {
+      st.flushId = 0;
+      st.flushDelay = 0;
+      st.flushing = true;
+      // Process ONLY immediates queued prior to this turn; newly queued ones wait
+      // for the next event loop turn (after elapsed timers).
+      const batch = st.queue;
+      st.queue = [];
+      try {
+        for (let i = 0; i < batch.length; i++) {
+          const imm = batch[i];
+          if (imm._destroyed) continue;
+          imm._destroyed = true;
+          if (imm._refed) {
+            if (st.refedCount > 0) st.refedCount--;
+            trackImmediateActive(imm, false);
           }
-        } finally {
-          st.flushing = false;
+          const prevAls = native.alsSwapSnapshot(imm._als);
+          const aid = imm._asyncId;
+          const tid = imm._triggerAsyncId;
+          const notifier = asyncHookNotifier;
+          const prevTimer = currentTimerResource;
+          const prevTickCb = currentTickCb;
+          const prevTickArgs = currentTickArgs;
+          currentTimerResource = imm;
+          currentTickCb = null;
+          currentTickArgs = null;
+          if (notifier) notifier.before(aid, tid, imm);
+          try {
+            reflectApply(imm._callback, imm, imm._args);
+          } catch (err) {
+            reportUncaughtCompatError(err);
+          } finally {
+            currentTimerResource = prevTimer;
+            currentTickCb = prevTickCb;
+            currentTickArgs = prevTickArgs;
+            if (notifier) notifier.after(aid);
+            native.alsSwapSnapshot(prevAls);
+          }
         }
-        if (st.queue.length > 0) {
-          // Chained setImmediate callbacks must yield to elapsed 1ms timers on the
-          // next libuv turn (matches uv_check_t running after uv__run_timers, even
-          // when Windows timer granularity makes batch duration < 1ms).
-          scheduleImmediateFlush(st, 1);
-        }
-      },
-      wantDelay,
-    );
+      } finally {
+        st.flushing = false;
+      }
+      if (st.queue.length > 0) {
+        // Chained setImmediate callbacks must yield to elapsed 1ms timers on the
+        // next libuv turn (matches uv_check_t running after uv__run_timers, even
+        // when Windows timer granularity makes batch duration < 1ms).
+        scheduleImmediateFlush(st, 1);
+      }
+    }, wantDelay);
   }
 
   function Immediate(callback, args) {

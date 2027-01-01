@@ -485,7 +485,12 @@ std::string http_request(const std::string& path, const std::string& request) {
         require(count > 0, "cannot send managed Admin request");
         offset += static_cast<std::size_t>(count);
     }
-    require(workerlet::test_fs::shutdown_write_fd(fd) == 0, "cannot finish managed Admin request");
+    if (workerlet::test_fs::shutdown_write_fd(fd) != 0) {
+        // On BSD/macOS, AF_UNIX shutdown(SHUT_WR) returns ENOTCONN if the Admin
+        // server already consumed the request, queued its response, and closed
+        // its peer descriptor before this call.
+        require(errno == ENOTCONN, "cannot finish managed Admin request");
+    }
     std::string response;
     char buffer[2048];
     for (;;) {

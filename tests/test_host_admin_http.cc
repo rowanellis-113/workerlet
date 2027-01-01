@@ -62,7 +62,7 @@ class FakeAdminBackend final : public workerlet::host::AdminBackend {
         last_version = version;
         workerlet::host::DeployOutcome outcome;
         outcome.ok = true;
-        outcome.operation_id = operation_id_override.empty() ? "op-http-1" : operation_id_override;
+        outcome.operation_id = "op-http-1";
         status->operation_id = outcome.operation_id;
         status->version = version;
         status->state = workerlet::host::OperationState::kWarming;
@@ -94,7 +94,6 @@ class FakeAdminBackend final : public workerlet::host::AdminBackend {
     int other_calls = 0;
     std::string last_application;
     std::string last_version;
-    std::string operation_id_override;
 };
 
 struct ListenerFixture {
@@ -706,12 +705,6 @@ int main(int argc, char** argv) {
         sigpipe_count = 0;
 #endif
         FakeAdminBackend backend;
-#if defined(_WIN32)
-        // Winsock AF_UNIX can buffer a small (~170-byte) send() locally even
-        // after the peer has closed; return a response larger than the kernel
-        // socket buffer so write_all_bounded observes the closed-peer error.
-        backend.operation_id_override.assign(256U * 1024U, 'x');
-#endif
         std::string server_error;
         const bool served = workerlet::host::serve_accepted_admin_http_connection(
             sockets[0], http_options(), &backend, &server_error);

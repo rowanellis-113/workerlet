@@ -164,6 +164,22 @@ bool write_all_bounded(int fd, const std::string& bytes, std::uint32_t timeout_m
         }
         offset += static_cast<std::size_t>(count);
     }
+#if defined(_WIN32)
+    // Winsock AF_UNIX accepts a single small send() into AFD even after the
+    // peer closed before reading, and immediately surfaces the closed-peer
+    // failure as POLLERR (whereas a half-closed shutdown(SD_SEND) peer or a
+    // peer that read the response before closing reports POLLHUP without
+    // POLLERR).
+    if (!bytes.empty()) {
+        workerlet_pollfd check = {};
+        check.fd = fd;
+        check.events = POLLOUT;
+        if (workerlet::win32::workerlet_poll(&check, 1, 0) > 0 &&
+            (check.revents & (POLLERR | POLLNVAL)) != 0) {
+            return false;
+        }
+    }
+#endif
     return true;
 }
 

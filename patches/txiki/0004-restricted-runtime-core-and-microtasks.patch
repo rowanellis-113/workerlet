@@ -644,10 +644,18 @@ index a5aeb99..b49c7e9 100644
  
  #endif
 diff --git a/src/utils.c b/src/utils.c
-index 0c73768..24b9e32 100644
+index 0c73768..cc66112 100644
 --- a/src/utils.c
 +++ b/src/utils.c
-@@ -82,6 +82,28 @@ int tjs_obj2addr(JSContext *ctx, JSValue obj, struct sockaddr_storage *ss) {
+@@ -26,6 +26,7 @@
+ 
+ #include "hash.h"
+ #include "private.h"
++#include "quickjs-turbo.h"
+ #include "tjs.h"
+ 
+ #include <mbedtls/entropy.h>
+@@ -82,6 +83,28 @@ int tjs_obj2addr(JSContext *ctx, JSValue obj, struct sockaddr_storage *ss) {
  
      memset(ss, 0, sizeof(*ss));
  
@@ -676,7 +684,7 @@ index 0c73768..24b9e32 100644
      if (uv_inet_pton(AF_INET, ip, &((struct sockaddr_in *) ss)->sin_addr) == 0) {
          ss->ss_family = AF_INET;
          ((struct sockaddr_in *) ss)->sin_port = htons(port);
-@@ -182,7 +204,7 @@ void tjs_dump_error1(JSContext *ctx, JSValue exception_val) {
+@@ -182,7 +205,7 @@ void tjs_dump_error1(JSContext *ctx, JSValue exception_val) {
      fflush(stderr);
  }
  
@@ -685,7 +693,7 @@ index 0c73768..24b9e32 100644
      JSValue ret, func1;
      /* 'func' might be destroyed when calling itself (if it frees the
         handler), so must take extra care */
-@@ -192,35 +214,277 @@ void tjs_call_handler(JSContext *ctx, JSValue func, int argc, JSValue *argv) {
+@@ -192,35 +215,277 @@ void tjs_call_handler(JSContext *ctx, JSValue func, int argc, JSValue *argv) {
      if (JS_IsException(ret)) {
          TJSRuntime *qrt = TJS_GetRuntime(ctx);
          CHECK_NOT_NULL(qrt);

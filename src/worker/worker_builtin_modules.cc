@@ -828,7 +828,16 @@ int WorkerRuntime::open_read_path(const std::string& path, int flags) {
         const int next =
             openat(dir_fd, component.c_str(),
                    (last ? flags : (O_RDONLY | O_DIRECTORY)) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-        const int saved = errno;
+        int saved = errno;
+        if (next < 0 && saved == ENOTDIR) {
+            // macOS XNU evaluates O_DIRECTORY before O_NOFOLLOW and reports
+            // ENOTDIR for symlinks when both flags are combined.
+            struct stat link_st = {};
+            if (fstatat(dir_fd, component.c_str(), &link_st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                S_ISLNK(link_st.st_mode)) {
+                saved = ELOOP;
+            }
+        }
         close(dir_fd);
         if (next < 0) {
             errno = saved;

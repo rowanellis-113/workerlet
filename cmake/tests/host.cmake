@@ -1,4 +1,8 @@
 # workerlet host test suite (Stage 7.4.1 S-01).
+find_package(Threads REQUIRED)
+workerlet_add_cc_test(test-host-thread CXX_STD 20 SOURCES tests/test_host_thread.cc LIBS
+    Threads::Threads)
+workerlet_register_test(host_thread_contract TIMEOUT 15 LABELS "host" COMMAND test-host-thread)
 workerlet_register_test(managed_soak_driver_controls TIMEOUT 30 LABELS "soak;negative-controls" COMMAND
     "${WORKERLET_PYTHON3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_managed_soak_driver.py")
 workerlet_register_test(asan_memory_acceptance_controls TIMEOUT 30 LABELS

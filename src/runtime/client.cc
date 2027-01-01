@@ -1612,6 +1612,20 @@ workerlet_result resolve_protocol_options(const workerlet_protocol_options* opti
                 reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)) == INVALID_HANDLE_VALUE) {
                 return WORKERLET_INVALID_ARGUMENT;
             }
+            const HANDLE src_h = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle));
+            void* rw_view = MapViewOfFile(src_h, FILE_MAP_WRITE, 0, 0, 0);
+            if (rw_view != nullptr) {
+                UnmapViewOfFile(rw_view);
+                workerlet::abi::set_error("borrowed_source_handle must not grant write access");
+                return WORKERLET_INVALID_ARGUMENT;
+            }
+            void* ro_view = MapViewOfFile(src_h, FILE_MAP_READ, 0, 0, static_cast<SIZE_T>(size));
+            if (ro_view == nullptr) {
+                workerlet::abi::set_error(
+                    "borrowed_source_handle must grant read access for borrowed_source_size");
+                return WORKERLET_INVALID_ARGUMENT;
+            }
+            UnmapViewOfFile(ro_view);
 #else
             if (handle < 0 || handle > static_cast<int64_t>(std::numeric_limits<int>::max())) {
                 return WORKERLET_INVALID_ARGUMENT;
@@ -1919,6 +1933,7 @@ void workerlet_resource_limits_init(workerlet_resource_limits* limits) {
 
 workerlet_result workerlet_worker_config_init_sized(workerlet_worker_config* config, uint32_t size,
                                                     uint32_t abi_version) {
+    workerlet::abi::clear_error();
     if (!config || size != sizeof(*config) || abi_version != WORKERLET_ABI_VERSION) {
         return WORKERLET_INVALID_ARGUMENT;
     }
@@ -1989,6 +2004,7 @@ const char* workerlet_last_error(void) {
 
 workerlet_result workerlet_protocol_options_init(workerlet_protocol_options* options,
                                                  uint32_t caller_size) {
+    workerlet::abi::clear_error();
     if (!options) {
         return WORKERLET_INVALID_ARGUMENT;
     }
@@ -2014,6 +2030,7 @@ workerlet_result workerlet_protocol_options_init(workerlet_protocol_options* opt
 workerlet_result workerlet_worker_get_protocol_info(const workerlet_worker* worker,
                                                     workerlet_protocol_info* out_info,
                                                     uint32_t caller_size) {
+    workerlet::abi::clear_error();
     if (!worker || !out_info) {
         return WORKERLET_INVALID_ARGUMENT;
     }
@@ -2684,6 +2701,7 @@ workerlet_result workerlet_worker_shutdown(workerlet_worker* worker) {
 }
 
 workerlet_result workerlet_worker_terminate(workerlet_worker* worker) {
+    workerlet::abi::clear_error();
 #if defined(_WIN32)
     if (!worker || worker->process == NULL) {
         return WORKERLET_INVALID_ARGUMENT;
@@ -2698,6 +2716,7 @@ workerlet_result workerlet_worker_terminate(workerlet_worker* worker) {
 }
 
 workerlet_result workerlet_response_header_count(const workerlet_event* event, size_t* out_count) {
+    workerlet::abi::clear_error();
     if (!out_count) {
         return WORKERLET_INVALID_ARGUMENT;
     }
@@ -2711,6 +2730,7 @@ workerlet_result workerlet_response_header_count(const workerlet_event* event, s
 
 workerlet_result workerlet_response_header_at(const workerlet_event* event, size_t index,
                                               workerlet_header* out_header) {
+    workerlet::abi::clear_error();
     if (!out_header) {
         return WORKERLET_INVALID_ARGUMENT;
     }
@@ -2721,6 +2741,7 @@ workerlet_result workerlet_response_header_at(const workerlet_event* event, size
 
 workerlet_result workerlet_response_status_text(const workerlet_event* event,
                                                 workerlet_bytes* out_status_text) {
+    workerlet::abi::clear_error();
     if (!out_status_text) {
         return WORKERLET_INVALID_ARGUMENT;
     }
@@ -2745,6 +2766,7 @@ workerlet_result workerlet_response_status_text(const workerlet_event* event,
 workerlet_result workerlet_tail_lifecycle_decode(const workerlet_event* event,
                                                  workerlet_tail_lifecycle* out,
                                                  uint32_t caller_size) {
+    workerlet::abi::clear_error();
     if (!event || !out || event->struct_size != sizeof(*event) ||
         event->type != WORKERLET_EVENT_TAIL_LIFECYCLE ||
         (event->payload.size != 0 && event->payload.data == nullptr)) {

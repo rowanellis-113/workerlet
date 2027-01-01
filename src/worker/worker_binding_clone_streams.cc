@@ -666,8 +666,25 @@ WorkerRuntime::try_capture_binding_object(JSContext* ctx, JSValueConst value,
             req.body_kind = body_kind;
             if (body_kind == 1) {
                 JSValue bytes_val = JS_GetPropertyStr(ctx, info, "inlineBytes");
+                if (JS_IsException(bytes_val)) {
+                    workerlet::qjs::js_clear_catchable_exception(ctx);
+                    JS_FreeValue(ctx, info);
+                    if (error != NULL) {
+                        *error = "Request inlineBytes is unreadable";
+                    }
+                    return workerlet::BindingCloneHookResult::kFailed;
+                }
                 size_t blen = 0;
                 uint8_t* bptr = JS_GetUint8Array(ctx, &blen, bytes_val);
+                if (bptr == NULL && JS_HasException(ctx)) {
+                    workerlet::qjs::js_clear_catchable_exception(ctx);
+                    JS_FreeValue(ctx, bytes_val);
+                    JS_FreeValue(ctx, info);
+                    if (error != NULL) {
+                        *error = "Request inlineBytes is detached or invalid";
+                    }
+                    return workerlet::BindingCloneHookResult::kFailed;
+                }
                 if (bptr != NULL && blen > 0) {
                     if (!reserve_binding_clone_bytes(blen, error, opaque)) {
                         JS_FreeValue(ctx, bytes_val);
@@ -816,8 +833,25 @@ WorkerRuntime::try_capture_binding_object(JSContext* ctx, JSValueConst value,
             res.body_kind = body_kind;
             if (body_kind == 1) {
                 JSValue bytes_val = JS_GetPropertyStr(ctx, info, "inlineBytes");
+                if (JS_IsException(bytes_val)) {
+                    workerlet::qjs::js_clear_catchable_exception(ctx);
+                    JS_FreeValue(ctx, info);
+                    if (error != NULL) {
+                        *error = "Response inlineBytes is unreadable";
+                    }
+                    return workerlet::BindingCloneHookResult::kFailed;
+                }
                 size_t blen = 0;
                 uint8_t* bptr = JS_GetUint8Array(ctx, &blen, bytes_val);
+                if (bptr == NULL && JS_HasException(ctx)) {
+                    workerlet::qjs::js_clear_catchable_exception(ctx);
+                    JS_FreeValue(ctx, bytes_val);
+                    JS_FreeValue(ctx, info);
+                    if (error != NULL) {
+                        *error = "Response inlineBytes is detached or invalid";
+                    }
+                    return workerlet::BindingCloneHookResult::kFailed;
+                }
                 if (bptr != NULL && blen > 0) {
                     if (!reserve_binding_clone_bytes(blen, error, opaque)) {
                         JS_FreeValue(ctx, bytes_val);
@@ -1456,20 +1490,26 @@ size_t WorkerRuntime::binding_stream_frames_for_bytes(size_t bytes) {
            workerlet::kBindingStreamMaxChunkBytes;
 }
 
-void WorkerRuntime::split_staged_byte_blocks(const uint8_t* ptr, size_t len,
+bool WorkerRuntime::split_staged_byte_blocks(const uint8_t* ptr, size_t len,
                                              std::deque<StagedByteBlock>* out) {
     out->clear();
     if (ptr == NULL || len == 0) {
-        return;
+        return true;
     }
-    size_t pos = 0;
-    while (pos < len) {
-        const size_t piece = (std::min)(len - pos, workerlet::kBindingStreamMaxChunkBytes);
-        StagedByteBlock blk;
-        blk.data.reset(new std::vector<std::uint8_t>(ptr + pos, ptr + pos + piece));
-        blk.offset = 0;
-        out->push_back(std::move(blk));
-        pos += piece;
+    try {
+        size_t pos = 0;
+        while (pos < len) {
+            const size_t piece = (std::min)(len - pos, workerlet::kBindingStreamMaxChunkBytes);
+            StagedByteBlock blk;
+            blk.data.reset(new std::vector<std::uint8_t>(ptr + pos, ptr + pos + piece));
+            blk.offset = 0;
+            out->push_back(std::move(blk));
+            pos += piece;
+        }
+        return true;
+    } catch (const std::bad_alloc&) {
+        out->clear();
+        return false;
     }
 }
 
@@ -1507,7 +1547,10 @@ JSValue WorkerRuntime::on_binding_readable_chunk(JSContext* ctx, JSValueConst, i
         } else if (!JS_IsNull(bytes_val) && !JS_IsUndefined(bytes_val)) {
             size_t len = 0;
             uint8_t* ptr = JS_GetUint8Array(ctx, &len, bytes_val);
-            if (ptr != NULL || len == 0) {
+            if (ptr == NULL && JS_HasException(ctx)) {
+                workerlet::qjs::js_clear_catchable_exception(ctx);
+                err_msg = "stream chunk byte view is detached or invalid";
+            } else if (ptr != NULL || len == 0) {
                 if (len == 0) {
                     enqueued_ok =
                         self->binding_streams_.enqueue_bytes(stream_id, NULL, 0, &err_msg);
@@ -1524,9 +1567,13 @@ JSValue WorkerRuntime::on_binding_readable_chunk(JSContext* ctx, JSValueConst, i
                     if (self->binding_streams_.stage_pending(stream_id, len, frames_needed,
                                                              &err_msg)) {
                         PendingStreamRead& sr = ep_it->second.staged_read;
+                        if (!split_staged_byte_blocks(ptr, len, &sr.staged.blocks)) {
+                            self->binding_streams_.release_staged(stream_id, len, frames_needed);
+                            JS_FreeValue(ctx, bytes_val);
+                            return JS_ThrowOutOfMemory(ctx);
+                        }
                         sr.active = true;
                         sr.staged.is_bytes = true;
-                        split_staged_byte_blocks(ptr, len, &sr.staged.blocks);
                         sr.staged.accounted_bytes = len;
                         sr.staged.staged_frames_remaining = frames_needed;
                         enqueued_ok = true;
@@ -1746,6 +1793,16 @@ JSValue WorkerRuntime::js_binding_writable_write(JSContext* ctx, JSValueConst, i
         } else if (!JS_IsNull(bytes_val) && !JS_IsUndefined(bytes_val)) {
             size_t len = 0;
             uint8_t* ptr = JS_GetUint8Array(ctx, &len, bytes_val);
+            if (ptr == NULL && JS_HasException(ctx)) {
+                workerlet::qjs::js_clear_catchable_exception(ctx);
+                JS_FreeValue(ctx, bytes_val);
+                return make_binding_rejected_promise(
+                    ctx, workerlet::materialize_remote_error(
+                             ctx,
+                             workerlet::RemoteErrorInfo::make_type_error(
+                                 "writable stream chunk byte view is detached or invalid"),
+                             intr));
+            }
             if (ptr != NULL || len == 0) {
                 // F3: Reserve staged bytes & frames against the 2 MiB
                 // per-stream cap and 3-tier ledger BEFORE allocating the
@@ -1758,8 +1815,12 @@ JSValue WorkerRuntime::js_binding_writable_write(JSContext* ctx, JSValueConst, i
                         ctx, workerlet::materialize_remote_error(
                                  ctx, workerlet::RemoteErrorInfo::make_error(stage_err), intr));
                 }
+                if (!split_staged_byte_blocks(ptr, len, &pw.staged.blocks)) {
+                    self->binding_streams_.release_staged(stream_id, len, frames_needed);
+                    JS_FreeValue(ctx, bytes_val);
+                    return JS_ThrowOutOfMemory(ctx);
+                }
                 pw.staged.is_bytes = true;
-                split_staged_byte_blocks(ptr, len, &pw.staged.blocks);
                 pw.staged.accounted_bytes = len;
                 pw.staged.staged_frames_remaining = frames_needed;
                 parsed_bytes = true;

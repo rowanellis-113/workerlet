@@ -140,6 +140,12 @@ ReadFdStatus read_regular_fd_bounded_from_stat(int fd, const FileStatIdentity& b
 
     const std::size_t expected = static_cast<std::size_t>(before.size);
     out->resize(expected);
+#if defined(_WIN32)
+    if (_lseeki64(fd, 0, SEEK_SET) != 0) {
+        out->clear();
+        return ReadFdStatus::kReadFailed;
+    }
+#endif
     std::size_t offset = 0;
     while (offset < expected) {
 #if defined(_WIN32)

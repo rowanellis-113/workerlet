@@ -286,6 +286,33 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
   });
 
   // ---- PerformanceObserverEntryList & PerformanceObserver ----
+  const observerStates = new WeakMapCtor();
+
+  function getObserverState(obs) {
+    const obsState =
+      obs !== null && typeof obs === 'object' ? weakMapGet(observerStates, obs) : undefined;
+    if (!obsState) {
+      throw createNodeError(
+        'ERR_INVALID_THIS',
+        'Value of "this" must be of type PerformanceObserver',
+        TypeErrorCtor,
+      );
+    }
+    return obsState;
+  }
+
+  function disconnectObserverInternal(obs) {
+    const obsState =
+      obs !== null && typeof obs === 'object' ? weakMapGet(observerStates, obs) : undefined;
+    if (!obsState) return;
+    obsState.connected = false;
+    obsState.pending = [];
+  }
+
+  if (typeof P.setTimingObserverDisconnector === 'function') {
+    P.setTimingObserverDisconnector(disconnectObserverInternal);
+  }
+
   function makeEntryList(entries) {
     const snap = arraySlice(entries);
     return {
@@ -322,21 +349,22 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
     if (!st || !st.observers) return;
     const entryType = readFields(entry).entryType;
     P.setForEach(st.observers, (obs) => {
-      if (!obs._connected) return;
-      if (!setHas(obs._types, entryType)) return;
-      arrayPush(obs._pending, entry);
-      if (!obs._scheduled) {
-        obs._scheduled = true;
+      const obsState = weakMapGet(observerStates, obs);
+      if (!obsState || !obsState.connected) return;
+      if (!setHas(obsState.types, entryType)) return;
+      arrayPush(obsState.pending, entry);
+      if (!obsState.scheduled) {
+        obsState.scheduled = true;
         queueMicrotask(() => {
-          obs._scheduled = false;
-          if (!obs._connected || obs._pending.length === 0) {
-            obs._pending.length = 0;
+          obsState.scheduled = false;
+          if (!obsState.connected || obsState.pending.length === 0) {
+            obsState.pending = [];
             return;
           }
-          const batch = obs._pending;
-          obs._pending = [];
+          const batch = obsState.pending;
+          obsState.pending = [];
           const list = makeEntryList(batch);
-          obs._callback(list, obs);
+          obsState.callback(list, obs);
         });
       }
     });
@@ -347,14 +375,18 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
       if (typeof callback !== 'function') {
         throw invalidArgType('callback', 'function', callback);
       }
-      this._callback = callback;
-      this._types = new SetCtor();
-      this._pending = [];
-      this._connected = false;
-      this._scheduled = false;
+      weakMapSet(observerStates, this, {
+        __proto__: null,
+        callback,
+        types: new SetCtor(),
+        pending: [],
+        connected: false,
+        scheduled: false,
+      });
     }
 
     observe(options) {
+      const obsState = getObserverState(this);
       if (options === null || typeof options !== 'object') {
         throw invalidArgType('options', 'Object', options);
       }
@@ -372,12 +404,12 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
         if (!P.arrayIsArray(entryTypes)) {
           throw invalidArgType('options.entryTypes', 'Array', entryTypes);
         }
-        this._types = new SetCtor();
+        obsState.types = new SetCtor();
         for (let i = 0; i < entryTypes.length; i++) {
-          setAdd(this._types, `${entryTypes[i]}`);
+          setAdd(obsState.types, `${entryTypes[i]}`);
         }
       } else if (type !== undefined) {
-        setAdd(this._types, `${type}`);
+        setAdd(obsState.types, `${type}`);
       } else {
         throw createNodeError(
           'ERR_INVALID_ARG_VALUE',
@@ -386,7 +418,7 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
         );
       }
       const st = getPerfState(true);
-      this._connected = true;
+      obsState.connected = true;
       if (st) {
         if (!st.observers) {
           st.observers = new SetCtor();
@@ -398,35 +430,38 @@ export function initNodePerfHooksModule(P, native, _globalsState) {
         for (let i = st.head; i < st.entries.length; i++) {
           const entry = st.entries[i];
           if (entry && readFields(entry).entryType === t) {
-            arrayPush(this._pending, entry);
+            arrayPush(obsState.pending, entry);
           }
         }
-        if (this._pending.length > 0 && !this._scheduled) {
-          this._scheduled = true;
+        if (obsState.pending.length > 0 && !obsState.scheduled) {
+          const obs = this;
+          obsState.scheduled = true;
           queueMicrotask(() => {
-            this._scheduled = false;
-            if (!this._connected || this._pending.length === 0) {
-              this._pending.length = 0;
+            obsState.scheduled = false;
+            if (!obsState.connected || obsState.pending.length === 0) {
+              obsState.pending = [];
               return;
             }
-            const batch = this._pending;
-            this._pending = [];
-            this._callback(makeEntryList(batch), this);
+            const batch = obsState.pending;
+            obsState.pending = [];
+            obsState.callback(makeEntryList(batch), obs);
           });
         }
       }
     }
 
     disconnect() {
-      this._connected = false;
-      this._pending.length = 0;
+      const obsState = getObserverState(this);
+      obsState.connected = false;
+      obsState.pending = [];
       const st = getPerfState(false);
       if (st && st.observers) setDelete(st.observers, this);
     }
 
     takeRecords() {
-      const out = this._pending;
-      this._pending = [];
+      const obsState = getObserverState(this);
+      const out = obsState.pending;
+      obsState.pending = [];
       return out;
     }
   }

@@ -285,6 +285,21 @@ uint64_t WorkerRuntime::io_context_identity(const RequestToken* token) {
                                                                  : token->generation;
 }
 
+uint64_t WorkerRuntime::io_state_identity(const RequestToken* token) {
+    if (!token) {
+        return 0;
+    }
+    if (token->state_origin_generation != 0) {
+        return token->state_origin_generation;
+    }
+    return io_context_identity(token);
+}
+
+uint64_t WorkerRuntime::connection_state_identity(const ConnectionOwner& owner) {
+    return owner.state_origin_generation != 0 ? owner.state_origin_generation
+                                              : owner.origin_generation;
+}
+
 bool WorkerRuntime::promise_scope_matches(JSContext*, void* context, void* job_context,
                                           void* opaque) {
     const PromiseCreationScope* scope = static_cast<PromiseCreationScope*>(context);
@@ -418,6 +433,27 @@ bool WorkerRuntime::origin_has_live_connection(uint64_t origin) const {
         if (owner.origin_generation == origin && owner.connection_promoted &&
             !owner.resources_closed && !owner.abandoned)
             return true;
+    }
+    return false;
+}
+
+bool WorkerRuntime::state_origin_has_live_connection(uint64_t state_gen) const {
+    if (state_gen == 0) {
+        return false;
+    }
+    for (const auto& item : connections_) {
+        const auto& owner = item.second;
+        if (connection_state_identity(owner) == state_gen && !owner.resources_closed &&
+            !owner.abandoned) {
+            return true;
+        }
+    }
+    for (const auto& item : pending_connections_) {
+        const auto& owner = item.second;
+        if (connection_state_identity(owner) == state_gen && !owner.resources_closed &&
+            !owner.abandoned) {
+            return true;
+        }
     }
     return false;
 }
@@ -886,6 +922,7 @@ int WorkerRuntime::user_job_hard_unwind_hook(JSContext* ctx, void* job_ctx,
                                        match_request_token_context, token);
             if (!token->connection_id && !token->connection_dial_id &&
                 !self->origin_has_live_connection(token->generation) &&
+                !self->state_origin_has_live_connection(token->generation) &&
                 !self->has_provisional_coupling(token)) {
                 self->node_compat_->clear_request_env(token->generation);
             }
@@ -952,6 +989,80 @@ int WorkerRuntime::binding_job_hard_unwind_hook(JSContext* ctx, void* job_ctx,
     return JS_JOB_UNWIND_CONTINUE;
 }
 
+bool WorkerRuntime::user_call_handler_hard_unwind_hook(JSContext* ctx, void* opaque) {
+    JSHardUnwindDiag diag;
+    std::memset(&diag, 0, sizeof(diag));
+    diag.line_num = -1;
+    diag.col_num = -1;
+    if (JS_ConsumeHardUnwindException(ctx, &diag) <= 0 && JS_HasException(ctx)) {
+        JSValue exc = JS_GetException(ctx);
+        JS_FreeValue(ctx, exc);
+    }
+    (void)user_job_hard_unwind_hook(ctx, NULL, &diag, opaque);
+    return true;
+}
+
+bool WorkerRuntime::binding_call_handler_hard_unwind_hook(JSContext* ctx, void* opaque) {
+    JSHardUnwindDiag diag;
+    std::memset(&diag, 0, sizeof(diag));
+    diag.line_num = -1;
+    diag.col_num = -1;
+    if (JS_ConsumeHardUnwindException(ctx, &diag) <= 0 && JS_HasException(ctx)) {
+        JSValue exc = JS_GetException(ctx);
+        JS_FreeValue(ctx, exc);
+    }
+    (void)binding_job_hard_unwind_hook(ctx, NULL, &diag, opaque);
+    return true;
+}
+
+bool WorkerRuntime::binding_timer_exception_hook(JSContext* ctx, JSValueConst exception,
+                                                 void* opaque) {
+    WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
+    if (!self) {
+        return true;
+    }
+    uint64_t request_id = 0;
+    const workerlet::BindingRpcIntrinsics* intrinsics = NULL;
+    BindingCallScope* scope = self->current_binding_call_scope_;
+    if (scope) {
+        const uint64_t cid = scope->call_id;
+        if (cid < kSynthCdpCallIdMin) {
+            auto found = self->pending_binding_calls_.find(cid);
+            if (found != self->pending_binding_calls_.end()) {
+                request_id = found->second.request_id;
+                const BindingRuntimeMethodTable& table =
+                    self->binding_tables_[found->second.table_index];
+                intrinsics = &table.intrinsics;
+                if (found->second.state == BindingCallState::kDispatched) {
+                    self->settle_binding_call_error(cid, table, JS_DupValue(ctx, exception));
+                }
+            }
+        }
+    }
+    if (!self->poisoned_ && !self->shutting_down_) {
+        workerlet::RemoteErrorInfo info;
+        workerlet::capture_remote_error(ctx, exception, intrinsics,
+                                        "uncaught binding timer exception", &info);
+        const std::string level = "error";
+        const std::string detail =
+            info.name.empty() ? info.message : (info.name + ": " + info.message);
+        const std::string message = std::string("uncaught binding timer exception: ") + detail;
+        workerlet::protocol::Frame frame;
+        frame.type = workerlet::protocol::kLog;
+        frame.flags = 0;
+        frame.request_id = request_id;
+        workerlet::protocol::append_u16(&frame.payload, static_cast<uint16_t>(level.size()));
+        frame.payload.insert(frame.payload.end(), level.begin(), level.end());
+        const size_t max_msg = workerlet::protocol::kMaxPayloadSize > frame.payload.size()
+                                   ? workerlet::protocol::kMaxPayloadSize - frame.payload.size()
+                                   : 0;
+        const size_t copy_len = (std::min)(message.size(), max_msg);
+        frame.payload.insert(frame.payload.end(), message.begin(), message.begin() + copy_len);
+        self->queue_output(frame);
+    }
+    return true;
+}
+
 int WorkerRuntime::binding_resource_authorize_hook(JSContext*, void* owner, void* opaque) {
     WorkerRuntime* self = static_cast<WorkerRuntime*>(opaque);
     const BindingAsyncContext* captured = static_cast<const BindingAsyncContext*>(owner);
@@ -997,6 +1108,8 @@ void WorkerRuntime::install_binding_async_hooks(JSContext* ctx) {
     owner_hooks.authorize = binding_resource_authorize_hook;
     owner_hooks.release = binding_job_release_hook;
     tjs_set_resource_owner_hooks(ctx, &owner_hooks, this);
+    tjs_set_timer_exception_hook(ctx, binding_timer_exception_hook, this);
+    tjs_set_hard_unwind_hook(ctx, binding_call_handler_hard_unwind_hook, this);
 }
 
 // Frees one per-Binding runtime and every JSValue it owns. The User
@@ -1060,17 +1173,20 @@ bool WorkerRuntime::has_live_io_origin(uint64_t origin_gen) const {
     }
     for (auto it = token_registry_.begin(); it != token_registry_.end(); ++it) {
         const RequestToken* tok = it->second;
-        if (tok != NULL && io_context_identity(tok) == origin_gen) {
+        if (tok != NULL &&
+            (io_context_identity(tok) == origin_gen || io_state_identity(tok) == origin_gen)) {
             return true;
         }
     }
     for (auto it = connections_.begin(); it != connections_.end(); ++it) {
-        if (it->second.origin_generation == origin_gen) {
+        if (it->second.origin_generation == origin_gen ||
+            connection_state_identity(it->second) == origin_gen) {
             return true;
         }
     }
     for (auto it = pending_connections_.begin(); it != pending_connections_.end(); ++it) {
-        if (it->second.origin_generation == origin_gen) {
+        if (it->second.origin_generation == origin_gen ||
+            connection_state_identity(it->second) == origin_gen) {
             return true;
         }
     }
@@ -1117,7 +1233,7 @@ void WorkerRuntime::release_token(RequestToken* token) {
     }
     if (token->refs == 0) {
         const uint64_t owner_gen =
-            io_context_identity(token) != 0 ? io_context_identity(token) : token->generation;
+            io_state_identity(token) != 0 ? io_state_identity(token) : token->generation;
         const bool had_user_timing = token->has_user_timing;
         token->has_user_timing = false;
         if (token->registered && (token->connection_id != 0 || token->connection_dial_id != 0)) {
@@ -1645,9 +1761,14 @@ void WorkerRuntime::erase_response(ResponseMap::iterator it) {
     }
     if (channels_)
         channels_->teardown_handshake(id);
+    bool cancelled_uncommitted_upgrade = false;
     if (it->second.upgrade_channel_id) {
         auto owner = connections_.find(it->second.upgrade_channel_id);
         if (owner != connections_.end() && !owner->second.committed) {
+            if (token && token->upgrade_source_channel == it->second.upgrade_channel_id) {
+                token->upgrade_source_channel = 0;
+            }
+            cancelled_uncommitted_upgrade = true;
             RequestToken* previous = current_token_;
             current_token_ = it->second.token;
             JSValue error = JS_NewString(ctx_, "WebSocket handshake cancelled");
@@ -1655,7 +1776,7 @@ void WorkerRuntime::erase_response(ResponseMap::iterator it) {
             JS_FreeValue(ctx_, result);
             JS_FreeValue(ctx_, error);
             current_token_ = previous;
-            const uint64_t cancelled_origin_gen = owner->second.origin_generation;
+            const uint64_t cancelled_origin_gen = connection_state_identity(owner->second);
             JS_FreeValue(ctx_, owner->second.callback);
             JS_FreeValue(ctx_, owner->second.resolve);
             JS_FreeValue(ctx_, owner->second.reject);
@@ -1666,8 +1787,8 @@ void WorkerRuntime::erase_response(ResponseMap::iterator it) {
         }
     }
     if (token && !tail_owned && !token->connection_id && !token->connection_dial_id &&
-        !it->second.upgrade_channel_id && !origin_has_live_connection(token->generation) &&
-        !has_provisional_coupling(token)) {
+        (!it->second.upgrade_channel_id || cancelled_uncommitted_upgrade) &&
+        !origin_has_live_connection(token->generation) && !has_provisional_coupling(token)) {
         // A resolved fetch may leave an unread native response reachable
         // from application globals. Its transport belongs to this finished
         // HTTP request; retiring it releases its captured context without
@@ -1949,6 +2070,7 @@ void WorkerRuntime::finalize_invocation(RequestToken* token, uint64_t request_id
                                        resource_matches_exact_token, token);
             if (!token->connection_id && !token->connection_dial_id &&
                 !origin_has_live_connection(token->generation) &&
+                !state_origin_has_live_connection(token->generation) &&
                 !has_provisional_coupling(token)) {
                 node_compat_->clear_request_env(token->generation);
             }

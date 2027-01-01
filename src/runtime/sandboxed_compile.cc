@@ -382,12 +382,15 @@ workerlet_result workerlet_immutable_source_create(const uint8_t* source, size_t
 }
 
 void workerlet_immutable_source_close(int64_t handle) {
+#if defined(_WIN32)
+    if (handle <= 0) {
+        return;
+    }
+    CloseHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)));
+#else
     if (handle < 0) {
         return;
     }
-#if defined(_WIN32)
-    CloseHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)));
-#else
     close(static_cast<int>(handle));
 #endif
 }

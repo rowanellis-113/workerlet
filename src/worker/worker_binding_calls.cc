@@ -192,6 +192,9 @@ JSValue WorkerRuntime::enqueue_binding_rpc_call(JSContext* ctx, RequestToken* to
         rollback_opened_proxies(clone_ctx);
         binding_ledger_.release_frame(token->request_id, table.id, 0);
         binding_ledger_.release_call(token->request_id, table.id);
+        if (JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
+            return JS_EXCEPTION;
+        }
         const char* invalid_prefix = "InvalidStateError: ";
         if (clone_error.compare(0, std::strlen(invalid_prefix), invalid_prefix) == 0) {
             JSValue error = workerlet::materialize_remote_error(
@@ -285,9 +288,9 @@ JSValue WorkerRuntime::enqueue_binding_rpc_call(JSContext* ctx, RequestToken* to
         if (JS_IsException(listener) ||
             !workerlet::binding_signal_add_abort_listener(ctx, call_options.signal, listener,
                                                           &user_binding_intrinsics_)) {
+            const bool hard_unwind = JS_IsHardUnwindActive(JS_GetRuntime(ctx));
             if (JS_IsException(listener)) {
-                JSValue exc = JS_GetException(ctx);
-                JS_FreeValue(ctx, exc);
+                workerlet::qjs::js_clear_catchable_exception(ctx);
             } else {
                 JS_FreeValue(ctx, listener);
             }
@@ -295,6 +298,9 @@ JSValue WorkerRuntime::enqueue_binding_rpc_call(JSContext* ctx, RequestToken* to
             self_finish_binding_call(call);
             JS_FreeValue(ctx, promise);
             binding_ledger_.release_call(token->request_id, table.id);
+            if (hard_unwind) {
+                return JS_EXCEPTION;
+            }
             return JS_ThrowInternalError(ctx, "failed to attach binding call abort listener");
         }
         call.user_signal = JS_DupValue(ctx, call_options.signal);
@@ -484,8 +490,11 @@ void WorkerRuntime::abort_binding_controller(PendingBindingCall& call, bool use_
         JSValue reason =
             workerlet::materialize_abort_reason(table.ctx, call.cancel_reason, &table.intrinsics);
         if (JS_IsException(reason)) {
-            JSValue exc = JS_GetException(table.ctx);
-            JS_FreeValue(table.ctx, exc);
+            if (JS_IsHardUnwindActive(JS_GetRuntime(table.ctx))) {
+                (void)binding_call_handler_hard_unwind_hook(table.ctx, this);
+                return;
+            }
+            workerlet::qjs::js_clear_catchable_exception(table.ctx);
             ignored = JS_Call(table.ctx, table.abort, call.abort_controller, 0, NULL);
         } else {
             ignored = JS_Call(table.ctx, table.abort, call.abort_controller, 1, &reason);
@@ -495,8 +504,11 @@ void WorkerRuntime::abort_binding_controller(PendingBindingCall& call, bool use_
         ignored = JS_Call(table.ctx, table.abort, call.abort_controller, 0, NULL);
     }
     if (JS_IsException(ignored)) {
-        JSValue exception = JS_GetException(table.ctx);
-        JS_FreeValue(table.ctx, exception);
+        if (JS_IsHardUnwindActive(JS_GetRuntime(table.ctx))) {
+            (void)binding_call_handler_hard_unwind_hook(table.ctx, this);
+        } else {
+            workerlet::qjs::js_clear_catchable_exception(table.ctx);
+        }
     }
     JS_FreeValue(table.ctx, ignored);
 }
@@ -541,11 +553,15 @@ JSValue WorkerRuntime::on_user_binding_call_abort(JSContext* ctx, JSValueConst t
     workerlet::capture_abort_reason(ctx, user_reason, &self->user_binding_intrinsics_,
                                     &call.cancel_reason);
 
+    bool hard_unwind = false;
     if (!JS_IsUndefined(call.user_reject)) {
         JSValue settle = JS_Call(ctx, call.user_reject, JS_UNDEFINED, 1, &user_reason);
         if (JS_IsException(settle)) {
-            JSValue exc = JS_GetException(ctx);
-            JS_FreeValue(ctx, exc);
+            if (JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
+                hard_unwind = true;
+            } else {
+                workerlet::qjs::js_clear_catchable_exception(ctx);
+            }
         }
         JS_FreeValue(ctx, settle);
         JS_FreeValue(ctx, call.user_resolve);
@@ -558,13 +574,13 @@ JSValue WorkerRuntime::on_user_binding_call_abort(JSContext* ctx, JSValueConst t
     if (call.state == BindingCallState::kQueued) {
         self->binding_scheduler_.cancel_call(call.table_index, call_id);
         self->finish_binding_call(found);
-        return JS_UNDEFINED;
+        return hard_unwind ? JS_EXCEPTION : JS_UNDEFINED;
     }
 
     if (!self->binding_scheduler_.in_turn()) {
         self->abort_binding_controller(call, true);
         self->finish_binding_call(found);
-        return JS_UNDEFINED;
+        return hard_unwind ? JS_EXCEPTION : JS_UNDEFINED;
     }
 
     // Reentrancy guard active: defer Binding-side abort to the next turn.
@@ -573,7 +589,7 @@ JSValue WorkerRuntime::on_user_binding_call_abort(JSContext* ctx, JSValueConst t
     }
     call.state = BindingCallState::kCanceling;
     self->binding_scheduler_.enqueue_control(call_id);
-    return JS_UNDEFINED;
+    return hard_unwind ? JS_EXCEPTION : JS_UNDEFINED;
 }
 
 JSValue WorkerRuntime::binding_fulfilled(JSContext* ctx, JSValueConst this_val, int argc,
@@ -664,6 +680,16 @@ void WorkerRuntime::settle_binding_call_error(uint64_t call_id,
 JSValue WorkerRuntime::take_binding_exception(const BindingRuntimeMethodTable& table,
                                               const char* fallback) {
     JSContext* ctx = table.ctx;
+    if (JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
+        JSHardUnwindDiag diag;
+        std::memset(&diag, 0, sizeof(diag));
+        diag.line_num = -1;
+        diag.col_num = -1;
+        (void)JS_ConsumeHardUnwindException(ctx, &diag);
+        return workerlet::materialize_remote_error(
+            ctx, workerlet::RemoteErrorInfo::make_error("binding execution terminated"),
+            &table.intrinsics);
+    }
     JSValue exception = JS_HasException(ctx) ? JS_GetException(ctx) : JS_UNDEFINED;
     if (!JS_IsUndefined(exception) && !JS_IsNull(exception)) {
         return exception;
@@ -671,12 +697,20 @@ JSValue WorkerRuntime::take_binding_exception(const BindingRuntimeMethodTable& t
     JS_FreeValue(ctx, exception);
     JSValue error = JS_NewError(ctx);
     if (JS_IsException(error)) {
+        if (JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
+            (void)JS_ConsumeHardUnwindException(ctx, NULL);
+            return JS_UNDEFINED;
+        }
         return JS_HasException(ctx) ? JS_GetException(ctx) : JS_UNDEFINED;
     }
     JSValue msg = JS_NewString(ctx, fallback);
     if (JS_IsException(msg) ||
         JS_DefinePropertyValueStr(ctx, error, "message", msg, JS_PROP_C_W_E) < 0) {
         JS_FreeValue(ctx, error);
+        if (JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
+            (void)JS_ConsumeHardUnwindException(ctx, NULL);
+            return JS_UNDEFINED;
+        }
         return JS_HasException(ctx) ? JS_GetException(ctx) : JS_UNDEFINED;
     }
     return error;
@@ -765,8 +799,11 @@ void WorkerRuntime::expire_single_binding_call(
                                                             &user_binding_intrinsics_);
         JSValue settle = JS_Call(ctx_, call.user_reject, JS_UNDEFINED, 1, &error);
         if (JS_IsException(settle)) {
-            JSValue exc = JS_GetException(ctx_);
-            JS_FreeValue(ctx_, exc);
+            if (JS_IsHardUnwindActive(JS_GetRuntime(ctx_))) {
+                (void)user_call_handler_hard_unwind_hook(ctx_, this);
+            } else {
+                workerlet::qjs::js_clear_catchable_exception(ctx_);
+            }
         }
         JS_FreeValue(ctx_, settle);
         JS_FreeValue(ctx_, error);
@@ -992,9 +1029,14 @@ void WorkerRuntime::pump_binding_calls() {
         JS_FreeValue(ctx, method);
         if (JS_IsException(result)) {
             const bool interrupted = binding_interrupted_call_id_ == call_id;
+            const bool hard_unwind = JS_IsHardUnwindActive(JS_GetRuntime(ctx));
             JS_FreeValue(ctx, result);
-            settle_binding_call_error(call_id, table,
-                                      take_binding_exception(table, "binding call threw"));
+            if (hard_unwind) {
+                (void)binding_call_handler_hard_unwind_hook(ctx, this);
+            } else {
+                settle_binding_call_error(call_id, table,
+                                          take_binding_exception(table, "binding call threw"));
+            }
             if (interrupted) {
                 enter_poison("binding call interrupted");
                 break;
@@ -1005,10 +1047,20 @@ void WorkerRuntime::pump_binding_calls() {
         JSValue resolved = JS_Call(ctx, table.promise_resolve, table.promise_ctor, 1, &result);
         JS_FreeValue(ctx, result);
         if (JS_IsException(resolved)) {
+            const bool interrupted = binding_interrupted_call_id_ == call_id;
+            const bool hard_unwind = JS_IsHardUnwindActive(JS_GetRuntime(ctx));
             JS_FreeValue(ctx, resolved);
-            settle_binding_call_error(
-                call_id, table,
-                take_binding_exception(table, "binding result normalization failed"));
+            if (hard_unwind) {
+                (void)binding_call_handler_hard_unwind_hook(ctx, this);
+            } else {
+                settle_binding_call_error(
+                    call_id, table,
+                    take_binding_exception(table, "binding result normalization failed"));
+            }
+            if (interrupted) {
+                enter_poison("binding call interrupted");
+                break;
+            }
             continue;
         }
         JSValue data = workerlet::binding_call_id_to_js(ctx, call_id);
@@ -1018,11 +1070,22 @@ void WorkerRuntime::pump_binding_calls() {
             JS_NewCFunctionData2(ctx, binding_rejected, "onRejected", 1, 0, 1, &data);
         JS_FreeValue(ctx, data);
         if (JS_IsException(on_fulfilled) || JS_IsException(on_rejected)) {
+            const bool interrupted = binding_interrupted_call_id_ == call_id;
+            const bool hard_unwind = JS_IsHardUnwindActive(JS_GetRuntime(ctx));
             JS_FreeValue(ctx, on_fulfilled);
             JS_FreeValue(ctx, on_rejected);
             JS_FreeValue(ctx, resolved);
-            settle_binding_call_error(
-                call_id, table, take_binding_exception(table, "binding settlement setup failed"));
+            if (hard_unwind) {
+                (void)binding_call_handler_hard_unwind_hook(ctx, this);
+            } else {
+                settle_binding_call_error(
+                    call_id, table,
+                    take_binding_exception(table, "binding settlement setup failed"));
+            }
+            if (interrupted) {
+                enter_poison("binding call interrupted");
+                break;
+            }
             continue;
         }
         JSValue handlers[2] = {on_fulfilled, on_rejected};
@@ -1031,9 +1094,19 @@ void WorkerRuntime::pump_binding_calls() {
         JS_FreeValue(ctx, on_rejected);
         JS_FreeValue(ctx, resolved);
         if (JS_IsException(then_result)) {
+            const bool interrupted = binding_interrupted_call_id_ == call_id;
+            const bool hard_unwind = JS_IsHardUnwindActive(JS_GetRuntime(ctx));
             JS_FreeValue(ctx, then_result);
-            settle_binding_call_error(call_id, table,
-                                      take_binding_exception(table, "binding settlement failed"));
+            if (hard_unwind) {
+                (void)binding_call_handler_hard_unwind_hook(ctx, this);
+            } else {
+                settle_binding_call_error(
+                    call_id, table, take_binding_exception(table, "binding settlement failed"));
+            }
+            if (interrupted) {
+                enter_poison("binding call interrupted");
+                break;
+            }
             continue;
         }
         JS_FreeValue(ctx, then_result);
@@ -1130,15 +1203,21 @@ void WorkerRuntime::pump_binding_results() {
                         cap_ctx.reserved_bytes = 0;
                     }
                     if (JS_IsException(payload)) {
-                        JSValue exc = JS_GetException(ctx_);
-                        JS_FreeValue(ctx_, exc);
-                        rollback_opened_proxies(cap_ctx);
-                        payload = JS_NewError(ctx_);
-                        JS_DefinePropertyValueStr(
-                            ctx_, payload, "message",
-                            JS_NewString(ctx_, "binding result materialization failed"),
-                            JS_PROP_C_W_E);
-                        handler = call.user_reject;
+                        if (JS_IsHardUnwindActive(JS_GetRuntime(ctx_))) {
+                            (void)user_call_handler_hard_unwind_hook(ctx_, this);
+                            rollback_opened_proxies(cap_ctx);
+                            payload = JS_UNDEFINED;
+                            handler = JS_UNDEFINED;
+                        } else {
+                            workerlet::qjs::js_clear_catchable_exception(ctx_);
+                            rollback_opened_proxies(cap_ctx);
+                            payload = JS_NewError(ctx_);
+                            JS_DefinePropertyValueStr(
+                                ctx_, payload, "message",
+                                JS_NewString(ctx_, "binding result materialization failed"),
+                                JS_PROP_C_W_E);
+                            handler = call.user_reject;
+                        }
                     } else if (!commit_opened_proxies(cap_ctx, &commit_err)) {
                         JS_FreeValue(ctx_, payload);
                         rollback_opened_proxies(cap_ctx);
@@ -1160,8 +1239,11 @@ void WorkerRuntime::pump_binding_results() {
             UserRequestTokenGuard settle_guard(this, call.request_id, call.owner_generation);
             JSValue settle = JS_Call(ctx_, handler, JS_UNDEFINED, 1, &payload);
             if (JS_IsException(settle)) {
-                JSValue exc = JS_GetException(ctx_);
-                JS_FreeValue(ctx_, exc);
+                if (JS_IsHardUnwindActive(JS_GetRuntime(ctx_))) {
+                    (void)user_call_handler_hard_unwind_hook(ctx_, this);
+                } else {
+                    workerlet::qjs::js_clear_catchable_exception(ctx_);
+                }
             }
             JS_FreeValue(ctx_, settle);
         }

@@ -14,7 +14,6 @@ const {
   TypeError: TypeErrorCtor,
   DOMException: DOMExceptionCtor,
   numberIsFinite,
-  arrayIsArray,
   arraySlice: IntrinsicArraySlice,
   arrayPush: IntrinsicArrayPush,
   arrayShift: IntrinsicArrayShift,
@@ -24,11 +23,13 @@ const {
   mapDelete: timingMapDelete,
   mapKeys: timingMapKeys,
   mapSizeGet: timingMapSizeGet,
+  setForEach: timingSetForEach,
   objectCreate,
   objectFreeze,
   objectDefineProperty,
   objectDefineProperties,
   objectSetPrototypeOf,
+  reflectApply,
   symToStringTag,
   fnCall,
 } = runtimeIntrinsics;
@@ -216,20 +217,26 @@ const getTimingScopeState = (createIfMissing) => {
   return state;
 };
 
+let timingObserverDisconnector = null;
+const setTimingObserverDisconnector = (fn) => {
+  if (typeof fn === 'function' && timingObserverDisconnector === null) {
+    timingObserverDisconnector = fn;
+  }
+};
+
 const clearUserTimingScope = (scopeId) => {
-  const state = fnCall.call(timingMapGet, timingScopes, scopeId);
-  if (state !== undefined && state.observers !== null) {
-    for (const obs of state.observers) {
-      if (obs && typeof obs === 'object') {
-        obs._connected = false;
-        if (arrayIsArray(obs._pending)) {
-          obs._pending.length = 0;
-        }
+  try {
+    const state = reflectApply(timingMapGet, timingScopes, [scopeId]);
+    if (state !== undefined && state.observers !== null) {
+      const observers = state.observers;
+      state.observers = null;
+      if (timingObserverDisconnector !== null) {
+        reflectApply(timingSetForEach, observers, [timingObserverDisconnector]);
       }
     }
-    state.observers = null;
+  } finally {
+    reflectApply(timingMapDelete, timingScopes, [scopeId]);
   }
-  fnCall.call(timingMapDelete, timingScopes, scopeId);
 };
 
 const recordTimingEntry = (entry) => {
@@ -600,4 +607,10 @@ objectDefineProperties(globalThis, {
   },
 });
 
-export { getTimingScopeState, clearUserTimingScope, readEntryFields, nativePerformance };
+export {
+  getTimingScopeState,
+  clearUserTimingScope,
+  setTimingObserverDisconnector,
+  readEntryFields,
+  nativePerformance,
+};

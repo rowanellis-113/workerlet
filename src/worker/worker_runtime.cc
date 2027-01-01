@@ -239,6 +239,7 @@ int WorkerRuntime::run() {
     context_control.top_level_timer_denied = user_top_level_timer_denied;
     tjs_set_async_context_control_hooks(ctx_, &context_control, this);
     tjs_set_timer_exception_hook(ctx_, scoped_timer_exception, this);
+    tjs_set_hard_unwind_hook(ctx_, user_call_handler_hard_unwind_hook, this);
     std::string bridge_error;
     if (!load_bridge_functions(&bridge_error)) {
         send_error(0, bridge_error);
@@ -688,8 +689,8 @@ JSValue WorkerRuntime::js_current_timing_scope(JSContext* ctx, JSValueConst, int
     const bool mark_used = argc >= 1 && JS_ToBool(ctx, argv[0]) > 0;
     if (ctx == self->ctx_) {
         if (self->current_token_ != NULL) {
-            const uint64_t scope_gen = io_context_identity(self->current_token_) != 0
-                                           ? io_context_identity(self->current_token_)
+            const uint64_t scope_gen = io_state_identity(self->current_token_) != 0
+                                           ? io_state_identity(self->current_token_)
                                            : self->current_token_->generation;
             if (mark_used) {
                 self->current_token_->has_user_timing = true;

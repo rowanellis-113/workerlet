@@ -88,10 +88,7 @@ bool fail_closed(std::string* error, const char* message) {
     return false;
 }
 
-void clear_pending_exception(JSContext* ctx) {
-    JSValue exc = JS_GetException(ctx);
-    JS_FreeValue(ctx, exc);
-}
+void clear_pending_exception(JSContext* ctx) { workerlet::qjs::js_clear_catchable_exception(ctx); }
 
 std::string clamp_utf8_text(const char* text, std::size_t len, std::size_t max_bytes) {
     if (text == NULL || len == 0 || max_bytes == 0) {
@@ -215,7 +212,11 @@ bool capture_error_pair(JSContext* ctx, JSValueConst global, const char* name, J
 bool learn_class_ids(JSContext* ctx, CloneContext* context) {
     context->object_proto = JS_GetClassProto(ctx, workerlet::qjs::kJsClassObject);
     if (JS_IsException(context->object_proto) || !JS_IsObject(context->object_proto)) {
-        JS_FreeValue(ctx, context->object_proto);
+        if (JS_IsException(context->object_proto)) {
+            clear_pending_exception(ctx);
+        } else {
+            JS_FreeValue(ctx, context->object_proto);
+        }
         context->object_proto = JS_UNDEFINED;
         return false;
     }
@@ -249,6 +250,7 @@ bool reject_enumerable_symbol_keys(JSContext* ctx, JSValueConst value, std::stri
     uint32_t count = 0;
     if (JS_GetOwnPropertyNames(ctx, &properties, &count, value,
                                JS_GPN_ENUM_ONLY | JS_GPN_SYMBOL_MASK) < 0) {
+        clear_pending_exception(ctx);
         return fail_closed(error, "object properties are unreadable");
     }
     JS_FreePropertyEnum(ctx, properties, count);
@@ -289,6 +291,7 @@ bool clone_value(JSContext* ctx, JSValueConst value, NeutralValue* out, std::str
     if (JS_IsNumber(value)) {
         out->kind = NeutralValue::Kind::kNumber;
         if (JS_ToFloat64(ctx, &out->number, value) != 0) {
+            clear_pending_exception(ctx);
             return fail_closed(error, "unrepresentable number");
         }
         return charge_clone_bytes(context, 8, error);
@@ -310,6 +313,7 @@ bool clone_value(JSContext* ctx, JSValueConst value, NeutralValue* out, std::str
     if (JS_IsDate(value)) {
         out->kind = NeutralValue::Kind::kDate;
         if (QJS_GetDateValue(ctx, value, &out->date_ms) != 0) {
+            clear_pending_exception(ctx);
             return fail_closed(error, "date value is unreadable");
         }
         return charge_clone_bytes(context, 8, error);
@@ -335,6 +339,7 @@ bool clone_value(JSContext* ctx, JSValueConst value, NeutralValue* out, std::str
         size_t size = 0;
         uint8_t* data = JS_GetArrayBuffer(ctx, &size, value);
         if (data == NULL) {
+            clear_pending_exception(ctx);
             return fail_closed(error, "array buffer is unreadable");
         }
         if (size > kMaxBindingCloneBytes - context->bytes) {
@@ -352,6 +357,7 @@ bool clone_value(JSContext* ctx, JSValueConst value, NeutralValue* out, std::str
         size_t typed_size = 0;
         uint8_t* typed = JS_GetUint8Array(ctx, &typed_size, value);
         if (typed == NULL) {
+            clear_pending_exception(ctx);
             return fail_closed(error, "byte array is unreadable");
         }
         if (typed_size > kMaxBindingCloneBytes - context->bytes) {
@@ -395,9 +401,12 @@ bool clone_value(JSContext* ctx, JSValueConst value, NeutralValue* out, std::str
     }
     if (!JS_IsArray(value)) {
         JSValue proto = JS_GetPrototype(ctx, value);
-        const bool plain = !JS_IsException(proto) &&
-                           (JS_IsNull(proto) ||
-                            JS_VALUE_GET_PTR(proto) == JS_VALUE_GET_PTR(context->object_proto));
+        if (JS_IsException(proto)) {
+            clear_pending_exception(ctx);
+            return fail_closed(error, "class instance values are not cloneable");
+        }
+        const bool plain =
+            JS_IsNull(proto) || JS_VALUE_GET_PTR(proto) == JS_VALUE_GET_PTR(context->object_proto);
         JS_FreeValue(ctx, proto);
         if (!plain) {
             return fail_closed(error, "class instance values are not cloneable");
@@ -414,6 +423,7 @@ bool clone_value(JSContext* ctx, JSValueConst value, NeutralValue* out, std::str
         uint32_t length = 0;
         JSValue length_value = JS_GetPropertyStr(ctx, value, "length");
         if (JS_IsException(length_value) || JS_ToUint32(ctx, &length, length_value) != 0) {
+            clear_pending_exception(ctx);
             JS_FreeValue(ctx, length_value);
             context->ancestors.erase(identity);
             return fail_closed(error, "array length is unreadable");
@@ -430,6 +440,7 @@ bool clone_value(JSContext* ctx, JSValueConst value, NeutralValue* out, std::str
             const int present = JS_GetOwnProperty(ctx, &descriptor, value, atom);
             JS_FreeAtom(ctx, atom);
             if (present < 0) {
+                clear_pending_exception(ctx);
                 --context->depth;
                 context->ancestors.erase(identity);
                 return fail_closed(error, "array element is unreadable");
@@ -468,6 +479,7 @@ bool clone_value(JSContext* ctx, JSValueConst value, NeutralValue* out, std::str
     uint32_t count = 0;
     if (JS_GetOwnPropertyNames(ctx, &tab, &count, value, JS_GPN_ENUM_ONLY | JS_GPN_STRING_MASK) <
         0) {
+        clear_pending_exception(ctx);
         context->ancestors.erase(identity);
         return fail_closed(error, "object properties are unreadable");
     }
@@ -506,6 +518,7 @@ bool clone_value(JSContext* ctx, JSValueConst value, NeutralValue* out, std::str
         context->bytes += key_len;
         JSPropertyDescriptor descriptor;
         if (JS_GetOwnProperty(ctx, &descriptor, value, tab[index].atom) < 0) {
+            clear_pending_exception(ctx);
             JS_FreePropertyEnum(ctx, tab, count);
             --context->depth;
             context->ancestors.erase(identity);
@@ -1673,6 +1686,8 @@ bool neutral_from_js_ex(JSContext* ctx, JSValueConst value, NeutralValue* out, s
     JS_FreeValue(ctx, context.object_proto);
     if (ok) {
         *out = std::move(result);
+    } else {
+        clear_pending_exception(ctx);
     }
     return ok;
 }

@@ -806,6 +806,47 @@ export default {
       const syncGetters = getterOrder.slice();
       await instPromise;
 
+      // PR43-P0-1: WebAssembly.Memory.prototype.buffer (both standalone and
+      // WAMR-backed) must reject ArrayBuffer.prototype.transfer*() with
+      // TypeError and structuredClone/MessagePort transfer with DataCloneError.
+      const MEM_WASM = new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x05, 0x04, 0x01, 0x01, 0x01, 0x02,
+        0x07, 0x0a, 0x01, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00,
+      ]);
+      const checkNonDetachable = (buf) => {
+        const catchName = (fn) => {
+          try {
+            fn();
+            return 'none';
+          } catch (err) {
+            return err?.name ?? String(err);
+          }
+        };
+        const ch = new MessageChannel();
+        try {
+          return {
+            tSame: catchName(() => buf.transfer()),
+            tZero: catchName(() => buf.transfer(0)),
+            tFixed: catchName(() => buf.transferToFixedLength()),
+            tImm: catchName(() => buf.transferToImmutable()),
+            sc: catchName(() => structuredClone(buf, { transfer: [buf] })),
+            mp: catchName(() => ch.port1.postMessage(buf, [buf])),
+            intact: buf.byteLength === 65536,
+          };
+        } finally {
+          ch.port1.close();
+          ch.port2.close();
+        }
+      };
+      const standaloneMem = new WebAssembly.Memory({ initial: 1, maximum: 2 });
+      const standaloneNonDetachable = checkNonDetachable(standaloneMem.buffer);
+      const wamrMemInst = new WebAssembly.Instance(new WebAssembly.Module(MEM_WASM));
+      const wamrBuf = wamrMemInst.exports.memory.buffer;
+      const wamrNonDetachable = checkNonDetachable(wamrBuf);
+      wamrMemInst.exports.memory.grow(1);
+      const wamrGrownBytes = wamrMemInst.exports.memory.buffer.byteLength;
+
       return Response.json({
         isSub,
         exportName: exportsList[0]?.name,
@@ -819,6 +860,9 @@ export default {
         upperCaseStreamingOk,
         paramMimeRejected,
         wrongMimeRejected,
+        standaloneNonDetachable,
+        wamrNonDetachable,
+        wamrGrownBytes,
       });
     } finally {
       WebAssembly.compile = savedCompile;
@@ -848,6 +892,25 @@ export default {
       upperCaseStreamingOk: true,
       paramMimeRejected: 'TypeError',
       wrongMimeRejected: 'TypeError',
+      standaloneNonDetachable: {
+        tSame: 'TypeError',
+        tZero: 'TypeError',
+        tFixed: 'TypeError',
+        tImm: 'TypeError',
+        sc: 'DataCloneError',
+        mp: 'DataCloneError',
+        intact: true,
+      },
+      wamrNonDetachable: {
+        tSame: 'TypeError',
+        tZero: 'TypeError',
+        tFixed: 'TypeError',
+        tImm: 'TypeError',
+        sc: 'DataCloneError',
+        mp: 'DataCloneError',
+        intact: true,
+      },
+      wamrGrownBytes: 131072,
     });
   } finally {
     await stopHost(child);

@@ -450,6 +450,19 @@ workerlet_result prepare_worker_shutdown(workerlet_worker* worker) {
             if (worker->client_shutting_down) {
                 return WORKERLET_OK;
             }
+            auto withdraw_and_erase_request = [&](uint64_t rid) {
+                uint32_t upgrade_channel_id = 0;
+                if (const workerlet_worker::RequestState* state = worker->requests.find_ptr(rid)) {
+                    upgrade_channel_id = state->upgrade_channel_id;
+                }
+                detail::withdraw_unwritten_request_inspector(worker, rid);
+                if (upgrade_channel_id != 0 && worker->channel_registry_live) {
+                    worker->channel_registry.teardown_channel(upgrade_channel_id,
+                                                              workerlet::protocol::kCancelLocal);
+                    detail::sync_channel_clock_arm(worker);
+                }
+                worker->requests.erase(rid);
+            };
             // 1. Preserve any physical frame with current_wire_offset >= 1. If offset == 0 and
             //    current_wire_frame is an unwritten kRequestHead, withdraw the entire request.
             //    If offset == 0 and current_wire_frame is a Lane 2 kInspectorMessage, drop it.
@@ -457,8 +470,7 @@ workerlet_result prepare_worker_shutdown(workerlet_worker* worker) {
                 if (worker->current_wire_frame.type == workerlet::protocol::kRequestHead &&
                     worker->current_wire_frame.request_id != 0) {
                     const uint64_t rid = worker->current_wire_frame.request_id;
-                    detail::withdraw_unwritten_request_inspector(worker, rid);
-                    worker->requests.erase(rid);
+                    withdraw_and_erase_request(rid);
                 } else if (worker->current_wire_frame.type ==
                            workerlet::protocol::kInspectorMessage) {
                     worker->has_current_wire_frame = false;
@@ -474,8 +486,7 @@ workerlet_result prepare_worker_shutdown(workerlet_worker* worker) {
                 }
             }
             for (const uint64_t rid : unwritten_requests) {
-                detail::withdraw_unwritten_request_inspector(worker, rid);
-                worker->requests.erase(rid);
+                withdraw_and_erase_request(rid);
             }
             // 3. Freeze and clear Lane 2 (inspector payload lane).
             worker->inspector_payload_lane.clear();

@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <thread>
 
-#if defined(__linux__) && !defined(__GLIBC__)
+#if !defined(_WIN32)
 #include <cerrno>
 #include <exception>
 #include <functional>
@@ -27,21 +27,48 @@ namespace workerlet {
 // overhead.
 inline constexpr std::size_t kHostThreadStackBytes = 2u * 1024u * 1024u;
 
-#if defined(__linux__) && !defined(__GLIBC__)
+#if !defined(_WIN32)
 
-class HostThread {
+namespace detail {
+
+class PosixSizedThread {
   public:
-    HostThread() noexcept = default;
+    class id {
+      public:
+        id() noexcept = default;
 
-    HostThread(const HostThread&) = delete;
-    HostThread& operator=(const HostThread&) = delete;
+        bool operator==(const id& other) const noexcept {
+            if (!valid_ && !other.valid_) {
+                return true;
+            }
+            if (valid_ != other.valid_) {
+                return false;
+            }
+            return pthread_equal(handle_, other.handle_) != 0;
+        }
 
-    HostThread(HostThread&& other) noexcept : handle_(other.handle_), joinable_(other.joinable_) {
+        bool operator!=(const id& other) const noexcept { return !(*this == other); }
+
+      private:
+        friend class PosixSizedThread;
+        explicit id(pthread_t handle) noexcept : handle_(handle), valid_(true) {}
+
+        pthread_t handle_{};
+        bool valid_ = false;
+    };
+
+    PosixSizedThread() noexcept = default;
+
+    PosixSizedThread(const PosixSizedThread&) = delete;
+    PosixSizedThread& operator=(const PosixSizedThread&) = delete;
+
+    PosixSizedThread(PosixSizedThread&& other) noexcept
+        : handle_(other.handle_), joinable_(other.joinable_) {
         other.handle_ = {};
         other.joinable_ = false;
     }
 
-    HostThread& operator=(HostThread&& other) noexcept {
+    PosixSizedThread& operator=(PosixSizedThread&& other) noexcept {
         if (this == &other) {
             return *this;
         }
@@ -56,8 +83,8 @@ class HostThread {
     }
 
     template <typename Fn, typename... Args,
-              typename = std::enable_if_t<!std::is_same_v<std::decay_t<Fn>, HostThread>>>
-    explicit HostThread(Fn&& fn, Args&&... args) {
+              typename = std::enable_if_t<!std::is_same_v<std::decay_t<Fn>, PosixSizedThread>>>
+    explicit PosixSizedThread(Fn&& fn, Args&&... args) {
         using DecayedFn = std::decay_t<Fn>;
         using DecayedTuple = std::tuple<std::decay_t<Args>...>;
         struct TaskImpl final : TaskBase {
@@ -81,7 +108,7 @@ class HostThread {
             throw std::system_error(rc, std::generic_category(), "pthread_attr_setstacksize");
         }
         pthread_t tid{};
-        rc = pthread_create(&tid, &attr, &HostThread::trampoline, task.get());
+        rc = pthread_create(&tid, &attr, &PosixSizedThread::trampoline, task.get());
         pthread_attr_destroy(&attr);
         if (rc != 0) {
             throw std::system_error(rc, std::generic_category(), "pthread_create");
@@ -91,7 +118,7 @@ class HostThread {
         joinable_ = true;
     }
 
-    ~HostThread() {
+    ~PosixSizedThread() {
         if (joinable_) {
             std::terminate();
         }
@@ -99,9 +126,16 @@ class HostThread {
 
     bool joinable() const noexcept { return joinable_; }
 
+    id get_id() const noexcept { return joinable_ ? id(handle_) : id(); }
+
+    void swap(PosixSizedThread& other) noexcept {
+        std::swap(handle_, other.handle_);
+        std::swap(joinable_, other.joinable_);
+    }
+
     void join() {
         if (!joinable_) {
-            throw std::system_error(EINVAL, std::generic_category(), "HostThread::join");
+            throw std::system_error(EINVAL, std::generic_category(), "PosixSizedThread::join");
         }
         const pthread_t tid = handle_;
         joinable_ = false;
@@ -110,10 +144,6 @@ class HostThread {
         if (rc != 0) {
             throw std::system_error(rc, std::generic_category(), "pthread_join");
         }
-    }
-
-    bool is_current_thread() const noexcept {
-        return joinable_ && pthread_equal(handle_, pthread_self()) != 0;
     }
 
     static unsigned int hardware_concurrency() noexcept {
@@ -140,10 +170,16 @@ class HostThread {
     bool joinable_ = false;
 };
 
+inline void swap(PosixSizedThread& lhs, PosixSizedThread& rhs) noexcept { lhs.swap(rhs); }
+
+} // namespace detail
+
+#endif // !defined(_WIN32)
+
+#if defined(__linux__) && !defined(__GLIBC__)
+using HostThread = detail::PosixSizedThread;
 #else
-
 using HostThread = std::thread;
-
 #endif
 
 } // namespace workerlet

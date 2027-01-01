@@ -123,6 +123,10 @@ export function captureNodePrimordials(bootBridge) {
       bootBridge && typeof bootBridge.getTimingScopeState === 'function'
         ? bootBridge.getTimingScopeState
         : null,
+    setTimingObserverDisconnector:
+      bootBridge && typeof bootBridge.setTimingObserverDisconnector === 'function'
+        ? bootBridge.setTimingObserverDisconnector
+        : null,
     readEntryFields:
       bootBridge && typeof bootBridge.readEntryFields === 'function'
         ? bootBridge.readEntryFields

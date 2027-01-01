@@ -81,7 +81,7 @@ check the platform prerequisites and the Host and worker versions.
 For a bundle that imports `node:buffer` or `node:stream`, add
 `--compat-flag nodejs_compat` or set the [app flag](use-nodejs-compat.md#choose-the-flags).
 The same sandbox and permission rules apply. For Brotli or Zstandard,
-use [v0.7.3 with `nodejs_compat`](use-nodejs-compat.md#stream-a-brotli-response).
+use [v0.7.4 with `nodejs_compat`](use-nodejs-compat.md#stream-a-brotli-response).
 
 The managed Host always runs strict workers on Linux, macOS and Windows.
 For untrusted multi-tenant production workloads, use

@@ -452,7 +452,39 @@ void check_win32_compile_trampoline(const char* sidecar_worker) {
 }
 #endif
 
-void check_win32_writable_borrowed_source_rejected() {
+void check_win32_writable_borrowed_source_rejected(const char* sidecar_worker) {
+    // 1. Direct host-side rejection in resolve_protocol_options (R-11):
+    //    passing a writable PAGE_READWRITE section handle as borrowed_source_handle
+    //    to workerlet_worker_spawn_ex must fail closed before spawning any worker.
+    {
+        HANDLE rw_section =
+            CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 64, NULL);
+        require(rw_section != NULL, "CreateFileMappingW PAGE_READWRITE for spawn_ex negative test");
+        workerlet_protocol_options opts;
+        require_ok(workerlet_protocol_options_init(&opts, sizeof(opts)),
+                   "protocol_options_init rw negative");
+        opts.descriptor_version = WORKERLET_PROTOCOL_DESCRIPTOR_VERSION_3;
+        opts.capabilities = WORKERLET_PROTOCOL_CAP_MODULE_WORKER;
+        opts.borrowed_source_handle = static_cast<int64_t>(reinterpret_cast<uintptr_t>(rw_section));
+        opts.borrowed_source_size = 64u;
+
+        workerlet_worker_config cfg;
+        workerlet_worker_config_init(&cfg);
+        cfg.worker_path = sidecar_worker;
+        cfg.strict_sandbox = 1u;
+
+        workerlet_worker* worker = NULL;
+        const workerlet_result rc = workerlet_worker_spawn_ex(&cfg, &opts, &worker);
+        const char* detail = workerlet_last_error();
+        CloseHandle(rw_section);
+        require(rc == WORKERLET_INVALID_ARGUMENT && worker == NULL && detail != NULL &&
+                    std::strstr(detail, "write access") != NULL,
+                std::string("workerlet_worker_spawn_ex must reject PAGE_READWRITE "
+                            "borrowed_source_handle (rc=") +
+                    workerlet_result_string(rc) + ", err='" + (detail ? detail : "") + "')");
+    }
+
+    // 2. Worker-side defense-in-depth rejection in WorkerRuntime::map_borrowed_source.
     std::wstring self_w;
     require(workerlet::win32::current_module_path_w(&self_w), "current_module_path_w");
     const std::wstring dir = make_win32_temp_subdir(L"workerlet-rw-source");
@@ -1008,7 +1040,7 @@ int main(int argc, char** argv) {
 #if !defined(WORKERLET_ASAN_BUILD) && !defined(WORKERLET_SANITIZER_SANDBOX)
     check_win32_compile_trampoline(sidecar_worker);
 #endif
-    check_win32_writable_borrowed_source_rejected();
+    check_win32_writable_borrowed_source_rejected(sidecar_worker);
 
     // 4. Windows in-worker handle-quota enforcement (NEW-P1-2):
     // Verify file_descriptor_limit <= reserve (budget 0) fails workerlet:fs

@@ -429,11 +429,17 @@ SafeReadResult safe_read_regular_file_win32_handle(HANDLE root_handle,
     bool after_regular = false;
     const bool stat_after_ok =
         win32_stat_identity_from_handle(final_handle, &after, &after_regular);
+    const bool dacl_after_ok = stat_after_ok && validate_win32_no_non_owner_write_dacl(
+                                                    final_handle, "deployment path", nullptr);
     CloseHandle(final_handle);
     if (!stat_after_ok || !after_regular || !same_file_identity(before, after) ||
         file.bytes.size() != after.size) {
         return fail_result(SafeReadErrorCode::kIdentityChanged,
                            "deployment file changed while reading");
+    }
+    if (!dacl_after_ok) {
+        return fail_result(SafeReadErrorCode::kIoError,
+                           "deployment path owner or permissions rejected");
     }
 
     file.identity.dev = after.dev;

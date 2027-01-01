@@ -167,6 +167,7 @@ extern "C" {
 
 workerlet_result workerlet_channel_event_init_sized(workerlet_channel_event* event,
                                                     uint32_t caller_size) {
+    workerlet::abi::clear_error();
     if (!event || caller_size < offsetof(workerlet_channel_event, kind) + sizeof(uint32_t)) {
         return WORKERLET_INVALID_ARGUMENT;
     }
@@ -180,6 +181,7 @@ workerlet_result workerlet_channel_event_init_sized(workerlet_channel_event* eve
 workerlet_result workerlet_channel_event_decode(const workerlet_event* event,
                                                 workerlet_channel_event* out,
                                                 uint32_t caller_size) {
+    workerlet::abi::clear_error();
     if (!event || !out || event->struct_size != sizeof(*event) ||
         (event->payload.size != 0 && event->payload.data == nullptr)) {
         return WORKERLET_INVALID_ARGUMENT;
@@ -290,6 +292,7 @@ workerlet_result workerlet_channel_event_decode(const workerlet_event* event,
 
 workerlet_result workerlet_channel_cancel_reason(const workerlet_event* event,
                                                  uint32_t* out_reason) {
+    workerlet::abi::clear_error();
     if (!event || !out_reason || event->struct_size != sizeof(*event) ||
         event->type != WORKERLET_EVENT_CHANNEL_CANCEL ||
         (!event->payload.data && event->payload.size)) {
@@ -310,6 +313,7 @@ workerlet_result workerlet_channel_cancel_reason(const workerlet_event* event,
 }
 
 workerlet_result workerlet_channel_ack_kind(const workerlet_event* event, uint32_t* out_kind) {
+    workerlet::abi::clear_error();
     if (!event || !out_kind || event->struct_size != sizeof(*event) ||
         event->type != WORKERLET_EVENT_CHANNEL_ACK || (!event->payload.data && event->payload.size))
         return WORKERLET_INVALID_ARGUMENT;
@@ -349,6 +353,7 @@ workerlet_result workerlet_worker_channel_confirm(workerlet_worker* worker, uint
 
 workerlet_result workerlet_worker_channel_send(workerlet_worker* worker, uint32_t channel_id,
                                                const uint8_t* data, size_t size, uint32_t flags) {
+    workerlet::abi::clear_error();
     const workerlet_result readiness = channel_abi_readiness(worker);
     if (readiness != WORKERLET_OK)
         return readiness;
@@ -374,6 +379,7 @@ workerlet_result workerlet_worker_channel_send(workerlet_worker* worker, uint32_
 
 workerlet_result workerlet_worker_channel_grant(workerlet_worker* worker, uint32_t channel_id,
                                                 uint64_t credit) {
+    workerlet::abi::clear_error();
     const workerlet_result readiness = channel_abi_readiness(worker);
     if (readiness != WORKERLET_OK)
         return readiness;
@@ -398,6 +404,7 @@ workerlet_result workerlet_worker_channel_grant(workerlet_worker* worker, uint32
 
 workerlet_result workerlet_worker_channel_half_close(workerlet_worker* worker,
                                                      uint32_t channel_id) {
+    workerlet::abi::clear_error();
     const workerlet_result readiness = channel_abi_readiness(worker);
     if (readiness != WORKERLET_OK)
         return readiness;
@@ -435,6 +442,7 @@ workerlet_result workerlet_worker_channel_close_ex(workerlet_worker* worker, uin
 workerlet_result workerlet_worker_channel_close_bytes(workerlet_worker* worker, uint32_t channel_id,
                                                       uint32_t kind, uint16_t code,
                                                       const uint8_t* reason, size_t reason_size) {
+    workerlet::abi::clear_error();
     const workerlet_result readiness = channel_abi_readiness(worker);
     if (readiness != WORKERLET_OK)
         return readiness;
@@ -467,6 +475,7 @@ workerlet_result workerlet_worker_channel_close_bytes(workerlet_worker* worker, 
 
 workerlet_result workerlet_worker_channel_cancel(workerlet_worker* worker, uint32_t channel_id,
                                                  uint32_t reason) {
+    workerlet::abi::clear_error();
     const workerlet_result readiness = channel_abi_readiness(worker);
     if (readiness != WORKERLET_OK)
         return readiness;
@@ -498,6 +507,7 @@ workerlet_result workerlet_worker_channel_cancel(workerlet_worker* worker, uint3
 
 workerlet_result workerlet_worker_upgrade_begin(workerlet_worker* worker, uint64_t request_id,
                                                 uint32_t channel_id, uint64_t max_message_bytes) {
+    workerlet::abi::clear_error();
     const workerlet_result readiness = channel_abi_readiness(worker);
     if (readiness != WORKERLET_OK)
         return readiness;
@@ -556,6 +566,7 @@ workerlet_result workerlet_worker_upgrade_begin(workerlet_worker* worker, uint64
 workerlet_result workerlet_worker_dial_accept(workerlet_worker* worker, uint64_t dial_id,
                                               uint32_t channel_id, uint64_t max_message_bytes,
                                               const char* selected_protocol) {
+    workerlet::abi::clear_error();
     const workerlet_result readiness = channel_abi_readiness(worker);
     if (readiness != WORKERLET_OK)
         return readiness;
@@ -591,6 +602,7 @@ workerlet_result
 workerlet_worker_dial_accept_http(workerlet_worker* worker, uint64_t dial_id, uint32_t channel_id,
                                   uint64_t max_message_bytes,
                                   const workerlet_fetch_upgrade_response* response) {
+    workerlet::abi::clear_error();
     namespace p = workerlet::protocol;
     const workerlet_result readiness = channel_abi_readiness(worker);
     if (readiness != WORKERLET_OK)
@@ -659,6 +671,7 @@ workerlet_worker_dial_accept_http(workerlet_worker* worker, uint64_t dial_id, ui
 
 workerlet_result workerlet_worker_dial_reject(workerlet_worker* worker, uint64_t dial_id,
                                               uint32_t reason_code, const char* diagnostic) {
+    workerlet::abi::clear_error();
     const workerlet_result readiness = channel_abi_readiness(worker);
     if (readiness != WORKERLET_OK)
         return readiness;

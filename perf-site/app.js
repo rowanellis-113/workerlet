@@ -602,10 +602,16 @@ function renderReleaseContext() {
     return;
   }
   var s = STATUS;
+  var stableVer = s.stable && (s.stable.runtimeVersion || s.stable.version ||
+    (s.stable.tag && String(s.stable.tag).replace(/^v/, "")));
   var rtVersion = "v" + s.runtime.version;
-  var rtUrl = "https://github.com/rowanellis-113/workerlet/releases/tag/" + rtVersion;
+  var isPublished = !stableVer || s.runtime.version === stableVer;
+  var rtUrl = isPublished
+    ? "https://github.com/rowanellis-113/workerlet/releases/tag/" + rtVersion
+    : SITE_REL_URL;
+  var rtLabel = isPublished ? rtVersion : SITE_TAG;
   var releaseSummary = "<b>SDK</b> " +
-    '<a href="' + esc(rtUrl) + '">' + esc(rtVersion) + "</a>" +
+    '<a href="' + esc(rtUrl) + '">' + esc(rtLabel) + "</a>" +
     " (C ABI v" + esc(s.runtime.publicAbi) + ")";
   var measurement = P ? esc(pointLabel(P)) + " (" + esc(P.date) + ")" : "No record selected";
   if (VERIFIED) measurement += " &middot; local rebuild — does not measure distributed release binaries";

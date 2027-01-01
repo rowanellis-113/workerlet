@@ -405,6 +405,7 @@ JSValue WorkerRuntime::js_channel_open_impl(JSContext* ctx, int argc, JSValueCon
         owner.origin_generation = (token->connection_id || token->connection_dial_id)
                                       ? token->origin_generation
                                       : token->generation;
+        owner.state_origin_generation = token->state_origin_generation;
         owner.callback = JS_DupValue(ctx, argv[callback]);
         owner.handshake = std::move(frame);
         ++g_worker->next_dial_id_;
@@ -415,7 +416,7 @@ JSValue WorkerRuntime::js_channel_open_impl(JSContext* ctx, int argc, JSValueCon
             // No OPEN was committed, so nothing exists at the peer to
             // cancel. Constructor admission is synchronous and bounded;
             // it cannot leave an unannounced owner after HTTP completion.
-            const uint64_t failed_origin_gen = pending->second.origin_generation;
+            const uint64_t failed_origin_gen = connection_state_identity(pending->second);
             JS_FreeValue(ctx, pending->second.callback);
             g_worker->pending_connections_.erase(pending);
             g_worker->maybe_reclaim_io_origin_state(failed_origin_gen);
@@ -957,6 +958,7 @@ JSValue WorkerRuntime::js_channel_queue_task(JSContext* ctx, JSValueConst, int a
     token->connection_id = parent->connection_id;
     token->connection_dial_id = parent->connection_dial_id;
     token->origin_generation = parent->origin_generation;
+    token->state_origin_generation = parent->state_origin_generation;
     token->connection_cleanup_task = true;
     JSValue data[] = {argv[0], JS_NewBigUint64(ctx, token->generation)};
     JSValue callback = JS_NewCFunctionData(ctx, js_channel_cleanup_task, 0, 0, 2, data);
@@ -1498,6 +1500,7 @@ bool WorkerRuntime::dispatch_connection_event(uint32_t id, ConnectionOwner& owne
     token->connection_open_event = event.type && (std::strcmp(event.type, "open") == 0 ||
                                                   std::strcmp(event.type, "fetchresponse") == 0);
     token->origin_generation = owner.origin_generation;
+    token->state_origin_generation = owner.state_origin_generation;
     token->registered = true;
     token_registry_.emplace(token->generation, token);
     if (token->connection_id != 0 || token->connection_dial_id != 0) {
@@ -1723,6 +1726,7 @@ void WorkerRuntime::pump_channels() {
             conn_origin->connection_id = item.first;
             ++active_connection_tokens_;
             conn_origin->origin_generation = conn_origin->generation;
+            conn_origin->state_origin_generation = http_token->generation;
             conn_origin->connection_event_settled = false;
             conn_origin->deadline_ns = 0;
 
@@ -1730,6 +1734,7 @@ void WorkerRuntime::pump_channels() {
             owner.handshake_origin_generation = http_token->generation;
             owner.has_handshake_origin_generation = true;
             owner.origin_generation = conn_origin->generation;
+            owner.state_origin_generation = http_token->generation;
             retain_token(conn_origin);
             owner.origin_token = conn_origin;
             RequestToken* old_coupling = owner.coupling_token;
@@ -1851,7 +1856,7 @@ void WorkerRuntime::pump_channels() {
             !owner.lifetime_pinned && !native_proxy_peer_live(owner) &&
             !connection_http_request_active(owner) &&
             !channels_->registry().find(it->first, NULL)) {
-            const uint64_t closed_origin_gen = owner.origin_generation;
+            const uint64_t closed_origin_gen = connection_state_identity(owner);
             JS_FreeValue(ctx_, owner.callback);
             cancel_binding_calls_for_owner(owner.request_id, owner.origin_generation);
             release_coupling(owner);
@@ -1872,7 +1877,7 @@ void WorkerRuntime::pump_channels() {
         if (owner.committed && !owner.active_event && owner.events.empty() &&
             !connection_http_request_active(owner) &&
             !channels_->registry().pending_dial(it->first)) {
-            const uint64_t closed_origin_gen = owner.origin_generation;
+            const uint64_t closed_origin_gen = connection_state_identity(owner);
             JS_FreeValue(ctx_, owner.callback);
             it = pending_connections_.erase(it);
             maybe_reclaim_io_origin_state(closed_origin_gen);

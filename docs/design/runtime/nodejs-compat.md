@@ -1,7 +1,7 @@
 # Node.js compatibility and fetch listeners
 
 The [application guide](../../guides/use-nodejs-compat.md) shows how to run
-a bundle. This page describes v0.7.3. See [changes since v0.7.2](../../reference/web-conformance.md#changes-since-v072)
+a bundle. This page describes v0.7.4. See [changes since v0.7.2](../../reference/web-conformance.md#changes-since-v072)
 when upgrading an existing application.
 
 ## How the Host enables compatibility <a id="zero-overhead-opt-in"></a>

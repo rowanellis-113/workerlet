@@ -117,7 +117,7 @@ the application surface.
 The v0.7.4 worker uses QuickJS-Turbo `v0.18.0-turbo.4` (`c5b166d0`) and
 txiki.js `v26.11.0` (`5133e8a4`). CMake prepares the vendor overlay in the
 build directory, applies the txiki.js patches, then applies workerlet patches
-`0001` through `0010`. The worker also includes libuv, WAMR, vendored zlib,
+`0001` through `0009`. The worker also includes libuv, WAMR, vendored zlib,
 Brotli and Zstandard, Web APIs and the network client for `fetch()` and
 `EventSource`. mimalloc remains optional
 and off by default.

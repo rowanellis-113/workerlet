@@ -23,6 +23,7 @@ bool tjs_top_level_timer_denied(JSContext* ctx);
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -679,9 +680,16 @@ JSValue js_ecdh_convert_key(JSContext* ctx, JSValueConst, int argc, JSValueConst
     mbedtls_ecp_group_init(&grp);
     mbedtls_ecp_point_init(&Q);
     std::vector<uint8_t> out;
-    const bool ok = (mbedtls_ecp_group_load(&grp, spec.grp_id) == 0) &&
-                    ec_read_point_any(&grp, spec.coord_len, &Q, kb, klen) &&
-                    ec_write_point_format(&grp, spec.coord_len, &Q, fmt, &out);
+    bool ok = false;
+    try {
+        ok = (mbedtls_ecp_group_load(&grp, spec.grp_id) == 0) &&
+             ec_read_point_any(&grp, spec.coord_len, &Q, kb, klen) &&
+             ec_write_point_format(&grp, spec.coord_len, &Q, fmt, &out);
+    } catch (const std::bad_alloc&) {
+        mbedtls_ecp_point_free(&Q);
+        mbedtls_ecp_group_free(&grp);
+        return JS_ThrowOutOfMemory(ctx);
+    }
     mbedtls_ecp_point_free(&Q);
     mbedtls_ecp_group_free(&grp);
     if (!ok) {

@@ -38,6 +38,7 @@ const {
   objectKeys: consoleObjectKeys,
   objectIs: consoleObjectIs,
   arrayIsArray: consoleArrayIsArray,
+  arrayPush: consoleArrayPush,
   numberIsNaN,
   numberParseInt: consoleParseInt,
   numberParseFloat: consoleParseFloat,
@@ -52,6 +53,15 @@ const MAX_CONSOLE_GROUP_DEPTH = 64;
 const MAX_CONSOLE_SCOPE_KEYS = 1024;
 const consoleMaxDepth = 4;
 const consoleMaxItems = 64;
+
+const joinConsoleParts = (parts, sep) => {
+  let out = '';
+  for (let i = 0; i < parts.length; i += 1) {
+    if (i > 0) out += sep;
+    out += parts[i];
+  }
+  return out;
+};
 
 const safeConsoleToString = (val) => {
   if (typeof val === 'symbol') {
@@ -165,12 +175,12 @@ const formatConsoleObject = (value, seen, depth) => {
         const cap = mathMin(value.length, 32);
         const items = [];
         for (let i = 0; i < cap; i += 1) {
-          items.push(safeConsoleToString(value[i]));
+          fnCall.call(consoleArrayPush, items, safeConsoleToString(value[i]));
         }
         if (value.length > cap) {
-          items.push(`... ${value.length - cap} more`);
+          fnCall.call(consoleArrayPush, items, `... ${value.length - cap} more`);
         }
-        return `${tag}(${value.length}) [${items.join(', ')}]`;
+        return `${tag}(${value.length}) [${joinConsoleParts(items, ', ')}]`;
       }
       return `${tag}(${value.byteLength})`;
     } catch (err) {
@@ -201,12 +211,12 @@ const formatConsoleObject = (value, seen, depth) => {
       const cap = mathMin(len, consoleMaxItems);
       const parts = [];
       for (let i = 0; i < cap; i += 1) {
-        parts.push(formatConsoleProperty(value, i, seen, depth));
+        fnCall.call(consoleArrayPush, parts, formatConsoleProperty(value, i, seen, depth));
       }
       if (len > cap) {
-        parts.push(`... ${len - cap} more`);
+        fnCall.call(consoleArrayPush, parts, `... ${len - cap} more`);
       }
-      return `[${parts.join(', ')}]`;
+      return `[${joinConsoleParts(parts, ', ')}]`;
     }
     try {
       if (value instanceof IntrinsicMap) {
@@ -216,15 +226,17 @@ const formatConsoleObject = (value, seen, depth) => {
         let count = 0;
         for (const [k, v] of iter) {
           if (count >= consoleMaxItems) {
-            parts.push(`... ${size - count} more`);
+            fnCall.call(consoleArrayPush, parts, `... ${size - count} more`);
             break;
           }
-          parts.push(
+          fnCall.call(
+            consoleArrayPush,
+            parts,
             `${formatConsoleObject(k, seen, depth + 1)} => ${formatConsoleObject(v, seen, depth + 1)}`,
           );
           count += 1;
         }
-        return `Map(${size}) {${parts.length ? ` ${parts.join(', ')} ` : ''}}`;
+        return `Map(${size}) {${parts.length ? ` ${joinConsoleParts(parts, ', ')} ` : ''}}`;
       }
     } catch {
       // Object.create(Map.prototype) lacks [[MapData]]; fall through to ordinary object.
@@ -237,13 +249,13 @@ const formatConsoleObject = (value, seen, depth) => {
         let count = 0;
         for (const v of iter) {
           if (count >= consoleMaxItems) {
-            parts.push(`... ${size - count} more`);
+            fnCall.call(consoleArrayPush, parts, `... ${size - count} more`);
             break;
           }
-          parts.push(formatConsoleObject(v, seen, depth + 1));
+          fnCall.call(consoleArrayPush, parts, formatConsoleObject(v, seen, depth + 1));
           count += 1;
         }
-        return `Set(${size}) {${parts.length ? ` ${parts.join(', ')} ` : ''}}`;
+        return `Set(${size}) {${parts.length ? ` ${joinConsoleParts(parts, ', ')} ` : ''}}`;
       }
     } catch {
       // Object.create(Set.prototype) lacks [[SetData]]; fall through to ordinary object.
@@ -260,10 +272,10 @@ const formatConsoleObject = (value, seen, depth) => {
     for (let i = 0; i < cap; i += 1) {
       const key = keys[i];
       const rendered = formatConsoleProperty(value, key, seen, depth);
-      parts.push(`${JSON.stringify(key)}: ${rendered}`);
+      fnCall.call(consoleArrayPush, parts, `${JSON.stringify(key)}: ${rendered}`);
     }
     if (keys.length > cap) {
-      parts.push(`... ${keys.length - cap} more`);
+      fnCall.call(consoleArrayPush, parts, `... ${keys.length - cap} more`);
     }
     let ctorName = '';
     try {
@@ -277,7 +289,7 @@ const formatConsoleObject = (value, seen, depth) => {
       ctorName = '';
     }
     const tagPrefix = ctorName && ctorName !== 'Object' ? `${ctorName} ` : '';
-    return `${tagPrefix}{${parts.join(', ')}}`;
+    return `${tagPrefix}{${joinConsoleParts(parts, ', ')}}`;
   } finally {
     fnCall.call(weakSetDelete, seen, value);
   }
@@ -291,13 +303,22 @@ const formatLogValue = (value) => {
   }
 };
 
+const formatLogValues = (values, startIndex = 0) => {
+  let out = '';
+  for (let i = startIndex; i < values.length; i += 1) {
+    if (i > startIndex) out += ' ';
+    out += formatLogValue(values[i]);
+  }
+  return out;
+};
+
 // WHATWG Console §2.2 Formatter(args) supporting %s, %d, %i, %f, %o, %O, and %%.
 const formatConsoleArgs = (args) => {
   if (args.length === 0) {
     return '';
   }
   if (args.length === 1 || typeof args[0] !== 'string') {
-    return args.map(formatLogValue).join(' ');
+    return formatLogValues(args, 0);
   }
   const template = args[0];
   let argIndex = 1;
@@ -348,11 +369,8 @@ const formatConsoleArgs = (args) => {
     }
   }
   if (argIndex < args.length) {
-    const rest = [];
-    for (let j = argIndex; j < args.length; j += 1) {
-      rest.push(formatLogValue(args[j]));
-    }
-    return formatted.length > 0 ? `${formatted} ${rest.join(' ')}` : rest.join(' ');
+    const rest = formatLogValues(args, argIndex);
+    return formatted.length > 0 ? `${formatted} ${rest}` : rest;
   }
   return formatted;
 };
@@ -497,7 +515,7 @@ defineConsoleMethod('timeLog', (label = 'default', ...values) => {
     return;
   }
   const prefix = getConsoleIndent();
-  const suffix = values.length > 0 ? ` ${values.map(formatLogValue).join(' ')}` : '';
+  const suffix = values.length > 0 ? ` ${formatLogValues(values, 0)}` : '';
   core.workerletLog('log', `${prefix}${label}: ${nativePerformance.now() - start}ms${suffix}`);
 });
 defineConsoleMethod('timeEnd', (label = 'default') => {

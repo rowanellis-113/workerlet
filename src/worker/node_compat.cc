@@ -78,6 +78,9 @@ uint64_t resolve_owner_generation(const RequestToken* tok) {
     if (!tok) {
         return 0;
     }
+    if (tok->state_origin_generation != 0) {
+        return tok->state_origin_generation;
+    }
     if ((tok->connection_id != 0 || tok->connection_dial_id != 0) && tok->origin_generation != 0) {
         return tok->origin_generation;
     }

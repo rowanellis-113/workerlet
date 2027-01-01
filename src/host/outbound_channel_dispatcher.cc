@@ -47,6 +47,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -288,23 +289,73 @@ TlsTrustStoreResult configure_tls_trust_store(SSL_CTX* ctx) {
     }
     HCERTSTORE sys_store = CertOpenSystemStoreW(0, L"ROOT");
     if (sys_store != nullptr) {
+#ifdef CERT_DISALLOWED_FILETIME_PROP_ID
+        constexpr DWORD kDisallowedPropId = CERT_DISALLOWED_FILETIME_PROP_ID;
+#else
+        constexpr DWORD kDisallowedPropId = 104;
+#endif
+#ifdef szOID_PKIX_KP_SERVER_AUTH
+        constexpr const char* kServerAuthOid = szOID_PKIX_KP_SERVER_AUTH;
+#else
+        constexpr const char* kServerAuthOid = "1.3.6.1.5.5.7.3.1";
+#endif
+#ifdef szOID_ANY_ENHANCED_KEY_USAGE
+        constexpr const char* kAnyEkuOid = szOID_ANY_ENHANCED_KEY_USAGE;
+#else
+        constexpr const char* kAnyEkuOid = "2.5.29.37.0";
+#endif
         PCCERT_CONTEXT cert_ctx = nullptr;
         while ((cert_ctx = CertEnumCertificatesInStore(sys_store, cert_ctx)) != nullptr) {
             if ((cert_ctx->dwCertEncodingType & X509_ASN_ENCODING) == 0 ||
-                cert_ctx->pbCertEncoded == nullptr || cert_ctx->cbCertEncoded == 0) {
+                cert_ctx->pbCertEncoded == nullptr || cert_ctx->cbCertEncoded == 0 ||
+                cert_ctx->pCertInfo == nullptr) {
+                continue;
+            }
+            DWORD disallowed_cb = 0;
+            if (CertGetCertificateContextProperty(cert_ctx, kDisallowedPropId, nullptr,
+                                                  &disallowed_cb)) {
+                continue;
+            }
+            if (CertVerifyTimeValidity(nullptr, cert_ctx->pCertInfo) > 0) {
                 continue;
             }
             DWORD eku_bytes = 0;
+            SetLastError(ERROR_SUCCESS);
             if (CertGetEnhancedKeyUsage(cert_ctx, CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG, nullptr,
-                                        &eku_bytes) &&
-                eku_bytes >= sizeof(CERT_ENHKEY_USAGE)) {
-                std::vector<unsigned char> eku_buf(eku_bytes);
-                auto* usage = reinterpret_cast<CERT_ENHKEY_USAGE*>(eku_buf.data());
-                if (CertGetEnhancedKeyUsage(cert_ctx, CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG, usage,
-                                            &eku_bytes) &&
-                    usage->cUsageIdentifier == 0) {
+                                        &eku_bytes)) {
+                if (eku_bytes < sizeof(CERT_ENHKEY_USAGE)) {
                     continue;
                 }
+                std::vector<unsigned char> eku_buf(eku_bytes);
+                auto* usage = reinterpret_cast<CERT_ENHKEY_USAGE*>(eku_buf.data());
+                SetLastError(ERROR_SUCCESS);
+                if (!CertGetEnhancedKeyUsage(cert_ctx, CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG, usage,
+                                             &eku_bytes)) {
+                    if (GetLastError() != static_cast<DWORD>(CRYPT_E_NOT_FOUND)) {
+                        continue;
+                    }
+                } else if (usage->cUsageIdentifier == 0) {
+                    if (GetLastError() != static_cast<DWORD>(CRYPT_E_NOT_FOUND)) {
+                        continue;
+                    }
+                } else {
+                    bool allows_server_auth = false;
+                    if (usage->rgpszUsageIdentifier != nullptr) {
+                        for (DWORD i = 0; i < usage->cUsageIdentifier; ++i) {
+                            const char* oid = usage->rgpszUsageIdentifier[i];
+                            if (oid != nullptr && (std::strcmp(oid, kServerAuthOid) == 0 ||
+                                                   std::strcmp(oid, kAnyEkuOid) == 0)) {
+                                allows_server_auth = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!allows_server_auth) {
+                        continue;
+                    }
+                }
+            } else if (GetLastError() != static_cast<DWORD>(CRYPT_E_NOT_FOUND)) {
+                continue;
             }
             const unsigned char* der = cert_ctx->pbCertEncoded;
             X509* x509 = d2i_X509(nullptr, &der, static_cast<long>(cert_ctx->cbCertEncoded));
@@ -589,6 +640,7 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
                 lowest().socket().cancel(error);
                 lowest().close();
             }
+            metadata_reservation.reset();
             slots.reset();
             phase(DialPhase::kStopped);
         }
@@ -884,6 +936,10 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
                 read_body();
                 return;
             }
+            metadata_reservation.reset();
+            fetch_request = {};
+            url.clear();
+            url.shrink_to_fit();
             auto network = std::make_shared<WebSocketSession::Network>();
             network->executor = *owner->strand;
             if (secure) {
@@ -1114,6 +1170,14 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
         std::weak_ptr<State> weak = shared_from_this();
         ctx.send_command = [weak](Command cmd) {
             if (auto self = weak.lock()) {
+                if (cmd.type == CommandType::kChannelConfirm) {
+                    if (cmd.channel_id != 0) {
+                        self->custom_channel_kinds.erase(cmd.channel_id);
+                    }
+                    if (cmd.dial_id != 0) {
+                        self->custom_dial_kinds.erase(cmd.dial_id);
+                    }
+                }
                 self->send(std::move(cmd));
             }
         };
@@ -1160,10 +1224,12 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
         if (event.type == WorkerEvent::Type::kChannelReady) {
             auto custom_it = custom_dial_kinds.find(event.dial_id);
             if (custom_it != custom_dial_kinds.end()) {
+                const uint8_t kind = custom_it->second;
                 if (event.channel_id) {
-                    custom_channel_kinds[event.channel_id] = custom_it->second;
+                    custom_channel_kinds[event.channel_id] = kind;
                 }
-                auto h = custom_handlers.find(custom_it->second);
+                custom_dial_kinds.erase(custom_it);
+                auto h = custom_handlers.find(kind);
                 if (h != custom_handlers.end() && h->second) {
                     h->second->on_event(std::move(event));
                 }
@@ -1183,7 +1249,17 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
         if (event.channel_id) {
             auto cit = custom_channel_kinds.find(event.channel_id);
             if (cit != custom_channel_kinds.end()) {
-                auto h = custom_handlers.find(cit->second);
+                const uint8_t kind = cit->second;
+                const bool terminal_channel = event.type == WorkerEvent::Type::kChannelCancel ||
+                                              (event.type == WorkerEvent::Type::kChannelClose &&
+                                               event.close_kind == protocol::kCloseFinal) ||
+                                              (event.type == WorkerEvent::Type::kChannelAck &&
+                                               (event.ack_kind == protocol::kAckCancel ||
+                                                event.ack_kind == protocol::kAckTransportClose));
+                if (terminal_channel) {
+                    custom_channel_kinds.erase(cit);
+                }
+                auto h = custom_handlers.find(kind);
                 if (h != custom_handlers.end() && h->second) {
                     h->second->on_event(std::move(event));
                 }
@@ -1193,7 +1269,16 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
         if (event.dial_id) {
             auto dit = custom_dial_kinds.find(event.dial_id);
             if (dit != custom_dial_kinds.end()) {
-                auto h = custom_handlers.find(dit->second);
+                const uint8_t kind = dit->second;
+                const bool terminal_dial = event.type == WorkerEvent::Type::kChannelCancel ||
+                                           (event.type == WorkerEvent::Type::kChannelAck &&
+                                            (event.ack_kind == protocol::kAckDialResult ||
+                                             event.ack_kind == protocol::kAckCancel ||
+                                             event.ack_kind == protocol::kAckTransportClose));
+                if (terminal_dial) {
+                    custom_dial_kinds.erase(dit);
+                }
+                auto h = custom_handlers.find(kind);
                 if (h != custom_handlers.end() && h->second) {
                     h->second->on_event(std::move(event));
                 }
@@ -1234,17 +1319,19 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
 
     void drain_events_on_strand() {
         std::deque<WorkerEvent> local;
+        std::function<void(size_t)> rel;
         {
             std::lock_guard<std::mutex> lock(mutex);
             local.swap(events);
+            rel = release;
         }
         for (auto& item : local) {
             const size_t charge = item.channel_charge;
             if (!stopping) {
                 consume(std::move(item));
             }
-            if (release) {
-                release(charge);
+            if (rel) {
+                rel(charge);
             }
         }
     }
@@ -1308,8 +1395,7 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
         {
             std::lock_guard<std::mutex> lock(mutex);
             local.swap(events);
-            rel = std::move(release);
-            release = {};
+            rel = release;
         }
         for (const auto& item : local) {
             if (rel) {

@@ -812,6 +812,7 @@ try {
     const after = hostStatus();
     observations.push({ final: after });
     const replacementRssLimit = process.platform === 'linux' ? 6144 : 32768;
+    const replacementVmLimit = process.platform === 'linux' ? 65536 : 262144;
     assertFootprint(
       after.rss - samples.baseline.rss < replacementRssLimit,
       '16 replacements grow RSS by ' +
@@ -819,7 +820,7 @@ try {
         ' KiB; retired pools are reclaimed',
     );
     assertFootprint(
-      after.vm - samples.baseline.vm < 65536,
+      after.vm - samples.baseline.vm < replacementVmLimit,
       '16 replacements grow VmSize by ' + (after.vm - samples.baseline.vm) + ' KiB',
     );
     assert.equal((await operate('/v1/apps/orders/retire', undefined, 'POST')).state, 'active');

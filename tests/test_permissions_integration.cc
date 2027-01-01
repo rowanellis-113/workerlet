@@ -1,6 +1,7 @@
 #include "workerlet/runtime.h"
 
 #include "common/win32_compat.h"
+#include "win32_sandbox_test_helpers.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -254,6 +255,7 @@ workerlet_worker* spawn(const char* worker_path, const std::vector<const char*>&
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
+    config.strict_sandbox = 1;
     config.capability_policy = &capability;
     config.egress_policy = legacy_policy;
 
@@ -420,6 +422,7 @@ void test_spawn_policy_copy_and_validation(const char* worker_path) {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
+    config.strict_sandbox = 1;
     config.capability_policy = &capability;
     workerlet_worker* worker = NULL;
     require_result(workerlet_worker_spawn_ex(&config, NULL, &worker),
@@ -588,6 +591,7 @@ workerlet_worker* spawn_environment_worker(const char* worker_path, std::string*
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
+    config.strict_sandbox = 1;
     config.capability_policy = &capability;
     workerlet_worker* worker = NULL;
     require_result(workerlet_worker_spawn_ex(&config, NULL, &worker), "spawn environment worker");
@@ -696,6 +700,7 @@ void test_system_module_contract(const char* worker_path) {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
+    config.strict_sandbox = 1;
     config.capability_policy = &capability;
     workerlet_worker* worker = NULL;
     require_result(workerlet_worker_spawn_ex(&config, NULL, &worker), "spawn system worker");
@@ -774,6 +779,7 @@ void test_storage_module_contract(const char* worker_path) {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
+    config.strict_sandbox = 1;
     config.capability_policy = &capability;
 
     const std::string bundle =
@@ -882,6 +888,7 @@ void test_stdio_module_contract(const char* worker_path) {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path;
+    config.strict_sandbox = 1;
     config.capability_policy = &capability;
     workerlet_worker* worker = NULL;
     require_result(workerlet_worker_spawn_ex(&config, NULL, &worker), "spawn stdio worker");
@@ -934,37 +941,50 @@ void test_stdio_module_contract(const char* worker_path) {
 }
 
 void test_fs_module_contract(const char* worker_path) {
-#if defined(_WIN32)
-    // workerlet:fs requires openat2 path semantics (Linux-only; the module
-    // reports "unavailable" on other platforms). The contract is not
-    // exercised on Windows — see docs/guides/build-on-windows.md.
-    (void)worker_path;
-    return;
-#else
-    char directory_template[] = "/tmp/workerlet-fs-contract.XXXXXX";
-    char* directory_value = mkdtemp(directory_template);
-    require(directory_value != NULL, "create fs fixture directory");
-    const std::string directory(directory_value);
+    const std::string directory =
+        workerlet_sandbox_test::make_unique_test_dir("workerlet-fs-contract");
+    require(!directory.empty(), "create fs fixture directory");
+    const std::string sibling_dir =
+        workerlet_sandbox_test::make_unique_test_dir("workerlet-fs-sibling");
+    require(!sibling_dir.empty(), "create fs sibling directory");
+
+    const std::string sub = directory + "/sub";
+    require(workerlet_sandbox_test::make_test_subdir(sub), "create fs sub directory");
     const std::string allowed = directory + "/allowed.txt";
+    const std::string nested = sub + "/nested.txt";
     const std::string denied = directory + "/denied.txt";
     const std::string large = directory + "/large.txt";
-    const std::string link = directory + "/link.txt";
+    const std::string link = directory + "/link";
+    const std::string sibling_secret = sibling_dir + "/secret.txt";
     {
         std::ofstream output(allowed.c_str(), std::ios::binary);
         output << "hello";
+    }
+    {
+        std::ofstream output(nested.c_str(), std::ios::binary);
+        output << "nested-ok";
     }
     {
         std::ofstream output(denied.c_str(), std::ios::binary);
         output << "secret";
     }
     {
+        std::ofstream output(sibling_secret.c_str(), std::ios::binary);
+        output << "sibling-secret";
+    }
+    {
         std::ofstream output(large.c_str(), std::ios::binary);
         std::string chunk(64u * 1024u, 'x');
         for (size_t index = 0; index < 17; ++index) {
-            output.write(chunk.data(), chunk.size());
+            output.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
         }
     }
-    require(symlink("/etc/passwd", link.c_str()) == 0, "create fs symlink fixture");
+#if defined(_WIN32)
+    require(workerlet_sandbox_test::create_win32_directory_junction(link, sub),
+            "create fs junction fixture");
+#else
+    require(symlink(sub.c_str(), link.c_str()) == 0, "create fs symlink fixture");
+#endif
 
     const char* module = "workerlet:fs";
     workerlet_permission_rule rules[2];
@@ -1001,6 +1021,9 @@ void test_fs_module_contract(const char* worker_path) {
         "const root = '" +
         directory +
         "';\n"
+        "const siblingSecret = '" +
+        sibling_secret +
+        "';\n"
         "export default { fetch() {\n"
         "  const entries = fs.list(root);\n"
         "  const info = fs.stat(root + '/allowed.txt');\n"
@@ -1008,9 +1031,17 @@ void test_fs_module_contract(const char* worker_path) {
         "  try { fs.readText(root + '/denied.txt'); } "
         "catch (error) { denied = "
         "String(error).includes('filesystem access denied'); }\n"
-        "  let symlinkDenied = false;\n"
-        "  try { fs.readText(root + '/link.txt'); } "
-        "catch (error) { symlinkDenied = "
+        "  let siblingDenied = false;\n"
+        "  try { fs.readText(siblingSecret); } "
+        "catch (error) { siblingDenied = "
+        "String(error).includes('filesystem access denied'); }\n"
+        "  let symlinkReadDenied = false;\n"
+        "  try { fs.readText(root + '/link/nested.txt'); } "
+        "catch (error) { symlinkReadDenied = "
+        "String(error).includes('filesystem symlinks are disabled'); }\n"
+        "  let symlinkListDenied = false;\n"
+        "  try { fs.list(root + '/link'); } "
+        "catch (error) { symlinkListDenied = "
         "String(error).includes('filesystem symlinks are disabled'); }\n"
         "  let noncanonical = false;\n"
         "  try { fs.readText(root + '/../escape'); } "
@@ -1025,19 +1056,21 @@ void test_fs_module_contract(const char* worker_path) {
         "    JSON.stringify(Object.keys(fs)) === "
         "JSON.stringify(['readText','stat','list']), Object.isFrozen(fs),\n"
         "    fs.readText(root + '/allowed.txt') === 'hello',\n"
+        "    fs.readText(root + '/sub/nested.txt') === 'nested-ok',\n"
         "    info.type === 'file' && info.size === 5 && Object.isFrozen(info),\n"
         "    Object.isFrozen(entries),\n"
         "    JSON.stringify(entries) === "
-        "JSON.stringify(['allowed.txt','denied.txt','large.txt','link.txt']),\n"
-        "    denied, symlinkDenied, noncanonical, quota,\n"
+        "JSON.stringify(['allowed.txt','denied.txt','large.txt','link','sub']),\n"
+        "    denied, siblingDenied, symlinkReadDenied, symlinkListDenied, noncanonical, quota,\n"
         "    !('tjs' in globalThis) && !('process' in globalThis)\n"
         "  ].join('|'));\n"
         "} };\n";
     std::vector<Audit> audits;
     load_and_expect_startup(worker, bundle, true, NULL, &audits);
-    require(run_request_id(worker, 8011, &audits) == "true|true|true|true|true|true|true|true|"
-                                                     "true|true|true|true",
-            "unexpected fs contract result");
+    const std::string fs_body = run_request_id(worker, 8011, &audits);
+    require(fs_body == "true|true|true|true|true|true|true|true|"
+                       "true|true|true|true|true|true|true",
+            std::string("unexpected fs contract result: ") + fs_body);
     require(has_audit(audits, WORKERLET_AUDIT_STAGE_OPERATION, WORKERLET_AUDIT_ALLOW,
                       "workerlet:fs", "read", 801) &&
                 has_audit(audits, WORKERLET_AUDIT_STAGE_OPERATION, WORKERLET_AUDIT_DENY,
@@ -1045,6 +1078,33 @@ void test_fs_module_contract(const char* worker_path) {
             "fs allow/deny audits missing");
     workerlet_worker_destroy(worker);
 
+#if defined(_WIN32)
+    // Explicitly exercise WORKERLET_SPAWN_FLAG_WIN32_USER_FS + strict_sandbox=1
+    // (BUG-1 regression: keep_current_user must keep IsTokenRestricted() true
+    // while permitting only the authorized %USERPROFILE% subtree and denying
+    // sibling %USERPROFILE% paths).
+    {
+        workerlet_protocol_options user_fs_opts;
+        require_result(workerlet_protocol_options_init(&user_fs_opts, sizeof(user_fs_opts)),
+                       "init win32 user_fs protocol options");
+        user_fs_opts.descriptor_version = WORKERLET_PROTOCOL_DESCRIPTOR_VERSION_2;
+        user_fs_opts.spawn_flags = WORKERLET_SPAWN_FLAG_WIN32_USER_FS;
+
+        workerlet_worker* user_fs_worker = NULL;
+        require_result(workerlet_worker_spawn_ex(&config, &user_fs_opts, &user_fs_worker),
+                       "spawn strict win32 user_fs worker");
+        std::vector<Audit> user_fs_audits;
+        load_and_expect_startup(user_fs_worker, bundle, true, NULL, &user_fs_audits);
+        const std::string user_fs_body = run_request_id(user_fs_worker, 8012, &user_fs_audits);
+        require(user_fs_body == "true|true|true|true|true|true|true|true|"
+                                "true|true|true|true|true|true|true",
+                std::string("unexpected win32 user_fs contract result: ") + user_fs_body);
+        workerlet_worker_destroy(user_fs_worker);
+    }
+#endif
+
+    // Symlink / reparse-point capability grant must fail closed at sandbox
+    // startup on Linux (Landlock), macOS (Seatbelt), and Windows (Win32).
     rules[0].resource = link.c_str();
     capability.rule_count = 1;
     workerlet_worker* symlink_root_worker = NULL;
@@ -1054,15 +1114,11 @@ void test_fs_module_contract(const char* worker_path) {
     load_and_expect_startup(symlink_root_worker,
                             "import { fs } from 'workerlet:fs';\n"
                             "export default { fetch() { return new Response(String(fs)); } };\n",
-                            false, "Landlock path must not be a symlink", &symlink_root_audits);
+                            false, "path must not be a symlink", &symlink_root_audits);
     workerlet_worker_destroy(symlink_root_worker);
 
-    unlink(link.c_str());
-    unlink(large.c_str());
-    unlink(denied.c_str());
-    unlink(allowed.c_str());
-    rmdir(directory.c_str());
-#endif // !defined(_WIN32)
+    workerlet_sandbox_test::remove_test_tree(directory);
+    workerlet_sandbox_test::remove_test_tree(sibling_dir);
 }
 
 } // namespace

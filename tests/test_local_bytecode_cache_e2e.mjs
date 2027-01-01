@@ -139,7 +139,7 @@ exec "$0.worker" "$@"
         `127.0.0.1:${port}`,
         '--workers',
         String(workers),
-        ...(probe?.sandbox === null ? [] : ['--strict-sandbox', probe?.sandbox ?? 'off']),
+        ...(probe?.sandbox === null ? [] : ['--strict-sandbox', probe?.sandbox ?? 'on']),
         ...modeArgs,
       ],
       { stdio: ['ignore', 'ignore', 'pipe'] },

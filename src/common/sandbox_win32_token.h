@@ -16,13 +16,15 @@ struct StrictTokenOptions {
     bool low_integrity_for_write = false;
 };
 
-// Creates a finalized Primary Token for CreateProcessAsUserA:
+// Creates a finalized Primary Token for CreateProcessAsUserW:
 // - Disables Administrators and privileged groups (and CurrentUser when
-//   !keep_current_user, restricting to [Everyone, BUILTIN\Users, LogonSID]).
-// - Strips ALL privileges via AdjustTokenPrivileges(..., TRUE, ...) including
-//   SeChangeNotifyPrivilege before spawn.
-// - Sets TokenIntegrityLevel to Untrusted (S-1-16-0) when !keep_current_user
-//   && !low_integrity_for_write, or Low (S-1-16-4096) otherwise.
+//   !keep_current_user), always populating restricting SIDs ({Everyone,
+//   BUILTIN\Users, LogonSID}, plus CurrentUser when keep_current_user is true)
+//   so IsTokenRestricted() is always true and SeAccessCheck enforces the
+//   double-DACL check.
+// - Strips privileged capabilities via DISABLE_MAX_PRIVILEGE (leaving only
+//   SeChangeNotifyPrivilege for DLL loader traversal).
+// - Sets TokenIntegrityLevel to Low (S-1-16-4096).
 bool create_strict_primary_token(const StrictTokenOptions& options, HANDLE* out_token,
                                  std::string* error);
 
@@ -37,9 +39,13 @@ bool create_strict_job_object(uint64_t memory_limit_bytes, bool kill_on_job_clos
 bool query_current_token_state(bool* out_is_restricted, DWORD* out_integrity_rid,
                                DWORD* out_privilege_count, std::string* error);
 
-// Returns true when `path` resides under %USERPROFILE% (requiring CurrentUser
-// read DACL on Windows unless staged outside user profile).
+// Returns true when `path` resides under a CurrentUser-only DACL (such as
+// %USERPROFILE%) that requires keep_current_user on Windows.
 bool path_requires_current_user_read(const std::string& path);
+
+// Verifies that `path` exists and neither it nor any of its ancestor
+// components is a symlink or reparse point (FILE_ATTRIBUTE_REPARSE_POINT).
+bool target_has_no_reparse_ancestors(const std::string& path, std::string* error);
 
 // Checks whether a write target carries a Low (or lower) Mandatory Integrity
 // Label (S:(ML;;NW;;;LW)) so Low-IL strict workers can write inside it.

@@ -261,11 +261,23 @@ static JSValue workerlet_is_array_buffer(JSContext* ctx, JSValueConst this_val, 
     return JS_NewBool(ctx, JS_IsArrayBuffer(argv[0]));
 }
 
-static JSValue workerlet_detach_array_buffer(JSContext* ctx, JSValueConst this_val, int argc,
-                                             JSValueConst* argv) {
-    (void)ctx;
+static JSValue workerlet_is_immutable_array_buffer(JSContext* ctx, JSValueConst this_val, int argc,
+                                                   JSValueConst* argv) {
     (void)this_val;
     (void)argc;
+    return JS_NewBool(ctx, JS_IsImmutableArrayBuffer(argv[0]) == 1);
+}
+
+static JSValue workerlet_detach_array_buffer(JSContext* ctx, JSValueConst this_val, int argc,
+                                             JSValueConst* argv) {
+    (void)this_val;
+    (void)argc;
+    /* A buffer pinned by an in-flight native request is marked immutable;
+     * JS_DetachArrayBuffer ignores that flag and would free memory the
+     * request still reads. */
+    if (JS_IsImmutableArrayBuffer(argv[0]) == 1) {
+        return JS_ThrowTypeError(ctx, "Cannot transfer an immutable ArrayBuffer");
+    }
     JS_DetachArrayBuffer(ctx, argv[0]);
     return JS_UNDEFINED;
 }
@@ -415,6 +427,7 @@ void tjs__mod_sys_init(JSContext* ctx, JSValue ns) {
         TJS_CFUNC_DEF("randomUUID", 0, workerlet_random_uuid),
         TJS_CFUNC_DEF("objectClass", 1, workerlet_object_class),
         TJS_CFUNC_DEF("isArrayBuffer", 1, workerlet_is_array_buffer),
+        TJS_CFUNC_DEF("isImmutableArrayBuffer", 1, workerlet_is_immutable_array_buffer),
         TJS_CFUNC_DEF("detachArrayBuffer", 1, workerlet_detach_array_buffer),
         TJS_CFUNC_DEF("legacyDecode", 3, workerlet_legacy_decode),
     };

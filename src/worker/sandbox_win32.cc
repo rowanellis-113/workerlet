@@ -256,7 +256,21 @@ bool win32_apply_worker_sandbox(const SandboxConfig& config, uint32_t* features,
         return true;
     }
 
-    // Verify all explicit Binding fs_write targets carry Low Mandatory Label.
+    // Verify all explicit read capability grants exist without symlink or
+    // reparse-point redirection anywhere in their ancestor chain.
+    for (size_t i = 0; i < config.read_only_paths.size(); ++i) {
+        if (!win32_sandbox::target_has_no_reparse_ancestors(config.read_only_paths[i], error)) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < config.binding_read_paths.size(); ++i) {
+        if (!win32_sandbox::target_has_no_reparse_ancestors(config.binding_read_paths[i], error)) {
+            return false;
+        }
+    }
+
+    // Verify all explicit Binding fs_write targets carry Low Mandatory Label
+    // and contain no symlink or reparse-point ancestors.
     for (size_t i = 0; i < config.binding_write_paths.size(); ++i) {
         if (!win32_sandbox::target_allows_low_integrity_write(config.binding_write_paths[i],
                                                               error)) {

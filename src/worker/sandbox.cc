@@ -1126,6 +1126,12 @@ bool install_seccomp(const SandboxConfig& config, std::string* error) {
 #ifdef __NR_flock
         WORKERLET_PROFILE_ALLOW_SYSCALL(flock);
 #endif
+#ifdef __NR_fchown
+        WORKERLET_PROFILE_ALLOW_SYSCALL(fchown);
+#endif
+#ifdef __NR_fchown32
+        WORKERLET_PROFILE_ALLOW_SYSCALL(fchown32);
+#endif
     }
 #undef WORKERLET_PROFILE_ALLOW_SYSCALL
 

@@ -333,6 +333,7 @@ function startHost(hostBin, workerBin, appDir, extraArgs = [], { waitForReady = 
       '127.0.0.1:0',
       '--ready-fd',
       '1',
+      ...(extraArgs.includes('--strict-sandbox') ? [] : ['--strict-sandbox', 'on']),
       ...extraArgs,
     ];
     const child = spawn(hostBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });

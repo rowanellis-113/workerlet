@@ -539,6 +539,8 @@ export default {
   );
 
   const { child, port, getStderr } = await startHost(hostBin, workerBin, appDir, [
+    '--strict-sandbox',
+    'on',
     '--bindings-dir',
     bindingsDir,
   ]);
@@ -826,7 +828,10 @@ export default {
 `,
   );
 
-  const { child, port, getStderr } = await startHost(hostBin, workerBin, appDir);
+  const { child, port, getStderr } = await startHost(hostBin, workerBin, appDir, [
+    '--strict-sandbox',
+    'on',
+  ]);
   try {
     const res = await httpGet(port, '/');
     assert.equal(res.status, 200, `${res.body}\n${getStderr()}`);

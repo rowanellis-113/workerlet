@@ -1309,6 +1309,7 @@ void test_worker_snapshot_abort_buffered_and_checkpointed(const std::string& wor
     workerlet_worker_config cfg = {};
     require(workerlet_worker_config_init(&cfg) == WORKERLET_OK, "init cfg");
     cfg.worker_path = worker_bin.c_str();
+    cfg.strict_sandbox = 1;
     cfg.request_timeout_ms = 10000;
 
     workerlet::inspector::LaunchConfig launch;

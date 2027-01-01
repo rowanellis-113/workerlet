@@ -1976,9 +1976,9 @@ bool WorkerRuntime::try_send_terminal(uint64_t id, ResponseState& state,
         return false;
     }
     frame.payload.assign(terminal.message.begin(), terminal.message.begin() + size);
-    const bool emit_inspector_terminated = terminal.debugger_terminated && inspector_enabled_ &&
-                                           ready_sent_ && !shutting_down_ &&
-                                           !inspector_shutdown_prepared_;
+    const bool emit_inspector_terminated = terminal.debugger_terminated &&
+                                           inspector_.is_enabled() && ready_sent_ &&
+                                           !shutting_down_ && !inspector_.is_shutdown_prepared();
     std::vector<uint8_t> inspector_terminated_payload;
     if (emit_inspector_terminated) {
         workerlet::protocol::InspectorControlPayload ctrl;

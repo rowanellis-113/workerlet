@@ -1502,7 +1502,7 @@ uint32_t compute_expected_sandbox_features(bool strict_sandbox, uint32_t require
                                            uint64_t process_memory_limit, bool has_cgroup_path,
                                            bool inspector_enabled) {
 #if defined(_WIN32)
-#if defined(WORKERLET_ASAN_BUILD)
+#if defined(WORKERLET_ASAN_BUILD) || defined(WORKERLET_SANITIZER_SANDBOX)
     (void)process_memory_limit;
     const uint32_t resource_features = 0u;
 #else

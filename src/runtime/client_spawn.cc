@@ -775,7 +775,9 @@ workerlet_result spawn_worker_internal(const workerlet_worker_config* input,
                     for (uint32_t ri = 0; ri < config.capability_policy->rule_count; ++ri) {
                         const workerlet_permission_rule& r = config.capability_policy->rules[ri];
                         if (r.action == WORKERLET_PERMISSION_ALLOW &&
-                            r.permission == WORKERLET_PERMISSION_READ && r.resource != NULL &&
+                            (r.permission == WORKERLET_PERMISSION_READ ||
+                             r.permission == WORKERLET_PERMISSION_WRITE) &&
+                            r.resource != NULL &&
                             workerlet::win32_sandbox::path_requires_current_user_read(
                                 std::string(r.resource))) {
                             token_opts.keep_current_user = true;

@@ -227,7 +227,8 @@ if(WORKERLET_BUILD_WORKER)
         SQLITE_DEFAULT_CACHE_SIZE=-16000)
     set_property(TARGET sqlite3 PROPERTY COMPILE_DEFINITIONS
         ${WORKERLET_SQLITE_DEFINES} SQLITE_DEFAULT_CACHE_SIZE=-2000
-        SQLITE_MEMDB_DEFAULT_MAXSIZE=16777216)
+        SQLITE_MEMDB_DEFAULT_MAXSIZE=16777216
+        SQLITE_TEMP_STORE=3)
     set(WORKERLET_VEC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor/sqlite-vec")
     target_sources(sqlite3 PRIVATE "${WORKERLET_VEC_DIR}/sqlite-vec.c")
     set_property(SOURCE "${WORKERLET_VEC_DIR}/sqlite-vec.c" TARGET_DIRECTORY sqlite3
@@ -569,10 +570,19 @@ if(WORKERLET_BUILD_WORKER)
         src/worker/sandbox.cc
         src/worker/sandbox_darwin.cc
         src/worker/sandbox_win32.cc
-        src/worker/worker_main.cc
-        src/worker/worker_binding_rpc.cc
+        src/worker/worker_binding_calls.cc
+        src/worker/worker_binding_clone_streams.cc
+        src/worker/worker_binding_loader.cc
+        src/worker/worker_binding_rpc_internal.h
+        src/worker/worker_builtin_modules.cc
+        src/worker/worker_builtin_modules.h
         src/worker/worker_channels.cc
+        src/worker/worker_inspector.cc
+        src/worker/worker_inspector.h
         src/worker/worker_lifecycle_reclaim.cc
+        src/worker/worker_main.cc
+        src/worker/worker_policy_gates.cc
+        src/worker/worker_policy_gates.h
         src/worker/worker_runtime.cc
         src/worker/worker_runtime_internal.h
         src/worker/worker_stream_pump.cc

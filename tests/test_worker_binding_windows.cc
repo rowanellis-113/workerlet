@@ -174,6 +174,7 @@ int main(int argc, char** argv) {
     workerlet_worker_config config;
     workerlet_worker_config_init(&config);
     config.worker_path = worker_path.c_str();
+    config.strict_sandbox = 1;
 
     workerlet_worker* worker = NULL;
     require_result(workerlet_worker_spawn_ex(&config, NULL, &worker), "spawn worker");

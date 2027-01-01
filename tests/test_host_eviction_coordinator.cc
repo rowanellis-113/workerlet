@@ -1978,7 +1978,10 @@ void run_real_strict_sandbox_memory_sampler(const std::string& worker_path) {
 
     TenancyConfig hard_tenancy;
     hard_tenancy.configured = true;
-    hard_tenancy.overrides["noisy"].hard_memory_bytes = b_noisy_rem;
+    // Leave a 4 MiB margin below the live sampled RSS so minor OS page-reclaim
+    // jitter between samples cannot drop the worker beneath its own hard cap.
+    hard_tenancy.overrides["noisy"].hard_memory_bytes =
+        b_noisy_rem > 4ULL * kMiB ? b_noisy_rem - 4ULL * kMiB : b_noisy_rem / 2U;
     GlobalEvictionCoordinator tenant_hard_coord(setup_mem, hard_tenancy, &ledger, &sampler,
                                                 &metrics);
     tenant_hard_coord.register_pool(quiet_pool);
@@ -1997,7 +2000,9 @@ void run_real_strict_sandbox_memory_sampler(const std::string& worker_path) {
 
     MemoryBudgetConfig tight_budget;
     tight_budget.configured = true;
-    tight_budget.limit_bytes = b_quiet + b_noisy_rem;
+    const std::uint64_t combined_rss = b_quiet + b_noisy_rem;
+    tight_budget.limit_bytes =
+        combined_rss > 4ULL * kMiB ? combined_rss - 4ULL * kMiB : combined_rss / 2U;
     tight_budget.high_watermark_percent = 80;
     tight_budget.low_watermark_percent = 60;
     tight_budget.min_residency_ms = 0;

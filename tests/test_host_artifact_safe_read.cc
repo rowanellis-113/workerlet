@@ -1,35 +1,22 @@
 // Frozen RED: host_artifact_safe_read (M1D).
 //
-// Covers the deployment-input safe-read boundary:
+// Covers the deployment-input safe-read boundary across Linux, macOS, and Windows:
 //   - a legal source-only version reads fully with identity;
 //   - a legal trusted-bytecode version (all three files) reads fully;
-//   - symlink, FIFO, device, socket, directory and hostile paths reject;
+//   - symlink / directory junction, FIFO (POSIX), socket, directory, and hostile
+//     paths (including NTFS ADS `:stream`, backslash, DOS device names, embedded
+//     NUL in workerlet.json entry) reject;
 //   - over-limit files reject;
-//   - an in-place replacement / mid-read truncation fails as an identity
-//     change;
+//   - an in-place replacement / mid-read truncation fails as an identity change;
 //   - a partial bytecode triple (bundle.qjsb without the attestation or
 //     signature) rejects all-or-none;
+//   - weak non-owner write DACL and case-alias mismatch reject on Windows;
 //   - error messages never contain file content.
+
+#include "host_win32_test_fs.h"
 
 #include "host/artifact_safe_read.h"
 #include "host/managed_fs.h"
-
-#include <fcntl.h>
-#if defined(_WIN32)
-#include "common/win32_compat.h"
-#else
-#include <sys/socket.h>
-#endif
-#if !defined(_WIN32)
-#include <sys/stat.h>
-#endif
-#include <sys/types.h>
-#if !defined(_WIN32)
-#include <sys/un.h>
-#endif
-#if !defined(_WIN32)
-#include <unistd.h>
-#endif
 
 #include <atomic>
 #include <chrono>
@@ -44,7 +31,7 @@
 
 namespace {
 
-void fail(const std::string& message) {
+[[noreturn]] void fail(const std::string& message) {
     std::cerr << "FAIL: " << message << std::endl;
     std::exit(1);
 }
@@ -58,14 +45,8 @@ void require(bool condition, const std::string& message) {
 void write_file_in(const std::string& root, const std::string& rel_path,
                    const std::string& content) {
     const std::string full = root + "/" + rel_path;
-    const int fd = open(full.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0) {
-        fail("cannot create fixture file: " + rel_path);
-    }
-    const bool ok = content.empty() || write(fd, content.data(), content.size()) ==
-                                           static_cast<ssize_t>(content.size());
-    close(fd);
-    require(ok, "cannot write fixture file");
+    require(workerlet::test_fs::write_file_owner_only(full, content),
+            "cannot write fixture file: " + rel_path);
 }
 
 struct Fixture {
@@ -80,24 +61,18 @@ struct Fixture {
 
     ~Fixture() {
         root_dir.reset();
-        if (!root.empty()) {
-            std::error_code ec;
-            std::filesystem::remove_all(root, ec);
-        }
+        workerlet::test_fs::remove_tree_best_effort(root);
     }
 };
 
 Fixture make_fixture(const char* app, const char* version) {
     Fixture fixture;
-    fixture.root = "/tmp/workerlet-safe-read-XXXXXX";
-    char* dir = mkdtemp(&fixture.root[0]);
-    require(dir != nullptr, "cannot create fixture root");
-    fixture.root = dir;
-    require(chmod(fixture.root.c_str(), 0700) == 0, "cannot chmod fixture root");
+    fixture.root = workerlet::test_fs::create_secure_temp_dir("wl-sr");
+    require(!fixture.root.empty(), "cannot create fixture root");
     const std::string app_dir = fixture.root + "/" + app;
-    require(mkdir(app_dir.c_str(), 0700) == 0, "cannot create app dir");
+    require(workerlet::test_fs::mkdir_owner_only(app_dir), "cannot create app dir");
     const std::string version_dir = app_dir + "/" + version;
-    require(mkdir(version_dir.c_str(), 0700) == 0, "cannot create version dir");
+    require(workerlet::test_fs::mkdir_owner_only(version_dir), "cannot create version dir");
     std::string open_err;
     require(
         workerlet::host::ManagedDir::open_verified_root(fixture.root, &fixture.root_dir, &open_err),
@@ -108,13 +83,20 @@ Fixture make_fixture(const char* app, const char* version) {
 void require_error_code(workerlet::host::SafeReadErrorCode code,
                         workerlet::host::SafeReadErrorCode expected, const char* label) {
     if (code != expected) {
-        fail(std::string(label) + ": unexpected error code");
+        fail(std::string(label) + ": unexpected error code " +
+             std::to_string(static_cast<int>(code)) + " (expected " +
+             std::to_string(static_cast<int>(expected)) + ")");
     }
 }
 
 } // namespace
 
 int main() {
+#if defined(_WIN32)
+    require(workerlet::win32::ensure_winsock(), "cannot initialize Winsock");
+    workerlet::win32::set_binary_file_defaults();
+#endif
+
     using workerlet::host::SafeReadErrorCode;
     using workerlet::host::safe_read_regular_file_dir;
     using workerlet::host::safe_read_version_artifacts_dir;
@@ -156,21 +138,31 @@ int main() {
                 "bytecode triple content wrong");
     }
 
-    // 3. Symlink in the tree rejects.
+    // 3. Symlink (POSIX) / Directory Junction (Windows) in the tree rejects.
     {
         Fixture fixture = make_fixture("orders", "v3");
         const std::string vdir = "orders/v3";
         write_file_in(fixture.root, vdir + "/workerlet.json", "{}");
         write_file_in(fixture.root, vdir + "/bundle.mjs", "x");
+#if defined(_WIN32)
+        const std::string target_dir = fixture.root + "/junc-target";
+        require(workerlet::test_fs::mkdir_owner_only(target_dir), "cannot create junction target");
+        require(workerlet::test_fs::create_win32_directory_junction(
+                    fixture.root + "/" + vdir + "/bundle.qjsb", target_dir),
+                "cannot create directory junction fixture");
+#else
         require(symlink("bundle.mjs", (fixture.root + "/" + vdir + "/bundle.qjsb").c_str()) == 0,
                 "cannot create symlink fixture");
+#endif
         write_file_in(fixture.root, vdir + "/bytecode.json", "{}");
         write_file_in(fixture.root, vdir + "/bytecode.sig", "s");
         const workerlet::host::SafeReadResult result = safe_read_version_artifacts_dir(
             fixture.root_dir, "orders", "v3", workerlet::host::kMaxVersionArtifactTotalBytes);
-        require_error_code(result.code, SafeReadErrorCode::kNotRegularFile, "symlink artifact");
+        require_error_code(result.code, SafeReadErrorCode::kNotRegularFile,
+                           "symlink/junction artifact");
     }
 
+#if !defined(_WIN32)
     // 4. FIFO rejects without blocking (O_NONBLOCK).
     {
         Fixture fixture = make_fixture("orders", "v4");
@@ -182,13 +174,18 @@ int main() {
             fixture.root_dir, "orders", "v4", workerlet::host::kMaxVersionArtifactTotalBytes);
         require_error_code(result.code, SafeReadErrorCode::kNotRegularFile, "FIFO artifact");
     }
+#endif
 
-    // 5. Socket rejects.
+    // 5. Socket rejects (POSIX AF_UNIX and Windows IO_REPARSE_TAG_AF_UNIX).
     {
         Fixture fixture = make_fixture("orders", "v5");
         const std::string vdir = "orders/v5";
         write_file_in(fixture.root, vdir + "/workerlet.json", "{}");
         const std::string socket_path = fixture.root + "/" + vdir + "/bundle.mjs";
+#if defined(_WIN32)
+        require(workerlet::test_fs::create_win32_af_unix_socket_file(socket_path),
+                "cannot bind Win32 AF_UNIX socket fixture");
+#else
         const int socket_fd = socket(AF_UNIX, SOCK_STREAM, 0);
         require(socket_fd >= 0, "cannot create socket");
         struct sockaddr_un address = {};
@@ -197,6 +194,7 @@ int main() {
         require(bind(socket_fd, reinterpret_cast<struct sockaddr*>(&address), sizeof(address)) == 0,
                 "cannot bind socket fixture");
         close(socket_fd);
+#endif
         const workerlet::host::SafeReadResult result = safe_read_version_artifacts_dir(
             fixture.root_dir, "orders", "v5", workerlet::host::kMaxVersionArtifactTotalBytes);
         require_error_code(result.code, SafeReadErrorCode::kNotRegularFile, "socket artifact");
@@ -207,7 +205,7 @@ int main() {
         Fixture fixture = make_fixture("orders", "v6");
         const std::string vdir = "orders/v6";
         write_file_in(fixture.root, vdir + "/workerlet.json", "{}");
-        require(mkdir((fixture.root + "/" + vdir + "/bundle.mjs").c_str(), 0700) == 0,
+        require(workerlet::test_fs::mkdir_owner_only(fixture.root + "/" + vdir + "/bundle.mjs"),
                 "cannot create directory fixture");
         const workerlet::host::SafeReadResult result = safe_read_version_artifacts_dir(
             fixture.root_dir, "orders", "v6", workerlet::host::kMaxVersionArtifactTotalBytes);
@@ -227,18 +225,26 @@ int main() {
         require_error_code(result.code, SafeReadErrorCode::kOverLimit, "over-limit artifact");
     }
 
-    // 8. Hostile paths reject.
+    // 8. Hostile paths reject (traversal, ADS `:stream`, backslash, DOS device, NUL entry).
     {
         Fixture fixture = make_fixture("orders", "v8");
         const std::string vdir = "orders/v8";
         write_file_in(fixture.root, vdir + "/workerlet.json", "{}");
         write_file_in(fixture.root, vdir + "/bundle.mjs", "x");
         for (const char* bad : {"orders/v8/../v8/workerlet.json", "/orders/v8/workerlet.json",
-                                "orders//v8/workerlet.json", "orders/v8/./workerlet.json"}) {
+                                "orders//v8/workerlet.json", "orders/v8/./workerlet.json",
+                                "orders/v8/bundle.mjs:hidden", "orders\\v8\\bundle.mjs",
+                                "orders/v8/CON", "orders/v8/bundle.mjs."}) {
             const workerlet::host::SafeReadResult result = safe_read_regular_file_dir(
                 fixture.root_dir, bad, workerlet::host::kMaxArtifactFileBytes);
             require_error_code(result.code, SafeReadErrorCode::kInvalidPath, "hostile path");
         }
+        // Embedded NUL inside workerlet.json "entry" must never be silently truncated.
+        write_file_in(fixture.root, vdir + "/workerlet.json",
+                      "{\"entry\":\"bundle.mjs\\u0000ignored\"}");
+        const workerlet::host::SafeReadResult nul_entry = safe_read_version_artifacts_dir(
+            fixture.root_dir, "orders", "v8", workerlet::host::kMaxVersionArtifactTotalBytes);
+        require_error_code(nul_entry.code, SafeReadErrorCode::kInvalidPath, "embedded NUL entry");
     }
 
     // 9. Partial bytecode triple rejects (all-or-none).
@@ -248,7 +254,6 @@ int main() {
         write_file_in(fixture.root, vdir + "/workerlet.json", "{}");
         write_file_in(fixture.root, vdir + "/bundle.mjs", "x");
         write_file_in(fixture.root, vdir + "/bundle.qjsb", "bc");
-        // bytecode.json and bytecode.sig absent.
         const workerlet::host::SafeReadResult result = safe_read_version_artifacts_dir(
             fixture.root_dir, "orders", "v9", workerlet::host::kMaxVersionArtifactTotalBytes);
         require_error_code(result.code, SafeReadErrorCode::kMissingFile, "partial bytecode triple");
@@ -320,6 +325,10 @@ int main() {
         write_file_in(fixture.root, vdir + "/workerlet.json", "{}");
         write_file_in(fixture.root, vdir + "/bundle.mjs", big_fill);
         const std::string path = fixture.root + "/" + vdir + "/bundle.mjs";
+#if defined(_WIN32)
+        std::wstring wide_path;
+        require(workerlet::win32::utf8_to_wide(path, &wide_path), "cannot widen path");
+#endif
         constexpr int kTruncatorCount = 6;
         std::atomic<int> truncators_ready{0};
         std::atomic<bool> reader_done{false};
@@ -328,14 +337,34 @@ int main() {
         std::vector<std::thread> truncators;
         for (int t = 0; t < kTruncatorCount; ++t) {
             truncators.emplace_back([&, t]() {
-                truncators_ready.fetch_add(1, std::memory_order_relaxed);
-                while (!start.load()) {
-                    std::this_thread::yield();
+#if defined(_WIN32)
+                const HANDLE h =
+                    CreateFileW(wide_path.c_str(), FILE_WRITE_DATA,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (h == INVALID_HANDLE_VALUE) {
+                    std::exit(2);
                 }
+                const auto toggle = [&]() {
+                    FILE_END_OF_FILE_INFO eof_small = {};
+                    eof_small.EndOfFile.QuadPart = static_cast<LONGLONG>(big);
+                    FILE_END_OF_FILE_INFO eof_large = {};
+                    eof_large.EndOfFile.QuadPart = static_cast<LONGLONG>(big + 4096U);
+                    return SetFileInformationByHandle(h, FileEndOfFileInfo, &eof_small,
+                                                      sizeof(eof_small)) != 0 &&
+                           SetFileInformationByHandle(h, FileEndOfFileInfo, &eof_large,
+                                                      sizeof(eof_large)) != 0;
+                };
+#else
                 const auto toggle = [&]() {
                     return truncate(path.c_str(), static_cast<off_t>(big)) == 0 &&
                            truncate(path.c_str(), static_cast<off_t>(big + 4096)) == 0;
                 };
+#endif
+                truncators_ready.fetch_add(1, std::memory_order_relaxed);
+                while (!start.load()) {
+                    std::this_thread::yield();
+                }
                 if (!toggle()) {
                     std::exit(2);
                 }
@@ -347,6 +376,9 @@ int main() {
                         std::exit(2);
                     }
                 }
+#if defined(_WIN32)
+                CloseHandle(h);
+#endif
             });
         }
         while (truncators_ready.load(std::memory_order_relaxed) < kTruncatorCount) {
@@ -374,13 +406,52 @@ int main() {
         const std::string secret_content = "super-secret-canary-4711";
         write_file_in(fixture.root, vdir + "/workerlet.json",
                       "{\"canary\":\"" + secret_content + "\"}");
+#if defined(_WIN32)
+        require(workerlet::test_fs::create_win32_af_unix_socket_file(fixture.root + "/" + vdir +
+                                                                     "/bundle.mjs"),
+                "cannot create socket fixture");
+#else
         require(mkfifo((fixture.root + "/" + vdir + "/bundle.mjs").c_str(), 0600) == 0,
                 "cannot create FIFO fixture");
+#endif
         const workerlet::host::SafeReadResult result = safe_read_version_artifacts_dir(
             fixture.root_dir, "orders", "v11", workerlet::host::kMaxVersionArtifactTotalBytes);
+        require_error_code(result.code, SafeReadErrorCode::kNotRegularFile, "canary rejection");
         require(result.message.find(secret_content) == std::string::npos,
                 "error message leaked file content");
     }
+
+#if defined(_WIN32)
+    // 12. Windows-specific NTFS security: weak Authenticated Users write DACL,
+    // case-alias mismatch, and ADS entry in workerlet.json.
+    {
+        Fixture fixture = make_fixture("orders", "v12");
+        const std::string vdir = "orders/v12";
+        write_file_in(fixture.root, vdir + "/workerlet.json", "{}");
+        write_file_in(fixture.root, vdir + "/bundle.mjs", "export default {};");
+
+        // Case-alias mismatch on case-insensitive NTFS must reject as kMissingFile.
+        const workerlet::host::SafeReadResult wrong_case = safe_read_regular_file_dir(
+            fixture.root_dir, vdir + "/BUNDLE.MJS", workerlet::host::kMaxArtifactFileBytes);
+        require_error_code(wrong_case.code, SafeReadErrorCode::kMissingFile, "case-alias mismatch");
+
+        // NTFS ADS via workerlet.json "entry" must reject as kInvalidPath.
+        write_file_in(fixture.root, vdir + "/workerlet.json", "{\"entry\":\"bundle.mjs:hidden\"}");
+        const workerlet::host::SafeReadResult ads_entry = safe_read_version_artifacts_dir(
+            fixture.root_dir, "orders", "v12", workerlet::host::kMaxVersionArtifactTotalBytes);
+        require_error_code(ads_entry.code, SafeReadErrorCode::kInvalidPath, "NTFS ADS entry");
+
+        // Weak Authenticated Users write DACL must reject as kIoError.
+        write_file_in(fixture.root, vdir + "/workerlet.json", "{}");
+        require(workerlet::test_fs::grant_win32_well_known_sid_on_path(
+                    fixture.root + "/" + vdir + "/bundle.mjs", WinAuthenticatedUserSid,
+                    FILE_WRITE_DATA),
+                "cannot weaken bundle DACL");
+        const workerlet::host::SafeReadResult weak_dacl = safe_read_version_artifacts_dir(
+            fixture.root_dir, "orders", "v12", workerlet::host::kMaxVersionArtifactTotalBytes);
+        require_error_code(weak_dacl.code, SafeReadErrorCode::kIoError, "weak write DACL");
+    }
+#endif
 
     std::cout << "PASS" << std::endl;
     return 0;

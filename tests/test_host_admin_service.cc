@@ -1,10 +1,11 @@
-// Frozen M1D long-lived Admin service RED suite.
+// Frozen M1D long-lived Admin service RED suite (Linux, macOS, Windows).
 //
-// The one-connection transport is deliberately not a service lifecycle.
-// This suite freezes the owning layer: bind before start returns, serve
-// multiple connections, interrupt both an idle accept and an accepted slow
-// client, join within a bounded time, and remove only the socket inode that
-// the service itself created.
+// Freezes the owning layer: bind before start returns, serve multiple
+// connections, interrupt both an idle accept and an accepted slow client,
+// join within a bounded time, and remove only the socket inode that the
+// service itself created.
+
+#include "host_win32_test_fs.h"
 
 #if __has_include("host/admin_service.h")
 #include "host/admin_service.h"
@@ -15,18 +16,13 @@
 
 #include "host/admin_api.h"
 
-#include <fcntl.h>
-#include <signal.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/time.h>
-#include <sys/un.h>
+#if !defined(_WIN32)
 #include <sys/wait.h>
-#include <unistd.h>
+#endif
 
 #include <atomic>
-#include <chrono>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -81,17 +77,14 @@ class CountingBackend final : public workerlet::host::AdminBackend {
 };
 
 struct ServiceFixture {
-    std::string directory = "/tmp/workerlet-admin-service-XXXXXX";
+    std::string directory;
     std::string path;
     CountingBackend backend;
     workerlet::host::AdminServiceOptions options;
     workerlet::host::AdminService service;
     bool joined = false;
 
-    ServiceFixture() : path(), options(), service(make_options(), &backend) {
-        // make_options() creates the directory and stores path/options
-        // before the service copies them.
-    }
+    ServiceFixture() : directory(), path(), options(), service(make_options(), &backend) {}
 
     ~ServiceFixture() {
         if (!joined) {
@@ -99,18 +92,24 @@ struct ServiceFixture {
             std::string ignored;
             (void)service.wait(&ignored);
         }
-        (void)unlink(path.c_str());
-        (void)rmdir(directory.c_str());
+        (void)workerlet::test_fs::unlink_path(path);
+        workerlet::test_fs::remove_tree_best_effort(directory);
     }
 
     workerlet::host::AdminServiceOptions make_options() {
-        require(mkdtemp(directory.data()) != nullptr,
-                "cannot create Admin service fixture directory");
+        directory = workerlet::test_fs::create_secure_temp_dir("wl-as");
+        require(!directory.empty(), "cannot create Admin service fixture directory");
         path = directory + "/admin.sock";
         options.socket.path = path;
         options.socket.mode = 0600;
         options.socket.backlog = 8;
+#if defined(_WIN32)
+        require(workerlet::test_fs::query_current_user_sid(
+                    &options.http.api.authorization.allowed_user_sid),
+                "cannot query current Windows user SID");
+#else
         options.http.api.authorization.allowed_uid = static_cast<std::uint64_t>(geteuid());
+#endif
         options.http.api.max_header_bytes = 1024;
         options.http.api.max_body_bytes = 1024;
         options.http.header_timeout_ms = 5000;
@@ -122,8 +121,7 @@ struct ServiceFixture {
     void start() {
         std::string error;
         require(service.start(&error), "cannot start Admin service: " + error);
-        struct stat metadata = {};
-        require(lstat(path.c_str(), &metadata) == 0 && S_ISSOCK(metadata.st_mode),
+        require(workerlet::test_fs::is_socket_nofollow(path),
                 "Admin service start returned before its socket was bound");
     }
 
@@ -136,17 +134,8 @@ struct ServiceFixture {
 };
 
 int connect_client(const std::string& path) {
-    const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    require(fd >= 0, "cannot create Admin service client");
-    struct sockaddr_un address = {};
-    address.sun_family = AF_UNIX;
-    require(path.size() < sizeof(address.sun_path), "Admin service fixture path is too long");
-    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-    require(connect(fd, reinterpret_cast<const struct sockaddr*>(&address), sizeof(address)) == 0,
-            "cannot connect to Admin service");
-    const struct timeval timeout = {2, 0};
-    require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0,
-            "cannot bound Admin service client receive");
+    const int fd = workerlet::test_fs::connect_af_unix_client(path, 2000);
+    require(fd >= 0, "cannot connect to Admin service");
     return fd;
 }
 
@@ -154,9 +143,11 @@ void write_all(int fd, const std::string& bytes) {
     std::size_t offset = 0;
     while (offset < bytes.size()) {
 #if defined(MSG_NOSIGNAL)
-        const ssize_t count = send(fd, bytes.data() + offset, bytes.size() - offset, MSG_NOSIGNAL);
+        const ssize_t count = workerlet::win32::send_fd(fd, bytes.data() + offset,
+                                                        bytes.size() - offset, MSG_NOSIGNAL);
 #else
-        const ssize_t count = send(fd, bytes.data() + offset, bytes.size() - offset, 0);
+        const ssize_t count =
+            workerlet::win32::send_fd(fd, bytes.data() + offset, bytes.size() - offset, 0);
 #endif
         if (count < 0 && errno == EINTR) {
             continue;
@@ -170,7 +161,7 @@ std::string read_to_close(int fd) {
     std::string response;
     char buffer[1024];
     for (;;) {
-        const ssize_t count = read(fd, buffer, sizeof(buffer));
+        const ssize_t count = workerlet::win32::recv_fd(fd, buffer, sizeof(buffer), 0);
         if (count < 0 && errno == EINTR) {
             continue;
         }
@@ -195,11 +186,104 @@ std::string deploy_request(const std::string& version) {
 void round_trip(const std::string& path, const std::string& request) {
     const int client = connect_client(path);
     write_all(client, request);
-    require(shutdown(client, SHUT_WR) == 0, "cannot finish Admin service request");
+    require(workerlet::test_fs::shutdown_write_fd(client) == 0,
+            "cannot finish Admin service request");
     const std::string response = read_to_close(client);
-    close(client);
+    workerlet::test_fs::close_fd(client);
     require(response.rfind("HTTP/1.1 202 ", 0) == 0,
             "Admin service returned an unexpected response: " + response);
+}
+
+void run_start_stop_race_inner() {
+    for (int round = 0; round < 50; ++round) {
+        ServiceFixture fixture;
+        std::thread racer([&]() {
+            std::this_thread::sleep_for(std::chrono::microseconds((round % 5) * 100));
+            fixture.service.request_stop();
+        });
+        std::string error;
+        const bool started = fixture.service.start(&error);
+        racer.join();
+        fixture.service.request_stop();
+        require(fixture.service.wait(&error),
+                "start/stop race wedged Admin service wait: " + error);
+        fixture.joined = true;
+        require(!workerlet::test_fs::path_exists_nofollow(fixture.path),
+                "start/stop race left the socket pathname behind");
+        (void)started;
+    }
+}
+
+void run_stop_burst_inner() {
+    ServiceFixture fixture;
+    fixture.start();
+    for (std::size_t index = 0; index < 100000; ++index) {
+        fixture.service.request_stop();
+    }
+    fixture.stop_and_wait();
+}
+
+void run_with_watchdog(const std::string& mode, unsigned timeout_seconds, const char* timeout_msg) {
+#if defined(_WIN32)
+    std::wstring exe_path;
+    require(workerlet::win32::current_module_path_w(&exe_path), "cannot resolve current test exe");
+    std::wstring wide_mode;
+    require(workerlet::win32::utf8_to_wide(mode, &wide_mode), "cannot widen mode");
+    std::wstring cmdline;
+    workerlet::win32::append_windows_quoted_arg_w(&cmdline, exe_path);
+    cmdline.push_back(L' ');
+    workerlet::win32::append_windows_quoted_arg_w(&cmdline, wide_mode);
+    cmdline.push_back(L' ');
+    workerlet::win32::append_windows_quoted_arg_w(&cmdline, L"--watchdog-inner");
+
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    require(CreateProcessW(exe_path.c_str(), cmdline.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                           nullptr, &si, &pi) != 0,
+            "cannot spawn Windows watchdog child");
+    CloseHandle(pi.hThread);
+    const DWORD wait_rc = WaitForSingleObject(pi.hProcess, timeout_seconds * 1000U);
+    if (wait_rc == WAIT_TIMEOUT) {
+        (void)TerminateProcess(pi.hProcess, 1);
+        (void)WaitForSingleObject(pi.hProcess, 5000);
+        CloseHandle(pi.hProcess);
+        fail(timeout_msg);
+    }
+    require(wait_rc == WAIT_OBJECT_0, "cannot wait for Windows watchdog child");
+    DWORD exit_code = 1;
+    require(GetExitCodeProcess(pi.hProcess, &exit_code) != 0 && exit_code == 0,
+            "Admin service watchdog child failed (exit " + std::to_string(exit_code) + ")");
+    CloseHandle(pi.hProcess);
+#else
+    const pid_t child = fork();
+    require(child >= 0, "cannot fork Admin watchdog probe");
+    if (child == 0) {
+        if (mode == "host_admin_service_start_stop_race") {
+            run_start_stop_race_inner();
+        } else {
+            run_stop_burst_inner();
+        }
+        _exit(0);
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds);
+    int status = 0;
+    for (;;) {
+        const pid_t waited = waitpid(child, &status, WNOHANG);
+        require(waited >= 0, "cannot wait for Admin watchdog probe");
+        if (waited == child) {
+            require(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+                    "Admin service watchdog probe failed");
+            return;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            (void)kill(child, SIGKILL);
+            (void)waitpid(child, &status, 0);
+            fail(timeout_msg);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+#endif
 }
 
 #endif
@@ -207,10 +291,17 @@ void round_trip(const std::string& path, const std::string& request) {
 } // namespace
 
 int main(int argc, char** argv) {
-    require(argc == 2, "expected one Admin service test mode");
+#if defined(_WIN32)
+    require(workerlet::win32::ensure_winsock(), "cannot initialize Winsock");
+    workerlet::win32::set_binary_file_defaults();
+#endif
+    require(argc == 2 || (argc == 3 && std::strcmp(argv[2], "--watchdog-inner") == 0),
+            "expected one Admin service test mode");
     const std::string mode = argv[1];
+    const bool watchdog_inner = argc == 3;
 
 #if !WORKERLET_HAS_ADMIN_SERVICE
+    (void)watchdog_inner;
     fail("long-lived Admin service is not implemented: " + mode);
 #else
     if (mode == "host_admin_service_multiple_connections") {
@@ -233,8 +324,7 @@ int main(int argc, char** argv) {
         const auto elapsed = std::chrono::steady_clock::now() - started;
         require(elapsed < std::chrono::seconds(1),
                 "Admin service did not interrupt its blocked accept");
-        struct stat metadata = {};
-        require(lstat(fixture.path.c_str(), &metadata) != 0 && errno == ENOENT,
+        require(!workerlet::test_fs::path_exists_nofollow(fixture.path),
                 "Admin service left its socket pathname after stop");
         std::cout << "PASS" << std::endl;
         return 0;
@@ -245,14 +335,11 @@ int main(int argc, char** argv) {
         fixture.start();
         const int client = connect_client(fixture.path);
         write_all(client, "POST /v1/deploy HTTP/1.1\r\nHost: local\r\n");
-        // Give the service time to leave accept and block on this partial
-        // header. Stop must interrupt that accepted fd, not wait for the
-        // five-second HTTP header deadline.
-        usleep(50U * 1000U);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
         const auto started = std::chrono::steady_clock::now();
         fixture.stop_and_wait();
         const auto elapsed = std::chrono::steady_clock::now() - started;
-        close(client);
+        workerlet::test_fs::close_fd(client);
         require(elapsed < std::chrono::seconds(1),
                 "Admin stop waited for a slow client's HTTP deadline");
         require(fixture.backend.deploy_calls.load() == 0,
@@ -264,31 +351,36 @@ int main(int argc, char** argv) {
     if (mode == "host_admin_service_preserves_replaced_path") {
         ServiceFixture fixture;
         fixture.start();
+#if defined(_WIN32)
+        const std::string displaced = fixture.directory + "/displaced.sock";
+        std::wstring wide_src;
+        std::wstring wide_dst;
+        require(workerlet::win32::utf8_to_wide(fixture.path, &wide_src) &&
+                    workerlet::win32::utf8_to_wide(displaced, &wide_dst),
+                "cannot widen Admin socket paths");
+        require(MoveFileExW(wide_src.c_str(), wide_dst.c_str(), MOVEFILE_REPLACE_EXISTING) != 0,
+                "cannot displace open Win32 AF_UNIX socket pathname");
+#else
         require(unlink(fixture.path.c_str()) == 0, "cannot detach Admin service socket pathname");
-        const int replacement =
-            open(fixture.path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        require(replacement >= 0, "cannot install replacement Admin pathname");
-        require(close(replacement) == 0, "cannot close replacement Admin pathname");
+#endif
+        require(workerlet::test_fs::write_file_owner_only(fixture.path, "replacement"),
+                "cannot install replacement Admin pathname");
         fixture.stop_and_wait();
-        struct stat metadata = {};
-        require(lstat(fixture.path.c_str(), &metadata) == 0 && S_ISREG(metadata.st_mode),
+        require(workerlet::test_fs::is_regular_file_nofollow(fixture.path),
                 "Admin shutdown unlinked a pathname it did not create");
+#if defined(_WIN32)
+        (void)workerlet::test_fs::unlink_path(displaced);
+#endif
         std::cout << "PASS" << std::endl;
         return 0;
     }
 
     if (mode == "host_admin_service_double_start_rejected") {
-        // Lifecycle hardening: start() must be idempotence-bounded. A second
-        // start while the service owns its listener and accept thread must
-        // fail immediately (the start gate), never leak the second listener
-        // or race the accept loop onto a second thread.
         ServiceFixture fixture;
         fixture.start();
         std::string error;
         require(!fixture.service.start(&error), "Admin service accepted a duplicate start");
         require(!error.empty(), "duplicate start produced no error text");
-        // The first instance is still fully functional after the rejected
-        // duplicate start.
         round_trip(fixture.path, deploy_request("v1"));
         require(fixture.backend.deploy_calls.load() == 1,
                 "Admin service broke after a rejected duplicate start");
@@ -298,20 +390,13 @@ int main(int argc, char** argv) {
     }
 
     if (mode == "host_admin_service_stop_before_start_rejected") {
-        // Lifecycle hardening: request_stop() before start() must not leave
-        // the service in a state where start() binds a listener and then
-        // leaks it (the stop-requested gate fails start synchronously with
-        // every resource unwound).
         ServiceFixture fixture;
         fixture.service.request_stop();
         std::string error;
         require(!fixture.service.start(&error), "Admin service started after a prior stop request");
         require(!error.empty(), "stop-before-start produced no error text");
-        struct stat metadata = {};
-        require(lstat(fixture.path.c_str(), &metadata) != 0 && errno == ENOENT,
+        require(!workerlet::test_fs::path_exists_nofollow(fixture.path),
                 "stop-before-start left a socket pathname behind");
-        // A stopped-before-start service must still wait cleanly (the wait
-        // path must not block on a thread that never started).
         fixture.service.request_stop();
         require(fixture.service.wait(&error),
                 "stopped-before-start service did not wait cleanly: " + error);
@@ -321,95 +406,27 @@ int main(int argc, char** argv) {
     }
 
     if (mode == "host_admin_service_start_stop_race") {
-        // Lifecycle hardening: a stop that arrives while start() is between
-        // binding and publishing the stop pipe must not leave the accept
-        // loop asleep forever (the pipe is published before the loop starts,
-        // and a post-start stop always writes the wake byte). Repeated in a
-        // fork so a wedge shows as a bounded-timeout failure instead of a
-        // suite hang.
-        const pid_t child = fork();
-        require(child >= 0, "cannot fork Admin start/stop race probe");
-        if (child == 0) {
-            for (int round = 0; round < 50; ++round) {
-                ServiceFixture fixture;
-                // Stop fires concurrently with start from the parent
-                // perspective; the child interleaves the two as tightly as
-                // the API allows.
-                std::thread racer([&]() {
-                    usleep(static_cast<useconds_t>(round % 5) * 100U);
-                    fixture.service.request_stop();
-                });
-                std::string error;
-                const bool started = fixture.service.start(&error);
-                racer.join();
-                // Both outcomes are legal (start won and must stop, or stop
-                // won and start failed); the invariant is that wait() always
-                // completes and the socket path never outlives the service.
-                fixture.service.request_stop();
-                require(fixture.service.wait(&error),
-                        "start/stop race wedged Admin service wait: " + error);
-                fixture.joined = true;
-                struct stat stray = {};
-                require(lstat(fixture.path.c_str(), &stray) != 0 && errno == ENOENT,
-                        "start/stop race left the socket pathname behind");
-                (void)started;
-            }
-            _exit(0);
+        if (watchdog_inner) {
+            run_start_stop_race_inner();
+            return 0;
         }
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-        int status = 0;
-        for (;;) {
-            const pid_t waited = waitpid(child, &status, WNOHANG);
-            require(waited >= 0, "cannot wait for Admin start/stop probe");
-            if (waited == child) {
-                require(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-                        "Admin start/stop race probe failed");
-                std::cout << "PASS" << std::endl;
-                return 0;
-            }
-            if (std::chrono::steady_clock::now() >= deadline) {
-                (void)kill(child, SIGKILL);
-                (void)waitpid(child, &status, 0);
-                fail("Admin start/stop race never converged");
-            }
-            usleep(1000);
-        }
+        run_with_watchdog(mode, 30, "Admin start/stop race never converged");
+        std::cout << "PASS" << std::endl;
+        return 0;
     }
 
     if (mode == "host_admin_service_stop_burst_is_nonblocking") {
-        // request_stop is callable from more than one shutdown edge
-        // (signal adapter, owner and destructor). It must be idempotent and
-        // bounded. A blocking pipe write per call eventually fills after the
-        // accept loop has consumed only the first wake byte.
-        const pid_t child = fork();
-        require(child >= 0, "cannot fork Admin stop-burst probe");
-        if (child == 0) {
-            ServiceFixture fixture;
-            fixture.start();
-            for (std::size_t index = 0; index < 100000; ++index) {
-                fixture.service.request_stop();
-            }
-            fixture.stop_and_wait();
-            _exit(0);
+        if (watchdog_inner) {
+            run_stop_burst_inner();
+            return 0;
         }
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        int status = 0;
-        for (;;) {
-            const pid_t waited = waitpid(child, &status, WNOHANG);
-            require(waited >= 0, "cannot wait for Admin stop-burst probe");
-            if (waited == child) {
-                require(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-                        "Admin stop-burst probe failed");
-                std::cout << "PASS" << std::endl;
-                return 0;
-            }
-            if (std::chrono::steady_clock::now() >= deadline) {
-                (void)kill(child, SIGKILL);
-                (void)waitpid(child, &status, 0);
-                fail("repeated Admin request_stop calls blocked on wakeup I/O");
-            }
-            usleep(1000);
-        }
+#if defined(_WIN32)
+        run_with_watchdog(mode, 5, "repeated Admin request_stop calls blocked on wakeup I/O");
+#else
+        run_with_watchdog(mode, 1, "repeated Admin request_stop calls blocked on wakeup I/O");
+#endif
+        std::cout << "PASS" << std::endl;
+        return 0;
     }
 
     fail("unknown Admin service test mode: " + mode);

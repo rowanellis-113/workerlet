@@ -16,7 +16,6 @@ import {
   verifyBinary,
   fileDigest,
 } from '../tools/workerd-reference.mjs';
-import { referenceBackendModes } from '../tools/workerd-platform.mjs';
 import {
   messagePortInputPaths,
   assertMessagePortReport,
@@ -37,7 +36,10 @@ verifyClient(lock);
 const reference = args.reference ?? process.env.WORKERLET_WORKERD_REF;
 assert.ok(reference, '--reference or WORKERLET_WORKERD_REF is required');
 verifyBinary(reference, lock);
-assert.ok(referenceBackendModes(lock).includes(args.mode), 'supported native Host mode');
+assert.ok(
+  ['single-worker', 'static-pool', 'managed'].includes(args.mode),
+  'supported native Host mode',
+);
 const reportFile = path.resolve(
   args.report ??
     path.join(

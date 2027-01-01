@@ -1,4 +1,5 @@
 #include "host/async_resolver.h"
+#include "host/outbound_channel_dispatcher.h"
 #include "host/websocket_dialer.h"
 #include "host/channel_ledger.h"
 #include "helpers/host_ws_peer.h"
@@ -885,6 +886,120 @@ void tls_trust_store_contract() {
     std::puts(
         "TLS trust store: OS roots, X509_verify_cert, SSL_CERT_FILE isolation, and fail-closed PASS");
 }
+
+void shared_dispatcher_multi_endpoint_lifecycle() {
+    auto budget = std::make_shared<ServiceChannelBudget>(ChannelBudgetLimits{16, 8, 1024 * 1024});
+    OutboundDispatcherOptions disp_opts;
+    disp_opts.io_threads = 2;
+    auto dispatcher = OutboundChannelDispatcher::create(std::move(disp_opts));
+    require(!dispatcher->is_started() && dispatcher->io_thread_count() == 0 &&
+                dispatcher->shared_tls_context() == nullptr,
+            "shared OutboundChannelDispatcher starts lazily with zero threads and zero SSL_CTX");
+
+    Peer peer_a, peer_b;
+    Recorder rec_a, rec_b;
+    protocol::ChannelLimits limits;
+    limits.dial_timeout_ms = 2000;
+    limits.close_timeout_ms = 200;
+
+    OutboundEndpointOptions opts_a;
+    opts_a.budget = budget;
+    opts_a.on_phase = [&](uint64_t id, DialPhase phase) { rec_a.phase(id, phase); };
+    auto ep_a = dispatcher->open_worker_endpoint(
+        authority(), limits, [&](Command c) { return rec_a.send(std::move(c)); },
+        [&](size_t n) { rec_a.released += n; }, std::move(opts_a));
+
+    require(dispatcher->is_started() && dispatcher->io_thread_count() == 2,
+            "first endpoint lazily starts bounded I/O pool");
+    const auto shared_tls = dispatcher->shared_tls_context();
+    require(shared_tls != nullptr && shared_tls->ready() && shared_tls->native_handle() != nullptr,
+            "shared OutboundChannelDispatcher initializes one ready SharedTlsContext");
+
+    OutboundEndpointOptions opts_b;
+    opts_b.budget = budget;
+    opts_b.on_phase = [&](uint64_t id, DialPhase phase) { rec_b.phase(id, phase); };
+    auto ep_b = dispatcher->open_worker_endpoint(
+        authority(), limits, [&](Command c) { return rec_b.send(std::move(c)); },
+        [&](size_t n) { rec_b.released += n; }, std::move(opts_b));
+
+    require(dispatcher->shared_tls_context() == shared_tls &&
+                dispatcher->shared_tls_context()->native_handle() == shared_tls->native_handle() &&
+                dispatcher->io_thread_count() == 2,
+            "second endpoint shares the exact same SSL_CTX and bounded thread pool");
+
+    auto open_session = [](OutboundChannelEndpoint& ep, Peer& peer, Recorder& rec, uint64_t dial_id,
+                           uint32_t channel_id) {
+        WorkerEvent dial;
+        dial.type = WorkerEvent::Type::kChannelDial;
+        dial.dial_id = dial_id;
+        dial.channel_charge = 41;
+        dial.channel_max_message = 65536;
+        dial.text = "ws://127.0.0.1:" + std::to_string(peer.port()) + "/";
+        ep.post(std::move(dial));
+        peer.upgrade();
+        std::vector<Command> cmds;
+        require(wait_until([&] {
+                    cmds = rec.take();
+                    return !cmds.empty();
+                }),
+                "shared dispatcher endpoint receives ACCEPT");
+        require(cmds.size() == 1 && cmds[0].type == CommandType::kDialAccept &&
+                    cmds[0].dial_id == dial_id,
+                "exact ACCEPT on shared dispatcher endpoint");
+        WorkerEvent ready;
+        ready.type = WorkerEvent::Type::kChannelReady;
+        ready.dial_id = dial_id;
+        ready.channel_id = channel_id;
+        ep.post(std::move(ready));
+        WorkerEvent ack;
+        ack.type = WorkerEvent::Type::kChannelAck;
+        ack.channel_id = channel_id;
+        ack.ack_kind = 0;
+        ep.post(std::move(ack));
+        require(wait_until([&] { return rec.at(dial_id, DialPhase::kOpen); }),
+                "shared dispatcher endpoint transitions to open WebSocketSession");
+    };
+
+    open_session(*ep_a, peer_a, rec_a, 101, 11);
+    open_session(*ep_b, peer_b, rec_b, 202, 22);
+    require(budget->channels() == 2 && budget->dials() == 0,
+            "both concurrent endpoints hold active channel leases");
+
+    // Tear down endpoint A while endpoint B remains live on the shared pool.
+    ep_a->stop_and_join();
+    ep_a.reset();
+    require(wait_until([&] { return peer_a.closed(); }),
+            "stopping endpoint A closes only peer A socket");
+    require(rec_a.released == 41 && budget->channels() == 1,
+            "stopping endpoint A releases only endpoint A resources");
+
+    // Endpoint B must continue receiving frames on the shared dispatcher.
+    const unsigned char frame[] = {0x81, 0x04, 'p', 'i', 'n', 'g'};
+    boost::system::error_code write_err;
+    asio::write(*peer_b.socket, asio::buffer(frame, sizeof(frame)), write_err);
+    require(!write_err, "write frame to surviving endpoint B");
+    bool got_b_data = false;
+    require(wait_until([&] {
+                for (const auto& cmd : rec_b.take()) {
+                    if (cmd.type == CommandType::kChannelData && cmd.channel_id == 22 &&
+                        cmd.body == std::vector<uint8_t>({'p', 'i', 'n', 'g'})) {
+                        got_b_data = true;
+                    }
+                }
+                return got_b_data;
+            }),
+            "surviving endpoint B continues delivering WebSocket messages after sibling stop");
+
+    ep_b->stop_and_join();
+    ep_b.reset();
+    require(wait_until([&] { return peer_b.closed(); }), "stopping endpoint B closes peer B");
+    dispatcher->stop_and_join();
+    require(rec_b.released == 41 && budget->channels() == 0 && budget->dials() == 0 &&
+                budget->queued_bytes() == 0,
+            "shared dispatcher teardown returns all reservations cleanly");
+    std::puts(
+        "shared dispatcher: lazy start, 1 SSL_CTX, 2 IO threads, isolated endpoint teardown PASS");
+}
 }
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--reserved-invalid") {
@@ -895,6 +1010,7 @@ int main(int argc, char** argv) {
     tls_trust_store_contract();
     resolver_lifecycle();
     shared_pending_dial_budget();
+    shared_dispatcher_multi_endpoint_lifecycle();
     for (auto stage : {DialPhase::kDns, DialPhase::kTcp, DialPhase::kTls, DialPhase::kHandshake})
         for (auto action : {Action::Cancel, Action::Timeout, Action::Stop})
             dial_stage(stage, action);

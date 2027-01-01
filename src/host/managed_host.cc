@@ -9,11 +9,8 @@
 // compatibility check, and finally the active-state persist API.
 
 #include "host/managed_host.h"
-#include "host/protocol_launch.h"
-#include "runtime/client_memory.h"
 
 #include "workerlet/runtime.h"
-#include "common/bytecode_attestation_format.h"
 #include "host/active_state.h"
 #include "host/artifact_safe_read.h"
 #include "host/config.h"
@@ -21,42 +18,33 @@
 #include "host/json_codec.h"
 #include "host/local_bytecode_cache.h"
 #include "host/managed_fs.h"
+#include "host/managed_generation_store.h"
 #include "host/managed_registry.h"
 #include "host/metrics.h"
 #include "host/resource_diagnostics.h"
 #include "host/secret_file_provider.h"
 #include "host/secret_snapshot.h"
 #include "host/structured_log.h"
-#include "host/worker_cgroup.h"
 #include "host/worker_event_source.h"
-#include "common/json_escape.h"
+#include "host/worker_launch_builder.h"
 #if defined(_WIN32)
 #include "common/win32_compat.h"
-#include "common/sandbox_win32_token.h"
 #else
 #include <unistd.h>
 #endif
 
-#include <jansson.h>
-
+#include <algorithm>
 #include <atomic>
-#include <cctype>
-#include <cerrno>
 #include <chrono>
-#include <cstring>
-#include <limits>
-#include <map>
 #include <memory>
-#include <mutex>
-#include <set>
+#include <span>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace workerlet::host {
 namespace {
-
-constexpr const char* kCompleteMarker = "COMPLETE";
 
 // M2 item 7 (design §12.2): single write path for coordinator events.
 // Null log (unit fixtures without the process-wide instance) is a no-op.
@@ -87,9 +75,6 @@ void emit_worker_log(StructuredLog* log, const WorkerEvent& event) {
     log->log(LogLane::kApp, std::move(fields));
 }
 
-// M2 item 7 (design §12.1): the deploy-stage counters are emitted on the
-// success edge of every pipeline phase; an operation-level failure is
-// counted by the operation series at the terminal state.
 void emit_deploy_stage(MetricsRegistry* metrics, const std::string& stage,
                        const std::string& result, const std::string& app) {
     if (metrics != nullptr) {
@@ -97,8 +82,6 @@ void emit_deploy_stage(MetricsRegistry* metrics, const std::string& stage,
     }
 }
 
-// M2 item 7 (design §12.1): worker-family event counters (starting, ready,
-// crash, unhealthy, replacement).
 void count_event(MetricsRegistry* metrics, const std::string& event, const std::string& app,
                  const std::string& generation) {
     if (metrics != nullptr) {
@@ -106,52 +89,42 @@ void count_event(MetricsRegistry* metrics, const std::string& event, const std::
     }
 }
 
-// M2 item 7 (design §12.1): refresh the log-drop gauge at every terminal
-// operation state so the log family is always present for a served App
-// (drops are counted globally; in the single-App managed Host the value is
-// exact).
 void refresh_log_dropped(MetricsRegistry* metrics, StructuredLog* log, const std::string& app) {
     if (metrics != nullptr) {
         metrics->set_log_dropped(app, log != nullptr ? log->dropped_app_events() : 0);
     }
 }
 
-using workerlet::json_escape;
-
-bool write_file_at(const ManagedDir& dir, std::string_view name, const std::string& content,
-                   std::string* error, bool barrier_sync = false) {
-    return dir.write_exclusive_file(name, content, barrier_sync, error);
+GenerationStoreContext make_store_context(const ManagedHostOptions& options) {
+    GenerationStoreContext ctx;
+    ctx.state_root = options.state_root;
+    ctx.application = options.application;
+    ctx.worker_path = options.worker_path;
+    ctx.runtime_compatibility_id = options.runtime_compatibility_id;
+    ctx.host_policy = options.host_policy;
+    ctx.channels = options.channels;
+    ctx.secret_root_template_dir = options.secret_root_template_dir;
+    ctx.trusted_keys = options.trusted_keys;
+    ctx.local_cache_hmac_key = options.local_cache_hmac_key;
+    ctx.stop_requested = options.stop_requested;
+    ctx.log = options.log;
+    return ctx;
 }
 
-bool prepare_subdir_at(const ManagedDir& parent, std::string_view name, ManagedDir* out) {
-    return parent.ensure_verified_subdir(name, out);
-}
-
-bool open_verified_subdir(const ManagedDir& parent, std::string_view name, ManagedDir* out,
-                          ManagedFsError* err_code = nullptr) {
-    return parent.open_verified_subdir(name, out, nullptr, err_code);
-}
-
-bool open_generation_dir(const ManagedDir& app_state_dir, std::string_view logical_generation,
-                         ManagedDir* out, bool ensure_generations_parent = false,
-                         ManagedFsError* err_code = nullptr) {
-    const std::string storage_name = generation_storage_dir_name(logical_generation);
-    if (storage_name.empty()) {
-        if (err_code != nullptr) {
-            *err_code = ManagedFsError::kInvalidName;
-        }
-        return false;
+bool open_verified_app_secret_dir(const ManagedHostOptions& options, ManagedDir* out) {
+    if (options.secret_root_template_dir != nullptr) {
+        return options.secret_root_template_dir->open_verified_subdir(options.application, out);
     }
-    ManagedDir generations_dir;
-    const bool got_parent = ensure_generations_parent
-                                ? app_state_dir.ensure_verified_subdir(
-                                      "generations", &generations_dir, nullptr, err_code)
-                                : app_state_dir.open_verified_subdir(
-                                      "generations", &generations_dir, nullptr, err_code);
-    if (!got_parent) {
-        return false;
-    }
-    return generations_dir.open_verified_subdir(storage_name, out, nullptr, err_code);
+    return false;
+}
+
+bool has_secret_root_configured(const ManagedHostOptions& options) {
+    return options.secret_root_template_dir != nullptr &&
+           options.secret_root_template_dir->is_open();
+}
+
+bool has_applications_root_configured(const ManagedHostOptions& options) {
+    return options.applications_root_dir != nullptr && options.applications_root_dir->is_open();
 }
 
 // Unique per-operation id: pid + a process-wide atomic counter.
@@ -167,11 +140,6 @@ std::string unique_operation_id() {
     return out.str();
 }
 
-// In-process operation registry and per-App operation locks moved to
-// host/managed_registry.{h,cc} (spec §13.4): bounded by TTL + hard cap
-// instead of growing without bound under an unbounded set of operation ids
-// or application names.
-
 // ---- worker warm-up: spawn, load, READY, compatibility check ----
 
 struct WarmResult {
@@ -180,315 +148,87 @@ struct WarmResult {
     std::string error; // static text
 };
 
-// Spawn + load + ONE flush. The worker is up with its bundle loaded, but
-// READY has NOT been consumed: the deploy/recover warm-up consumes it with
-// the compatibility check (warm_worker), while the generation replacement
-// factory hands the worker to a WorkerExecutor whose start() consumes READY
-// and checks the compatibility id itself (PR-09c §8.3/§9.3). On failure the
-// worker is destroyed and nullptr is returned — a half-started worker never
-// escapes.
-namespace {
-
-workerlet::protocol::ChannelLimits
-protocol_limits_from(const workerlet::host::ChannelsConfig& channels) {
-    workerlet::protocol::ChannelLimits limits;
-    limits.max_channels = channels.max_channels;
-    limits.max_message_bytes = channels.max_message_bytes;
-    limits.reassembly_budget_bytes = channels.reassembly_budget_bytes;
-    limits.send_budget_bytes = channels.send_budget_bytes;
-    limits.close_timeout_ms = channels.close_timeout_ms;
-    limits.dial_timeout_ms = channels.dial_timeout_ms;
-    limits.idle_timeout_ms = channels.idle_timeout_ms;
-    limits.per_channel_queue_bytes = channels.per_channel_queue_bytes;
-    return limits;
+bool build_managed_launch_plan(const ManagedHostOptions& options, const std::string& tenant,
+                               const EffectiveConfig& effective,
+                               const std::vector<std::pair<std::string, std::string>>& env_values,
+                               const std::vector<EffectiveBinding>& bindings, WorkerLaunchPlan* out,
+                               std::string* error) {
+    WorkerLaunchPlanInput input;
+    input.worker_path = options.worker_path;
+    input.tenant = tenant;
+    input.tenant_hard_memory_bytes =
+        options.tenancy ? options.tenancy->quota_for(tenant).hard_memory_bytes : 0;
+    input.effective = effective;
+    input.env_values = env_values;
+    input.bindings = bindings;
+    input.base_protocol = ProtocolLaunch::from(options.channels);
+    input.isolation_required_mask = options.host_policy.effective_isolation_required_mask;
+    input.cgroup_root = options.host_policy.effective_isolation_cgroup_root;
+    input.local_mode = false;
+    input.append_spawn_result_detail = false;
+    return build_worker_launch_plan(input, out, error);
 }
 
-// Share the effective resource configuration between spawning and READY
-// expectations, including sanitizer defaults and forwarded limits.
-bool prepare_managed_worker_config(const ManagedHostOptions& options,
-                                   const EffectiveConfig& effective,
-                                   workerlet_worker_config& config,
-                                   workerlet_resource_limits& limits, std::string* error) {
-    workerlet_worker_config_init(&config);
-    config.worker_path = options.worker_path.c_str();
-    if (effective.request_timeout_ms != 0) {
-        config.request_timeout_ms = effective.request_timeout_ms;
-    }
-    if (effective.js_heap_bytes > 0) {
-        config.js_heap_limit = effective.js_heap_bytes;
-    }
-    workerlet_resource_limits_init(&limits);
-    if (effective.file_descriptors > 0) {
-        if (effective.file_descriptors > std::numeric_limits<std::uint32_t>::max()) {
-            *error = "file descriptor limit exceeds the worker window";
-            return false;
-        }
-        limits.enabled_fields |= WORKERLET_RESOURCE_LIMIT_FILE_DESCRIPTORS;
-        limits.file_descriptors = static_cast<std::uint32_t>(effective.file_descriptors);
-        config.resource_limits = &limits;
-    }
-    const bool has_delegated_cgroup =
-        effective.strict_sandbox && !options.host_policy.effective_isolation_cgroup_root.empty();
-    if (has_delegated_cgroup && effective.memory_bytes > 0) {
-        // Hard wall only: never cgroup memory.high (direct reclaim stalls)
-        // and never overload RLIMIT_AS with worker.memoryMax.
-        limits.enabled_fields |= WORKERLET_RESOURCE_LIMIT_CGROUP_MEMORY_MAX;
-        limits.cgroup_memory_max_bytes = effective.memory_bytes;
-        config.resource_limits = &limits;
-        // Relax the SDK's implicit 256 MiB address-space cap only when the
-        // delegated cgroup leaf enforces a configured/inherited budget above
-        // 256 MiB, preserving any administrator-imposed RLIMIT_AS.
-        constexpr std::uint64_t kSdkImplicitAddressSpaceLimit = 256ULL * 1024ULL * 1024ULL;
-        if (effective.memory_bytes > kSdkImplicitAddressSpaceLimit &&
-            config.process_memory_limit == kSdkImplicitAddressSpaceLimit) {
-            config.process_memory_limit = 0;
-        }
-    }
-#if (defined(_WIN32) || defined(__APPLE__)) && !defined(WORKERLET_ASAN_BUILD) &&                   \
-    !defined(WORKERLET_TSAN_BUILD)
-    // On macOS (darwin-phys-footprint) and Windows (windows-job-commit),
-    // process_memory_limit carries worker.memoryMax directly to the OS limit.
-    if (effective.memory_bytes > 0) {
-        config.process_memory_limit = effective.memory_bytes;
-    }
-#endif
-    if (config.process_memory_limit != 0 && config.js_heap_limit > config.process_memory_limit) {
-        if (error != nullptr) {
-            const ResourceLimitDiagnostics diag =
-                inspect_resource_limits(effective, config, limits, has_delegated_cgroup);
-            *error = format_resource_limit_mismatch_error(diag, false);
-        }
-        return false;
-    }
-    if (effective.requests_per_worker > 0) {
-        if (effective.requests_per_worker >
-            static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())) {
-            *error = "request limit exceeds the worker window";
-            return false;
-        }
-        config.max_inflight_requests = static_cast<std::uint32_t>(effective.requests_per_worker);
-    }
-    config.strict_sandbox = effective.strict_sandbox ? 1 : 0;
-    if (effective.strict_sandbox) {
-        config.sandbox_required_features |= options.host_policy.effective_isolation_required_mask;
-        if (!options.host_policy.effective_isolation_cgroup_root.empty()) {
-            config.sandbox_required_features |= WORKERLET_SANDBOX_FEATURE_CGROUP_V2;
-        }
-    }
-    return true;
-}
-
-void destroy_unadopted_worker(workerlet_worker* worker) {
-    workerlet_worker_destroy(worker);
-    release_worker_cgroup(worker);
-}
-
-} // namespace
-
-struct CommittedBundleMeta {
-    bool has_stat = false;
-    FileStatIdentity bundle_stat;
-
-    bool has_cache_stat = false;
-    FileStatIdentity cache_stat;
-    std::string cache_sha256;
-};
-
-std::span<const std::uint8_t> effective_local_cache_hmac_key(const ManagedHostOptions& options) {
-    if (options.local_cache_hmac_key != nullptr) {
-        return std::span<const std::uint8_t>(options.local_cache_hmac_key->data(),
-                                             options.local_cache_hmac_key->size());
-    }
-    return workerlet::host::process_local_bytecode_cache_hmac_key();
-}
-
-// Holds a single generation-scoped immutable read-only source handle (sealed
-// memfd on Linux, unlinked O_RDONLY temp file fallback) shared across all
-// workers of an active generation. Workers map the sealed handle rather than
-// on-disk `bundle.bin` (preventing SIGBUS or silent mutation on disk edits).
-// Calling release() on GenerationPool idle / drain closes the handle so
-// scale-to-zero tenants hold zero persistent Host FDs.
-class GenerationSealedSource {
-  public:
-    std::shared_ptr<const workerlet::host::ImmutableRoSourceHandle>
-    acquire(const ManagedDir& gen_dir, std::string_view expected_source_sha256_hex,
-            std::size_t expected_bundle_size, const CommittedBundleMeta* expected_meta,
-            std::span<const std::uint8_t> image);
-
-    void release() {
-        std::shared_ptr<const workerlet::host::ImmutableRoSourceHandle> dropped;
-        {
-            std::lock_guard<std::mutex> lock(mu_);
-            dropped = std::move(handle_);
-        }
-    }
-
-  private:
-    std::mutex mu_;
-    std::shared_ptr<const workerlet::host::ImmutableRoSourceHandle> handle_;
-};
-
-CommittedBundleMeta capture_committed_bundle_meta(const ManagedHostOptions& options,
-                                                  const std::string& generation_digest,
-                                                  std::size_t expected_bundle_size);
-
-void ensure_generation_local_bytecode_cache(const ManagedDir& app_state_dir,
-                                            const ManagedHostOptions& options,
-                                            const std::string& generation_digest,
-                                            const std::vector<std::uint8_t>& bundle,
-                                            const std::string& source_name, bool strict_sandbox,
-                                            const std::string& operation_id);
-
-bool try_load_cached_generation_artifact(
-    const ManagedHostOptions& options, const std::string& generation_digest,
-    const std::string& expected_source_sha256_hex, std::size_t expected_bundle_size,
-    const CommittedBundleMeta* expected_meta, const std::string& source_name,
-    const std::shared_ptr<GenerationSealedSource>& sealed_source,
-    std::vector<std::uint8_t>* out_bytecode,
-    std::shared_ptr<const workerlet::host::ImmutableRoSourceHandle>* out_ro_source);
-
-workerlet_worker*
-spawn_loaded_worker(const ManagedHostOptions& options, const std::string& tenant,
-                    const std::vector<std::uint8_t>& bundle, bool trusted_bytecode,
-                    const std::string& source_name, const EffectiveConfig& effective,
-                    const std::vector<std::pair<std::string, std::string>>& env_values,
-                    const std::vector<workerlet::host::EffectiveBinding>& bindings,
-                    std::string* error, workerlet::WorkerReadyProof* expected_ready = nullptr,
-                    std::int64_t borrowed_source_handle = -1,
-                    std::uint64_t borrowed_source_size = 0) {
+workerlet_worker* spawn_loaded_worker_from_plan(
+    const ManagedHostOptions& options, const WorkerLaunchPlan& plan,
+    const std::vector<EffectiveBinding>& bindings, const std::vector<std::uint8_t>& bundle,
+    bool trusted_bytecode, const std::string& source_name, std::string* error,
+    workerlet::WorkerReadyProof* expected_ready = nullptr, std::int64_t borrowed_source_handle = -1,
+    std::uint64_t borrowed_source_size = 0) {
     workerlet_worker* worker = nullptr;
-    // GLM T08: first-party spawns ride spawn_ex at v4; a channels
-    // config additionally requests the channel capability set.
-    workerlet::host::ProtocolLaunch launch =
-        workerlet::host::ProtocolLaunch::from(options.channels);
-    launch.configure_module_worker(static_cast<std::uint32_t>(effective.tail_timeout_ms),
-                                   static_cast<std::uint32_t>(effective.max_active_tails),
-                                   effective.explicit_binding_env_names);
-    launch.configure_compatibility(effective.nodejs_compat, effective.service_worker_syntax);
-    if (borrowed_source_handle >= 0 && borrowed_source_size > 0) {
-        launch.configure_borrowed_source(borrowed_source_handle, borrowed_source_size);
-    }
-#if defined(_WIN32)
-    if (effective.strict_sandbox) {
-        bool needs_user_fs = false;
-        for (const std::string& p : effective.fs_read) {
-            if (workerlet::win32_sandbox::path_requires_current_user_read(p)) {
-                needs_user_fs = true;
-                break;
-            }
+    const auto on_spawned = [&options, strict = plan.strict_sandbox] {
+        emit_deploy_stage(options.metrics, "spawn", "ok", options.application);
+        if (options.metrics != nullptr) {
+            options.metrics->set_isolation_required_features(options.application, 1);
+            options.metrics->set_isolation_applied_features(options.application, strict ? 1 : 0);
         }
-        if (!needs_user_fs) {
-            for (const EffectiveBinding& b : bindings) {
-                for (const std::string& p : b.request.fs_read) {
-                    if (workerlet::win32_sandbox::path_requires_current_user_read(p)) {
-                        needs_user_fs = true;
-                        break;
-                    }
-                }
-                for (const std::string& p : b.request.fs_write) {
-                    if (workerlet::win32_sandbox::path_requires_current_user_read(p)) {
-                        needs_user_fs = true;
-                        break;
-                    }
-                }
-                if (needs_user_fs) {
-                    break;
-                }
-            }
-        }
-        if (needs_user_fs) {
-            launch.options.spawn_flags |= WORKERLET_SPAWN_FLAG_WIN32_USER_FS;
-        }
-    }
-#endif
-    // ---- two-phase descriptor build (shared with the local-workerlet.json
-    // data planes; see build_runtime_policy) ----
-    RuntimePolicy runtime_policy;
-    if (!build_runtime_policy(effective, env_values, &runtime_policy, error)) {
+    };
+    if (!spawn_and_load_worker(plan, bindings, bundle, trusted_bytecode, source_name,
+                               borrowed_source_handle, borrowed_source_size, &worker, error,
+                               expected_ready, on_spawned)) {
         return nullptr;
-    }
-
-    workerlet_worker_config config;
-    workerlet_resource_limits limits;
-    if (!prepare_managed_worker_config(options, effective, config, limits, error)) {
-        return nullptr;
-    }
-    runtime_policy.apply(&config);
-    std::shared_ptr<WorkerCgroupLease> cgroup_lease;
-    if (effective.strict_sandbox && !options.host_policy.effective_isolation_cgroup_root.empty()) {
-        const auto hard_memory =
-            options.tenancy ? options.tenancy->quota_for(tenant).hard_memory_bytes : 0;
-        cgroup_lease = create_worker_cgroup(options.host_policy.effective_isolation_cgroup_root,
-                                            error, tenant, hard_memory);
-        if (!cgroup_lease) {
-            return nullptr;
-        }
-        config.sandbox_cgroup_path = cgroup_lease->path.c_str();
-    }
-    if (expected_ready != nullptr) {
-        *expected_ready = workerlet::host::expected_worker_ready_proof(bindings, config);
-    }
-    const workerlet_result spawn_result = workerlet::spawn_with_memory_budget(
-        &config, &launch.options,
-        !bindings.empty() && effective.memory_bytes ? effective.memory_bytes : UINT64_MAX, &worker);
-    if (spawn_result != WORKERLET_OK) {
-        *error = "worker spawn failed";
-        return nullptr;
-    }
-    // M2 item 7: §12.1 deploy family — spawn and load phases on their
-    // success edge.
-    emit_deploy_stage(options.metrics, "spawn", "ok", options.application);
-    // M2 item 7: §12.1 isolation family — the strict sandbox is the single
-    // required/applied feature in managed mode; recorded per worker spawn
-    // (idempotent gauge).
-    if (options.metrics != nullptr) {
-        options.metrics->set_isolation_required_features(options.application, 1);
-        options.metrics->set_isolation_applied_features(options.application,
-                                                        effective.strict_sandbox ? 1 : 0);
-    }
-    if (!workerlet::host::load_worker_bindings_and_artifact(worker, bindings, bundle,
-                                                            trusted_bytecode, source_name, error)) {
-        destroy_unadopted_worker(worker);
-        return nullptr;
-    }
-    if (cgroup_lease) {
-        register_worker_cgroup(worker, std::move(cgroup_lease));
     }
     return worker;
 }
 
-WarmResult warm_worker(const ManagedHostOptions& options, const std::string& tenant,
-                       const std::vector<std::uint8_t>& bundle, bool trusted_bytecode,
-                       const std::string& source_name, const std::string& generation,
-                       const EffectiveConfig& effective,
+WarmResult warm_worker(const ManagedHostOptions& options, const GenerationStoreContext& store_ctx,
+                       const std::string& tenant, const std::vector<std::uint8_t>& bundle,
+                       bool trusted_bytecode, const std::string& source_name,
+                       const std::string& generation, const EffectiveConfig& effective,
                        const std::vector<std::pair<std::string, std::string>>& env_values,
-                       const std::vector<workerlet::host::EffectiveBinding>& bindings,
+                       const std::vector<EffectiveBinding>& bindings,
                        const CommittedBundleMeta* expected_meta,
                        const std::shared_ptr<GenerationSealedSource>& sealed_source) {
     WarmResult out;
-    // M2 item 7: §12.1 worker family on the spawn edge — the operation
-    // identifier is the generation being deployed.
     emit_log(options.log, LogLane::kControl,
              {.event = log_events::kWorkerStarting,
               .app = options.application,
               .generation = generation});
     count_event(options.metrics, "starting", options.application, generation);
+
+    WorkerLaunchPlan plan;
     std::string spawn_error;
+    if (!build_managed_launch_plan(options, tenant, effective, env_values, bindings, &plan,
+                                   &spawn_error)) {
+        out.error = spawn_error;
+        return out;
+    }
+
     workerlet::WorkerReadyProof expected_ready;
     std::vector<std::uint8_t> cached_bytecode;
-    std::shared_ptr<const workerlet::host::ImmutableRoSourceHandle> borrowed_source;
+    std::shared_ptr<const ImmutableRoSourceHandle> borrowed_source;
     const std::vector<std::uint8_t>* launch_bundle = &bundle;
     bool launch_as_bytecode = trusted_bytecode;
-    if (!trusted_bytecode && bundle.size() >= workerlet::host::kMinLocalBytecodeCacheSourceBytes &&
-        try_load_cached_generation_artifact(options, generation, sha256_hex(bundle), bundle.size(),
-                                            expected_meta, source_name, sealed_source,
-                                            &cached_bytecode, &borrowed_source)) {
+    if (!trusted_bytecode && bundle.size() >= kMinLocalBytecodeCacheSourceBytes &&
+        try_load_cached_generation_artifact(store_ctx, generation, sha256_hex(bundle),
+                                            bundle.size(), expected_meta, source_name,
+                                            sealed_source, &cached_bytecode, &borrowed_source)) {
         launch_bundle = &cached_bytecode;
         launch_as_bytecode = true;
     }
-    workerlet_worker* spawned = spawn_loaded_worker(
-        options, tenant, *launch_bundle, launch_as_bytecode, source_name, effective, env_values,
-        bindings, &spawn_error, &expected_ready, borrowed_source ? borrowed_source->handle() : -1,
+    workerlet_worker* spawned = spawn_loaded_worker_from_plan(
+        options, plan, bindings, *launch_bundle, launch_as_bytecode, source_name, &spawn_error,
+        &expected_ready, borrowed_source ? borrowed_source->handle() : -1,
         borrowed_source ? borrowed_source->size() : 0);
     borrowed_source.reset();
     if (spawned == nullptr) {
@@ -496,11 +236,11 @@ WarmResult warm_worker(const ManagedHostOptions& options, const std::string& ten
         return out;
     }
     out.worker = spawned;
+
     // ---- READY handshake ----
-    workerlet::host::WorkerEventSource event_source;
+    WorkerEventSource event_source;
     event_source.set_worker(out.worker);
     emit_deploy_stage(options.metrics, "load", "ok", options.application);
-    // Wait for READY; the payload is the worker's compatibility ID.
     const std::chrono::steady_clock::time_point deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds(15);
     for (;;) {
@@ -531,12 +271,8 @@ WarmResult warm_worker(const ManagedHostOptions& options, const std::string& ten
                 continue;
             }
             if (event.type == WORKERLET_EVENT_READY) {
-                // §4.3: the READY payload is the 71-byte compatibility id
-                // plus, for Binding workers, the sandbox proof. The Host
-                // compares both — the compat prefix and its own expected
-                // profile digest — never a whole-payload string equality.
                 std::string ready_error;
-                if (!workerlet::host::verify_worker_ready(
+                if (!verify_worker_ready(
                         std::vector<std::uint8_t>(event.payload.data,
                                                   event.payload.data + event.payload.size),
                         options.runtime_compatibility_id, expected_ready, &ready_error)) {
@@ -547,8 +283,6 @@ WarmResult warm_worker(const ManagedHostOptions& options, const std::string& ten
                     return out;
                 }
                 out.ok = true;
-                // M2 item 7: §12.1 worker family on the READY edge; the
-                // health probe phase is what the READY handshake is.
                 emit_log(options.log, LogLane::kControl,
                          {.event = log_events::kWorkerReady,
                           .app = options.application,
@@ -579,8 +313,6 @@ WarmResult warm_worker(const ManagedHostOptions& options, const std::string& ten
             out.error = "worker event error";
             return out;
         }
-        // The process-level stop signal aborts the handshake promptly: a
-        // SIGTERM shutdown must not wait out the 15-second READY deadline.
         if (options.stop_requested != nullptr && options.stop_requested->load()) {
             destroy_unadopted_worker(out.worker);
             out.worker = nullptr;
@@ -593,40 +325,33 @@ WarmResult warm_worker(const ManagedHostOptions& options, const std::string& ten
             out.error = "worker READY timeout";
             return out;
         }
-        // Wait through the WorkerEventSource adapter (the single Host
-        // adapter for the worker IPC descriptor), in bounded slices so the
-        // stop signal is observed promptly.
         const std::chrono::steady_clock::time_point wait_until =
             std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(100));
         event_source.wait(wait_until);
     }
 }
 
-// PR-09c §8.3/§9.3: the generation's replacement factory — spawn/load/flush
-// from the deploy's own options, artifact, source name, effective config
 struct WarmPoolResult {
     bool ok = false;
     std::vector<workerlet_worker*> workers;
     std::string error; // static text
 };
 
-// Warm `count` distinct worker processes, each READY and
-// compatibility-verified. The pool is atomic: when any single worker fails
-// to warm, every already-warmed worker is destroyed and recycled.
-WarmPoolResult warm_worker_pool(const ManagedHostOptions& options, const std::string& tenant,
+WarmPoolResult warm_worker_pool(const ManagedHostOptions& options,
+                                const GenerationStoreContext& store_ctx, const std::string& tenant,
                                 std::uint32_t count, const std::vector<std::uint8_t>& bundle,
                                 bool trusted_bytecode, const std::string& source_name,
                                 const std::string& generation, const EffectiveConfig& effective,
                                 const std::vector<std::pair<std::string, std::string>>& env_values,
-                                const std::vector<workerlet::host::EffectiveBinding>& bindings,
+                                const std::vector<EffectiveBinding>& bindings,
                                 const CommittedBundleMeta* expected_meta,
                                 const std::shared_ptr<GenerationSealedSource>& sealed_source) {
     WarmPoolResult out;
     out.workers.reserve(count);
     for (std::uint32_t index = 0; index < count; ++index) {
         const WarmResult warm =
-            warm_worker(options, tenant, bundle, trusted_bytecode, source_name, generation,
-                        effective, env_values, bindings, expected_meta, sealed_source);
+            warm_worker(options, store_ctx, tenant, bundle, trusted_bytecode, source_name,
+                        generation, effective, env_values, bindings, expected_meta, sealed_source);
         if (!warm.ok) {
             for (workerlet_worker* worker : out.workers) {
                 destroy_unadopted_worker(worker);
@@ -641,89 +366,74 @@ WarmPoolResult warm_worker_pool(const ManagedHostOptions& options, const std::st
     return out;
 }
 
-// Cross-platform adapter for the active-state persist contract built on
-// ManagedDir (Linux / macOS / Windows). All I/O is anchored to the verified
-// App state directory without following symlinks or NTFS reparse points.
-class ManagedActiveStateFilesystem final : public ActiveStateFilesystem {
-  public:
-    explicit ManagedActiveStateFilesystem(const ManagedDir& app_dir) : app_dir_(app_dir) {}
-    ~ManagedActiveStateFilesystem() override = default;
-    ManagedActiveStateFilesystem(const ManagedActiveStateFilesystem&) = delete;
-    ManagedActiveStateFilesystem& operator=(const ManagedActiveStateFilesystem&) = delete;
-
-    ActiveStateIoStatus cleanup_stale_active_temps() override {
-        std::vector<ManagedDirEntry> entries;
-        if (!app_dir_.list_entries(&entries)) {
-            return ActiveStateIoStatus::kError;
+WorkerExecutor::WorkerFactory make_generation_factory(
+    const ManagedHostOptions& options, const std::string& tenant,
+    const std::vector<std::uint8_t>& bundle, const std::string& generation_digest,
+    bool trusted_bytecode, const std::string& source_name, const EffectiveConfig& effective,
+    const std::vector<std::pair<std::string, std::string>>& env_values,
+    const std::vector<EffectiveBinding>& bindings, const CommittedBundleMeta& expected_bundle_meta,
+    const std::shared_ptr<GenerationSealedSource>& sealed_source) {
+    WorkerLaunchPlan plan;
+    std::string configuration_error;
+    const bool configured = build_managed_launch_plan(options, tenant, effective, env_values,
+                                                      bindings, &plan, &configuration_error);
+    const GenerationStoreContext store_ctx = make_store_context(options);
+    const std::string expected_bundle_sha256 = sha256_hex(bundle);
+    const std::size_t expected_bundle_size = bundle.size();
+    const bool disk_backed = !options.state_root.empty() && !generation_digest.empty();
+    const std::vector<std::uint8_t> inline_bundle =
+        disk_backed ? std::vector<std::uint8_t>{} : bundle;
+    WorkerExecutor::WorkerFactory factory =
+        [options, store_ctx, plan, inline_bundle, generation_digest, expected_bundle_sha256,
+         expected_bundle_size, expected_bundle_meta, sealed_source, disk_backed, trusted_bytecode,
+         source_name, bindings, configured,
+         configuration_error](workerlet_worker** out, std::string* factory_error) -> bool {
+        if (!configured) {
+            *factory_error = configuration_error;
+            return false;
         }
-        for (const ManagedDirEntry& entry : entries) {
-            if (!entry.is_directory && entry.name.compare(0, 16, "active.json.tmp.") == 0) {
-                (void)app_dir_.unlink_file(entry.name, /*ignore_missing=*/true);
+        if (options.stop_requested != nullptr && options.stop_requested->load()) {
+            *factory_error = "host stop requested";
+            return false;
+        }
+        std::vector<std::uint8_t> loaded_bundle;
+        std::shared_ptr<const ImmutableRoSourceHandle> borrowed_source;
+        const std::vector<std::uint8_t>* bundle_ptr = &inline_bundle;
+        bool launch_as_bytecode = trusted_bytecode;
+        if (disk_backed && !trusted_bytecode &&
+            expected_bundle_size >= kMinLocalBytecodeCacheSourceBytes &&
+            try_load_cached_generation_artifact(
+                store_ctx, generation_digest, expected_bundle_sha256, expected_bundle_size,
+                expected_bundle_meta.has_stat ? &expected_bundle_meta : nullptr, source_name,
+                sealed_source, &loaded_bundle, &borrowed_source)) {
+            bundle_ptr = &loaded_bundle;
+            launch_as_bytecode = true;
+        } else if (disk_backed) {
+            if (!read_verified_committed_bundle(store_ctx, generation_digest,
+                                                expected_bundle_sha256, &loaded_bundle,
+                                                factory_error)) {
+                return false;
             }
+            bundle_ptr = &loaded_bundle;
         }
-        return ActiveStateIoStatus::kOk;
-    }
-    ActiveStateReadResult read_active_file() override {
-        ActiveStateReadResult result;
-        std::vector<std::uint8_t> bytes;
-        const ManagedFsError st =
-            app_dir_.read_regular_file("active.json", kMaxActiveStateBytes, &bytes);
-        if (st == ManagedFsError::kNotFound) {
-            result.status = ActiveStateIoStatus::kNotFound;
-            return result;
+        std::string spawn_error;
+        workerlet_worker* worker = spawn_loaded_worker_from_plan(
+            options, plan, bindings, *bundle_ptr, launch_as_bytecode, source_name, &spawn_error,
+            nullptr, borrowed_source ? borrowed_source->handle() : -1,
+            borrowed_source ? borrowed_source->size() : 0);
+        borrowed_source.reset();
+        if (worker == nullptr) {
+            *factory_error = spawn_error;
+            return false;
         }
-        if (st != ManagedFsError::kOk) {
-            result.status = ActiveStateIoStatus::kError;
-            return result;
-        }
-        result.status = ActiveStateIoStatus::kOk;
-        result.bytes.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-        return result;
+        *out = worker;
+        return true;
+    };
+    if (configured) {
+        factory.expected_ready = plan.expected_ready;
     }
-    GenerationCompleteness inspect_generation(std::string_view generation) override {
-        ManagedDir gen_dir;
-        ManagedFsError err = ManagedFsError::kOk;
-        if (!open_generation_dir(app_dir_, generation, &gen_dir,
-                                 /*ensure_generations_parent=*/false, &err)) {
-            return err == ManagedFsError::kNotFound ? GenerationCompleteness::kMissing
-                                                    : GenerationCompleteness::kError;
-        }
-        const ManagedFsError marker_status = gen_dir.stat_regular_file(kCompleteMarker);
-        if (marker_status == ManagedFsError::kNotFound) {
-            return GenerationCompleteness::kMissing;
-        }
-        return marker_status == ManagedFsError::kOk ? GenerationCompleteness::kComplete
-                                                    : GenerationCompleteness::kError;
-    }
-    ActiveStateIoStatus create_active_temp_exclusive(std::string_view temp_name) override {
-        ManagedFsError err = ManagedFsError::kOk;
-        if (app_dir_.create_exclusive_empty_file(temp_name, &err)) {
-            return ActiveStateIoStatus::kOk;
-        }
-        return err == ManagedFsError::kAlreadyExists ? ActiveStateIoStatus::kAlreadyExists
-                                                     : ActiveStateIoStatus::kError;
-    }
-    ActiveStateIoStatus write_active_temp(std::string_view temp_name,
-                                          std::string_view bytes) override {
-        return app_dir_.write_existing_regular_file(temp_name, bytes) ? ActiveStateIoStatus::kOk
-                                                                      : ActiveStateIoStatus::kError;
-    }
-    ActiveStateIoStatus sync_active_temp(std::string_view temp_name) override {
-        return app_dir_.sync_existing_regular_file(temp_name, /*barrier_sync=*/true)
-                   ? ActiveStateIoStatus::kOk
-                   : ActiveStateIoStatus::kError;
-    }
-    ActiveStateIoStatus rename_temp_over_active(std::string_view temp_name) override {
-        return app_dir_.atomic_replace_file(temp_name, "active.json") ? ActiveStateIoStatus::kOk
-                                                                      : ActiveStateIoStatus::kError;
-    }
-    ActiveStateIoStatus sync_app_directory() override {
-        return app_dir_.sync_dir_barrier() ? ActiveStateIoStatus::kOk : ActiveStateIoStatus::kError;
-    }
-
-  private:
-    const ManagedDir& app_dir_;
-};
+    return factory;
+}
 
 bool reserve_tenant_quota_for_deploy(ManagedHostOptions* options, const std::string& tenant,
                                      std::uint32_t min_ready, std::uint32_t warm_workers,
@@ -794,19 +504,6 @@ bool reserve_deploy_capacity(ManagedHostOptions* options, const std::string& eff
     return true;
 }
 
-// §9.3 activation transaction tail, shared by every successful warm path
-// (deploy and idempotent redeploy): prepare (before the persist, may
-// fail) → persist (may fail) → commit (after the persist, noexcept).
-//
-// Caller contract:
-//   - a failed prepare has already destroyed the warmed workers it was
-//     handed (create_adopted's failure contract); the coordinator never
-//     destroys them again,
-//   - prepare adopts the fleet, so the coordinator clears the borrowed view,
-//   - the §9.4 ledger reserve is settled here: commit on success, abort
-//     on a failed persist (a failed warm never reaches this point and
-//     must roll its own reserve back).
-// Returns true when the activation was committed.
 bool finish_activation(ManagedHostOptions* options, DeployOutcome* outcome,
                        const std::vector<workerlet_worker*>& warm, const std::string& version,
                        const std::string& generation_digest, const ManagedDir& app_state_dir,
@@ -817,7 +514,6 @@ bool finish_activation(ManagedHostOptions* options, DeployOutcome* outcome,
     auto plan = options->prepare_activation(options->application, *outcome, &plan_error);
     outcome->workers.clear();
     if (plan == nullptr) {
-        // The failed prepare destroyed the warmed workers.
         release_pre_acquired_elastic(options, outcome);
         if (options->ledger)
             options->ledger->abort_reserve(options->application, outcome->effective.min_ready,
@@ -869,8 +565,6 @@ bool finish_activation(ManagedHostOptions* options, DeployOutcome* outcome,
         return false;
     }
     // ---- commit (noexcept; see activation_transaction.h) ----
-    // Classify the old pool before a commit callback can let its reaper
-    // finish. A pool lease also handles a generation reaped during warm.
     if (options->ledger != nullptr) {
         if (capacity) {
             if (replacement)
@@ -881,15 +575,14 @@ bool finish_activation(ManagedHostOptions* options, DeployOutcome* outcome,
         } else if (replacement) {
             options->ledger->commit_replace(options->application, outcome->effective.min_ready,
                                             options->ledger->steady_of(options->application));
-        } else
+        } else {
             options->ledger->commit_fresh(options->application);
+        }
     }
     options->commit_activation(plan.get());
     release_tenant_quota_for_deploy(options);
     status->state = OperationState::kActive;
     outcome->ok = true;
-    // M2 item 7: §12.1 deploy family — the generation is active; the
-    // caller's drain (old pool) belongs to the caller's data-plane.
     emit_deploy_stage(options->metrics, "activate", "ok", options->application);
     emit_log(options->log, LogLane::kControl,
              {.event = log_events::kDeployStage,
@@ -900,1052 +593,24 @@ bool finish_activation(ManagedHostOptions* options, DeployOutcome* outcome,
     return true;
 }
 
-bool open_verified_state_root(const std::string& state_root, ManagedDir* out,
-                              ManagedFsError* err_code = nullptr) {
-    return ManagedDir::open_verified_root(state_root, out, nullptr, err_code);
-}
-
-bool open_verified_app_state_dir(const ManagedDir& state_dir, const std::string& application,
-                                 bool create, ManagedDir* out, ManagedFsError* err_code = nullptr) {
-    ManagedDir apps_dir;
-    const bool got_apps =
-        create ? state_dir.ensure_verified_subdir("apps", &apps_dir, nullptr, err_code)
-               : state_dir.open_verified_subdir("apps", &apps_dir, nullptr, err_code);
-    if (!got_apps) {
-        return false;
-    }
-    return create ? apps_dir.ensure_verified_subdir(application, out, nullptr, err_code)
-                  : apps_dir.open_verified_subdir(application, out, nullptr, err_code);
-}
-
-// Strict parse of a canonical digest document, {"generation":"sha256:.."}:
-// exactly one field, no duplicates, no unknown or extra fields, and a
-// well-formed generation digest value. Version mappings and the committed
-// generation.json share this shape; a damaged or foreign file never passes
-// as a mapping (a substring scan would accept trailing garbage and unknown
-// fields).
-bool parse_generation_digest_document(const std::string& bytes, std::string* out) {
-    if (bytes.empty() || bytes.size() > 4096) {
-        return false;
-    }
-    json_error_t parse_error;
-    UniqueJson root(json_loadb(bytes.data(), bytes.size(), JSON_REJECT_DUPLICATES, &parse_error));
-    if (!root || !json_is_object(root.get()) || json_object_size(root.get()) != 1) {
-        return false;
-    }
-    json_t* generation = json_object_get(root.get(), "generation");
-    if (!json_is_string(generation)) {
-        return false;
-    }
-    const std::string digest = json_string_value(generation);
-    if (digest.size() != 71 || digest.compare(0, 7, "sha256:") != 0) {
-        return false;
-    }
-    for (std::size_t index = 7; index < digest.size(); ++index) {
-        const char c = digest[index];
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
-            return false;
-        }
-    }
-    *out = digest;
-    return true;
-}
-
-// Tri-state result of a bounded committed-snapshot read.
-enum class ReadFileStatus {
-    kOk,
-    kNotFound,
-    kInvalid,
-};
-
-ReadFileStatus read_file_at(const ManagedDir& dir, std::string_view name, std::size_t max_bytes,
-                            std::string* content, FileStatIdentity* out_stat = nullptr) {
-    std::vector<std::uint8_t> bytes;
-    const ManagedFsError st = dir.read_regular_file(name, max_bytes, &bytes, out_stat);
-    if (st == ManagedFsError::kNotFound) {
-        return ReadFileStatus::kNotFound;
-    }
-    if (st != ManagedFsError::kOk) {
-        return ReadFileStatus::kInvalid;
-    }
-    content->assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    return ReadFileStatus::kOk;
-}
-
-bool bundle_stat_matches(const FileStatIdentity& actual, const FileStatIdentity& expected) {
-    return actual.dev == expected.dev && actual.inode == expected.inode &&
-           actual.size == expected.size && actual.mtime_sec == expected.mtime_sec &&
-           actual.mtime_nsec == expected.mtime_nsec && actual.ctime_sec == expected.ctime_sec &&
-           actual.ctime_nsec == expected.ctime_nsec;
-}
-
-std::shared_ptr<const workerlet::host::ImmutableRoSourceHandle> GenerationSealedSource::acquire(
-    const ManagedDir& gen_dir, std::string_view expected_source_sha256_hex,
-    std::size_t expected_bundle_size, const CommittedBundleMeta* expected_meta,
-    std::span<const std::uint8_t> image) {
-    const auto mapping_size =
-        workerlet::host::local_cache_mapping_size(expected_bundle_size, image.size());
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        if (handle_ && handle_->valid() && handle_->size() == mapping_size) {
-            return handle_;
-        }
-    }
-    std::string bundle_str;
-    FileStatIdentity st;
-    if (read_file_at(gen_dir, "bundle.bin", kMaxArtifactFileBytes, &bundle_str, &st) !=
-        ReadFileStatus::kOk) {
-        return nullptr;
-    }
-    if (bundle_str.size() != expected_bundle_size ||
-        bundle_str.size() > workerlet::host::kMaxLocalBytecodeCacheBytes) {
-        return nullptr;
-    }
-    if (expected_meta != nullptr && expected_meta->has_stat &&
-        !bundle_stat_matches(st, expected_meta->bundle_stat)) {
-        return nullptr;
-    }
-    const std::vector<std::uint8_t> bundle_bytes(bundle_str.begin(), bundle_str.end());
-    const std::string actual_hex = sha256_hex(bundle_bytes);
-    std::string_view actual_view(actual_hex);
-    if (actual_view.starts_with("sha256:")) {
-        actual_view.remove_prefix(7U);
-    }
-    if (actual_view != expected_source_sha256_hex) {
-        return nullptr;
-    }
-    workerlet::host::ImmutableRoSourceHandle created;
-    if (!workerlet::host::create_local_cache_mapping(bundle_bytes, image, &created, nullptr) ||
-        !created.valid()) {
-        return nullptr;
-    }
-    auto shared = std::make_shared<workerlet::host::ImmutableRoSourceHandle>(std::move(created));
-    std::lock_guard<std::mutex> lock(mu_);
-    if (handle_ && handle_->valid() && handle_->size() == mapping_size) {
-        return handle_;
-    }
-    handle_ = std::move(shared);
-    return handle_;
-}
-
-CommittedBundleMeta capture_committed_bundle_meta(const ManagedHostOptions& options,
-                                                  const std::string& generation_digest,
-                                                  std::size_t expected_bundle_size) {
-    CommittedBundleMeta meta;
-    if (options.state_root.empty() || generation_digest.empty() || expected_bundle_size == 0) {
-        return meta;
-    }
-    ManagedDir state_dir;
-    ManagedDir app_state_dir;
-    ManagedDir gen_dir;
-    if (!open_verified_state_root(options.state_root, &state_dir) ||
-        !open_verified_app_state_dir(state_dir, options.application, /*create=*/false,
-                                     &app_state_dir) ||
-        !open_generation_dir(app_state_dir, generation_digest, &gen_dir)) {
-        return meta;
-    }
-    FileStatIdentity st;
-    if (gen_dir.stat_regular_file("bundle.bin", &st) == ManagedFsError::kOk && st.size > 0 &&
-        st.size == static_cast<std::uint64_t>(expected_bundle_size)) {
-        meta.has_stat = true;
-        meta.bundle_stat = st;
-    }
-    std::string sidecar_str;
-    FileStatIdentity cache_st;
-    if (read_file_at(gen_dir, workerlet::bytecode_format::kLocalCacheSidecarFile,
-                     kMaxArtifactFileBytes, &sidecar_str, &cache_st) == ReadFileStatus::kOk &&
-        cache_st.size > 0) {
-        const std::vector<std::uint8_t> sidecar_bytes(sidecar_str.begin(), sidecar_str.end());
-        meta.has_cache_stat = true;
-        meta.cache_stat = cache_st;
-        meta.cache_sha256 = sha256_hex(sidecar_bytes);
-    }
-    return meta;
-}
-
-void ensure_generation_local_bytecode_cache(const ManagedDir& app_state_dir,
-                                            const ManagedHostOptions& options,
-                                            const std::string& generation_digest,
-                                            const std::vector<std::uint8_t>& bundle,
-                                            const std::string& source_name, bool strict_sandbox,
-                                            const std::string& operation_id) {
-    if (!app_state_dir.is_open() || options.worker_path.empty() ||
-        options.runtime_compatibility_id.empty() || generation_digest.empty() ||
-        operation_id.empty() ||
-        bundle.size() < workerlet::host::kMinLocalBytecodeCacheSourceBytes ||
-        bundle.size() > workerlet::host::kMaxLocalBytecodeCacheBytes) {
-        return;
-    }
-    const std::span<const std::uint8_t> hmac_key = effective_local_cache_hmac_key(options);
-    if (hmac_key.size() != workerlet::host::kLocalBytecodeCacheHmacKeyBytes) {
-        return;
-    }
-    ManagedDir gen_dir;
-    if (!open_generation_dir(app_state_dir, generation_digest, &gen_dir)) {
-        return;
-    }
-    const std::string expected_hex_full = sha256_hex(bundle);
-    std::string_view expected_hex(expected_hex_full);
-    if (expected_hex.starts_with("sha256:")) {
-        expected_hex.remove_prefix(7U);
-    }
-    std::string existing_sidecar;
-    if (read_file_at(gen_dir, workerlet::bytecode_format::kLocalCacheSidecarFile,
-                     kMaxArtifactFileBytes, &existing_sidecar) == ReadFileStatus::kOk) {
-        const std::span<const std::uint8_t> span(
-            reinterpret_cast<const std::uint8_t*>(existing_sidecar.data()),
-            existing_sidecar.size());
-        std::vector<std::uint8_t> verified;
-        if (workerlet::host::decode_and_verify_local_bytecode_cache_sidecar(
-                span, options.runtime_compatibility_id, expected_hex, source_name, hmac_key,
-                &verified, nullptr)) {
-            return;
-        }
-    }
-    std::vector<std::uint8_t> compiled_qjsb;
-    std::string compile_err;
-    if (!workerlet::host::compile_local_bytecode_cache(
-            options.worker_path, source_name, bundle, strict_sandbox,
-            workerlet::host::kDefaultLocalCompileTimeoutMs, &compiled_qjsb, &compile_err,
-            options.stop_requested)) {
-        return;
-    }
-    std::vector<std::uint8_t> sidecar_bytes;
-    std::string encode_err;
-    if (!workerlet::host::encode_local_bytecode_cache_sidecar(
-            options.runtime_compatibility_id, source_name, bundle, compiled_qjsb, hmac_key,
-            &sidecar_bytes, &encode_err)) {
-        return;
-    }
-    const std::string tmp_name =
-        std::string(workerlet::bytecode_format::kLocalCacheSidecarFile) + ".tmp." + operation_id;
-    std::string write_err;
-    if (write_file_at(gen_dir, tmp_name, std::string(sidecar_bytes.begin(), sidecar_bytes.end()),
-                      &write_err)) {
-        if (gen_dir.atomic_replace_file(tmp_name,
-                                        workerlet::bytecode_format::kLocalCacheSidecarFile)) {
-            (void)gen_dir.sync_dir_barrier();
-        } else {
-            (void)gen_dir.unlink_file(tmp_name, /*ignore_missing=*/true);
-        }
-    } else {
-        (void)gen_dir.unlink_file(tmp_name, /*ignore_missing=*/true);
-    }
-}
-
-bool try_load_cached_generation_artifact(
-    const ManagedHostOptions& options, const std::string& generation_digest,
-    const std::string& expected_source_sha256_hex, std::size_t expected_bundle_size,
-    const CommittedBundleMeta* expected_meta, const std::string& source_name,
-    const std::shared_ptr<GenerationSealedSource>& sealed_source,
-    std::vector<std::uint8_t>* out_bytecode,
-    std::shared_ptr<const workerlet::host::ImmutableRoSourceHandle>* out_ro_source) {
-    std::string_view expected_hex(expected_source_sha256_hex);
-    if (expected_hex.starts_with("sha256:")) {
-        expected_hex.remove_prefix(7U);
-    }
-    const std::span<const std::uint8_t> hmac_key = effective_local_cache_hmac_key(options);
-    if (options.state_root.empty() || generation_digest.empty() ||
-        options.runtime_compatibility_id.empty() || expected_hex.size() != 64U ||
-        expected_bundle_size == 0 ||
-        expected_bundle_size > workerlet::host::kMaxLocalBytecodeCacheBytes ||
-        hmac_key.size() != workerlet::host::kLocalBytecodeCacheHmacKeyBytes ||
-        out_bytecode == nullptr || out_ro_source == nullptr) {
-        return false;
-    }
-    if (expected_meta != nullptr && !expected_meta->has_cache_stat) {
-        return false;
-    }
-    ManagedDir state_dir;
-    ManagedDir app_state_dir;
-    ManagedDir gen_dir;
-    if (!open_verified_state_root(options.state_root, &state_dir) ||
-        !open_verified_app_state_dir(state_dir, options.application, /*create=*/false,
-                                     &app_state_dir) ||
-        !open_generation_dir(app_state_dir, generation_digest, &gen_dir)) {
-        return false;
-    }
-    std::string sidecar_str;
-    FileStatIdentity cache_st;
-    const ReadFileStatus sidecar_status =
-        read_file_at(gen_dir, workerlet::bytecode_format::kLocalCacheSidecarFile,
-                     kMaxArtifactFileBytes, &sidecar_str, &cache_st);
-    if (sidecar_status != ReadFileStatus::kOk) {
-        return false;
-    }
-    if (expected_meta != nullptr && expected_meta->has_cache_stat) {
-        if (!bundle_stat_matches(cache_st, expected_meta->cache_stat)) {
-            return false;
-        }
-        const std::vector<std::uint8_t> sidecar_bytes(sidecar_str.begin(), sidecar_str.end());
-        if (sha256_hex(sidecar_bytes) != expected_meta->cache_sha256) {
-            return false;
-        }
-    }
-    const std::span<const std::uint8_t> sidecar_span(
-        reinterpret_cast<const std::uint8_t*>(sidecar_str.data()), sidecar_str.size());
-    std::vector<std::uint8_t> verified_qjsb;
-    if (!workerlet::host::decode_and_verify_local_bytecode_cache_sidecar(
-            sidecar_span, options.runtime_compatibility_id, expected_hex, source_name, hmac_key,
-            &verified_qjsb, nullptr)) {
-        return false;
-    }
-    FileStatIdentity st;
-    if (gen_dir.stat_regular_file("bundle.bin", &st) != ManagedFsError::kOk || st.size == 0 ||
-        st.size != static_cast<std::uint64_t>(expected_bundle_size) ||
-        st.size > workerlet::host::kMaxLocalBytecodeCacheBytes) {
-        return false;
-    }
-    if (expected_meta != nullptr && expected_meta->has_stat &&
-        !bundle_stat_matches(st, expected_meta->bundle_stat)) {
-        return false;
-    }
-    std::shared_ptr<const workerlet::host::ImmutableRoSourceHandle> ro_source;
-    if (sealed_source != nullptr) {
-        ro_source = sealed_source->acquire(gen_dir, expected_hex, expected_bundle_size,
-                                           expected_meta, verified_qjsb);
-    } else {
-        GenerationSealedSource ephemeral;
-        ro_source = ephemeral.acquire(gen_dir, expected_hex, expected_bundle_size, expected_meta,
-                                      verified_qjsb);
-    }
-    if (!ro_source || !ro_source->valid()) {
-        return false;
-    }
-    *out_bytecode = std::move(verified_qjsb);
-    *out_ro_source = std::move(ro_source);
-    return true;
-}
-
-// Captures the deployment artifact, env values, and effective config BY VALUE
-// so replacements/scale-outs reproduce the exact generation after deploy.
-// When state_root is non-empty, bytes are re-read from committed bundle.bin and
-// verified against expected_bundle_sha256 (avoiding retaining ~16 MiB per app).
-WorkerExecutor::WorkerFactory
-make_generation_factory(const ManagedHostOptions& options, const std::string& tenant,
-                        const std::vector<std::uint8_t>& bundle,
-                        const std::string& generation_digest, bool trusted_bytecode,
-                        const std::string& source_name, const EffectiveConfig& effective,
-                        const std::vector<std::pair<std::string, std::string>>& env_values,
-                        const std::vector<workerlet::host::EffectiveBinding>& bindings,
-                        const CommittedBundleMeta& expected_bundle_meta,
-                        const std::shared_ptr<GenerationSealedSource>& sealed_source) {
-    workerlet_worker_config config;
-    workerlet_resource_limits limits;
-    std::string configuration_error;
-    const bool configured =
-        prepare_managed_worker_config(options, effective, config, limits, &configuration_error);
-    const std::string expected_bundle_sha256 = sha256_hex(bundle);
-    const std::size_t expected_bundle_size = bundle.size();
-    const bool disk_backed = !options.state_root.empty() && !generation_digest.empty();
-    const std::vector<std::uint8_t> inline_bundle =
-        disk_backed ? std::vector<std::uint8_t>{} : bundle;
-    WorkerExecutor::WorkerFactory factory =
-        [options, tenant, inline_bundle, generation_digest, expected_bundle_sha256,
-         expected_bundle_size, expected_bundle_meta, sealed_source, disk_backed, trusted_bytecode,
-         source_name, effective, env_values, bindings, configured,
-         configuration_error](workerlet_worker** out, std::string* factory_error) -> bool {
-        if (!configured) {
-            *factory_error = configuration_error;
-            return false;
-        }
-        if (options.stop_requested != nullptr && options.stop_requested->load()) {
-            *factory_error = "host stop requested";
-            return false;
-        }
-        std::vector<std::uint8_t> loaded_bundle;
-        std::shared_ptr<const workerlet::host::ImmutableRoSourceHandle> borrowed_source;
-        const std::vector<std::uint8_t>* bundle_ptr = &inline_bundle;
-        bool launch_as_bytecode = trusted_bytecode;
-        if (disk_backed && !trusted_bytecode &&
-            expected_bundle_size >= workerlet::host::kMinLocalBytecodeCacheSourceBytes &&
-            try_load_cached_generation_artifact(
-                options, generation_digest, expected_bundle_sha256, expected_bundle_size,
-                expected_bundle_meta.has_stat ? &expected_bundle_meta : nullptr, source_name,
-                sealed_source, &loaded_bundle, &borrowed_source)) {
-            bundle_ptr = &loaded_bundle;
-            launch_as_bytecode = true;
-        } else if (disk_backed) {
-            ManagedDir state_dir;
-            ManagedDir app_state_dir;
-            ManagedDir gen_dir;
-            if (!open_verified_state_root(options.state_root, &state_dir)) {
-                *factory_error = "cannot open verified state root";
-                return false;
-            }
-            if (!open_verified_app_state_dir(state_dir, options.application, /*create=*/false,
-                                             &app_state_dir)) {
-                *factory_error = "cannot open verified app state directory";
-                return false;
-            }
-            if (!open_generation_dir(app_state_dir, generation_digest, &gen_dir)) {
-                *factory_error = "cannot open committed generation";
-                return false;
-            }
-            std::string disk_bytes;
-            const ReadFileStatus read_status =
-                read_file_at(gen_dir, "bundle.bin", kMaxArtifactFileBytes, &disk_bytes);
-            if (read_status != ReadFileStatus::kOk) {
-                *factory_error = "cannot read committed generation bundle";
-                return false;
-            }
-            loaded_bundle.assign(disk_bytes.begin(), disk_bytes.end());
-            if (sha256_hex(loaded_bundle) != expected_bundle_sha256) {
-                *factory_error = "committed generation bundle digest mismatch";
-                return false;
-            }
-            bundle_ptr = &loaded_bundle;
-        }
-        std::string spawn_error;
-        workerlet_worker* worker = spawn_loaded_worker(
-            options, tenant, *bundle_ptr, launch_as_bytecode, source_name, effective, env_values,
-            bindings, &spawn_error, nullptr, borrowed_source ? borrowed_source->handle() : -1,
-            borrowed_source ? borrowed_source->size() : 0);
-        borrowed_source.reset();
-        if (worker == nullptr) {
-            *factory_error = spawn_error;
-            return false;
-        }
-        *out = worker;
-        return true;
-    };
-    if (configured) {
-        factory.expected_ready = workerlet::host::expected_worker_ready_proof(bindings, config);
-    }
-    return factory;
-}
-
-// digest of the published content. Returns -1 when the version was never
-// published, 0 when the recorded generation matches (idempotent redeploy),
-// 1 when the same Version ID holds different content (immutability
-
-// conflict), and -2 on any I/O error or malformed document.
-int check_version_mapping(const ManagedDir& app_dir, const std::string& version,
-                          const std::string& generation) {
-    const std::string mapping_name = version + ".json";
-    ManagedDir versions_dir;
-    ManagedFsError err = ManagedFsError::kOk;
-    if (!open_verified_subdir(app_dir, "versions", &versions_dir, &err)) {
-        return err == ManagedFsError::kNotFound ? -1 : -2;
-    }
-    std::string bytes;
-    const ReadFileStatus read_status = read_file_at(versions_dir, mapping_name, 4096, &bytes);
-    if (read_status == ReadFileStatus::kNotFound) {
-        return -1;
-    }
-    if (read_status != ReadFileStatus::kOk) {
-        return -2;
-    }
-    std::string recorded;
-    if (!parse_generation_digest_document(bytes, &recorded)) {
-        return -2;
-    }
-    return recorded == generation ? 0 : 1;
-}
-
-bool generation_is_complete(const ManagedDir& app_dir, const std::string& generation) {
-    ManagedDir gen_dir;
-    if (!open_generation_dir(app_dir, generation, &gen_dir)) {
-        return false;
-    }
-    return gen_dir.stat_regular_file(kCompleteMarker) == ManagedFsError::kOk;
-}
-
-bool write_version_mapping(const ManagedDir& app_dir, const std::string& version,
-                           const std::string& generation, std::string* error) {
-    ManagedDir versions_dir;
-    if (!prepare_subdir_at(app_dir, "versions", &versions_dir)) {
-        *error = "cannot prepare version mapping directory";
-        return false;
-    }
-    const bool ok = write_file_at(versions_dir, version + ".json",
-                                  "{\"generation\":\"" + generation + "\"}\n", error,
-                                  /*barrier_sync=*/true);
-    if (ok && !versions_dir.sync_dir_barrier(error)) {
-        *error = "cannot sync version mapping directory";
-        return false;
-    }
-    return ok;
-}
-
-bool open_verified_app_secret_dir(const ManagedHostOptions& options, ManagedDir* out) {
-    if (options.secret_root_template_dir != nullptr) {
-        return options.secret_root_template_dir->open_verified_subdir(options.application, out);
-    }
-    return false;
-}
-
-bool has_secret_root_configured(const ManagedHostOptions& options) {
-    return options.secret_root_template_dir != nullptr &&
-           options.secret_root_template_dir->is_open();
-}
-
-bool has_applications_root_configured(const ManagedHostOptions& options) {
-    return options.applications_root_dir != nullptr && options.applications_root_dir->is_open();
-}
-
-// Rejects any key of `object` not listed in `allowed`. Used by the
-// snapshot parsers below: committed metadata is Host-produced canonical
-// JSON, so an unknown field is corruption, not a forward-compatible
-// extension.
-bool reject_unknown_keys(json_t* object, const std::set<std::string>& allowed) {
-    const char* key = nullptr;
-    json_t* value = nullptr;
-    json_object_foreach(object, key, value) {
-        if (allowed.find(key) == allowed.end()) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool parse_env_metadata(const std::string& json, std::vector<EnvironmentSnapshotMetadata>* out,
-                        std::string* error) {
-    json_error_t parse_error;
-    UniqueJson root(json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES, &parse_error));
-    if (!root || !json_is_object(root.get()) || json_object_size(root.get()) != 1) {
-        *error = "invalid environment metadata snapshot";
-        return false;
-    }
-    json_t* environment = json_object_get(root.get(), "environment");
-    if (!json_is_array(environment)) {
-        *error = "invalid environment metadata snapshot";
-        return false;
-    }
-    std::size_t index = 0;
-    json_t* item = nullptr;
-    json_array_foreach(environment, index, item) {
-        if (!json_is_object(item)) {
-            *error = "invalid environment metadata entry";
-            return false;
-        }
-        static const std::set<std::string> kEntryFields = {
-            "name",
-            "source",
-            "keyId",
-            "revision",
-        };
-        if (!reject_unknown_keys(item, kEntryFields)) {
-            *error = "unknown environment metadata field";
-            return false;
-        }
-        json_t* name = json_object_get(item, "name");
-        json_t* source = json_object_get(item, "source");
-        json_t* key_id = json_object_get(item, "keyId");
-        json_t* revision = json_object_get(item, "revision");
-        if (!json_is_string(name) || !json_is_string(source)) {
-            *error = "invalid environment metadata entry";
-            return false;
-        }
-        EnvironmentSnapshotMetadata metadata;
-        metadata.name = json_string_value(name);
-        const std::string source_text = json_string_value(source);
-        if (source_text == "secret") {
-            if (!json_is_string(key_id) || !json_is_string(revision)) {
-                *error = "invalid secret environment metadata entry";
-                return false;
-            }
-            metadata.source = EnvironmentValueSource::kSecret;
-            metadata.secret_key_id = json_string_value(key_id);
-            metadata.opaque_revision = json_string_value(revision);
-        } else if (source_text == "literal") {
-            metadata.source = EnvironmentValueSource::kLiteral;
-        } else {
-            *error = "invalid environment metadata source";
-            return false;
-        }
-        out->push_back(std::move(metadata));
-    }
-    return true;
-}
-
-// Deserializes the committed artifact.json record.
-bool parse_artifact_json(const std::string& json, SelectedArtifactKind* selected,
-                         std::string* source_name, std::string* attestation_digest,
-                         std::string* error) {
-    json_error_t parse_error;
-    UniqueJson root(json_loadb(json.data(), json.size(), JSON_REJECT_DUPLICATES, &parse_error));
-    if (!root || !json_is_object(root.get())) {
-        *error = "invalid artifact snapshot";
-        return false;
-    }
-    // M2 item 7: "reason" is OPTIONAL — an old committed artifact record
-    // (or a non-fallback deployment) simply has none. The three original
-    // fields stay mandatory, so an old record parses exactly as before
-    // (fail-closed on the fields that define the selection).
-    static const std::set<std::string> kArtifactFields = {
-        "selected",
-        "sourceName",
-        "attestationDigest",
-        "reason",
-    };
-    if (!reject_unknown_keys(root.get(), kArtifactFields)) {
-        *error = "unknown artifact snapshot field";
-        return false;
-    }
-    json_t* kind = json_object_get(root.get(), "selected");
-    json_t* name = json_object_get(root.get(), "sourceName");
-    json_t* digest = json_object_get(root.get(), "attestationDigest");
-    json_t* reason = json_object_get(root.get(), "reason");
-    if (!json_is_string(kind) || !json_is_string(name) || !json_is_string(digest) ||
-        (reason != nullptr && !json_is_string(reason))) {
-        *error = "invalid artifact snapshot record";
-        return false;
-    }
-    const std::string kind_text = json_string_value(kind);
-    if (kind_text == "trusted-bytecode") {
-        *selected = SelectedArtifactKind::kTrustedBytecode;
-    } else if (kind_text == "source") {
-        *selected = SelectedArtifactKind::kSource;
-    } else {
-        *error = "invalid artifact kind";
-        return false;
-    }
-    *source_name = json_string_value(name);
-    *attestation_digest = json_is_string(digest) ? json_string_value(digest) : "";
-    return true;
-}
-
-// Artifact record for the committed generation: the selected kind, the
-// frozen sourceName and the attestation digest when the deployment carried
-// a provenance-valid attestation (trusted or compatibility-fallback).
-// The optional reason (§13:682) names why the selection happened — it is
-// written ONLY for a fallback, so a trusted or source deployment keeps an
-// identical byte record across restarts (restart_identity_stable).
-std::string artifact_json(SelectedArtifactKind selected, const std::string& source_name,
-                          const std::string& attestation_digest, const std::string& reason = "") {
-    std::ostringstream out;
-    out << "{\"selected\":\""
-        << (selected == SelectedArtifactKind::kTrustedBytecode ? "trusted-bytecode" : "source")
-        << "\",\"sourceName\":\"" << json_escape(source_name) << "\",\"attestationDigest\":\""
-        << json_escape(attestation_digest) << "\"";
-    if (!reason.empty()) {
-        out << ",\"reason\":\"" << json_escape(reason) << "\"";
-    }
-    out << "}";
-    return out.str();
-}
-
-// Canonical Host-policy serialization for the generation identity: the
-// effective configuration depends on the Host policy, so a Host policy
-// change must produce a different generation. Collections are sorted, so
-// semantically identical policies in different orders hash identically.
-std::string host_policy_identity(const HostPolicy& host) {
-    std::ostringstream out;
-    std::set<std::string> modules(host.module_allowlist.begin(), host.module_allowlist.end());
-    for (const std::string& module : modules) {
-        out << "m:" << module << ';';
-    }
-    std::set<std::string> patterns(host.env_patterns.begin(), host.env_patterns.end());
-    for (const std::string& pattern : patterns) {
-        out << "e:" << pattern << ';';
-    }
-    std::set<std::string> denies(host.env_deny_patterns.begin(), host.env_deny_patterns.end());
-    for (const std::string& pattern : denies) {
-        out << "d:" << pattern << ';';
-    }
-    std::set<std::string> roots(host.fs_read_roots.begin(), host.fs_read_roots.end());
-    for (const std::string& root : roots) {
-        out << "f:" << root << ';';
-    }
-    std::set<std::string> targets;
-    for (const FetchTarget& target : host.fetch_targets) {
-        std::ostringstream entry;
-        entry << target.host << ':';
-        std::set<std::uint16_t> ports(target.ports.begin(), target.ports.end());
-        for (const std::uint16_t port : ports) {
-            entry << port << ',';
-        }
-        targets.insert(entry.str());
-    }
-    for (const std::string& target : targets) {
-        out << "t:" << target << ';';
-    }
-    // The precise storage/stdio allow sets are part of the Host identity:
-    // a namespace/stream grant change must re-derive the generation
-    // identity (and therefore re-validate at recovery) exactly like any
-    // other Host authorization change. Sets are sorted, so semantically
-    // identical policies in different orders hash identically.
-    std::set<std::string> storage_sets(host.storage_namespaces.begin(),
-                                       host.storage_namespaces.end());
-    for (const std::string& namespace_name : storage_sets) {
-        out << "sn:" << namespace_name << ';';
-    }
-    std::set<std::string> stdio_sets(host.stdio_streams.begin(), host.stdio_streams.end());
-    for (const std::string& stream : stdio_sets) {
-        out << "ss:" << stream << ';';
-    }
-    if (!host.engine_deny.empty()) {
-        std::set<std::string> engine_deny_sets(host.engine_deny.begin(), host.engine_deny.end());
-        out << "ed:";
-        for (const std::string& op : engine_deny_sets) {
-            out << op << ',';
-        }
-        out << ';';
-    }
-    out << "storage:" << (host.storage_allowed ? 1 : 0) << ";stdio:" << (host.stdio_allowed ? 1 : 0)
-        << ";workers:" << host.max_workers << ";rps:" << host.max_requests_per_worker
-        << ";mem:" << host.max_worker_memory_bytes << ";qreq:" << host.max_queue_requests
-        << ";qtimeout:" << host.max_queue_timeout_ms
-        << ";sandbox:" << (host.strict_sandbox ? 1 : 0);
-    if (host.default_request_timeout_ms != 0) {
-        out << ";requestTimeoutDefault:" << host.default_request_timeout_ms;
-    }
-    if (host.max_request_timeout_ms != 0) {
-        out << ";requestTimeoutMaximum:" << host.max_request_timeout_ms;
-    }
-    if (host.has_default_tail_timeout) {
-        out << ";tailTimeoutDefault:" << host.default_tail_timeout_ms;
-    }
-    if (host.has_max_tail_timeout) {
-        out << ";tailTimeoutMaximum:" << host.max_tail_timeout_ms;
-    }
-    if (host.max_js_heap_bytes != 0) {
-        out << ";maxHeap:" << host.max_js_heap_bytes;
-    }
-    if (host.max_file_descriptors != 0) {
-        out << ";maxFds:" << host.max_file_descriptors;
-    }
-    if (host.default_worker_memory_bytes != 0) {
-        out << ";defMem:" << host.default_worker_memory_bytes;
-    }
-    if (host.default_js_heap_bytes != 0) {
-        out << ";defHeap:" << host.default_js_heap_bytes;
-    }
-    if (host.default_file_descriptors != 0) {
-        out << ";defFds:" << host.default_file_descriptors;
-    }
-    if (host.default_requests_per_worker != 0) {
-        out << ";defRps:" << host.default_requests_per_worker;
-    }
-    if (host.default_queue_requests != 0) {
-        out << ";defQreq:" << host.default_queue_requests;
-    }
-    if (host.default_queue_timeout_ms != 0) {
-        out << ";defQtimeout:" << host.default_queue_timeout_ms;
-    }
-    if (host.default_workers != 0) {
-        out << ";defWorkers:" << host.default_workers;
-    }
-    if (host.has_default_min_ready) {
-        out << ";defMinReady:" << host.default_min_ready;
-    }
-    if (host.default_max_workers != 0) {
-        out << ";defMaxWorkers:" << host.default_max_workers;
-    }
-    if (host.default_idle_timeout_ms != 0) {
-        out << ";defIdleMs:" << host.default_idle_timeout_ms;
-    }
-    if (host.max_pool_workers != 0) {
-        out << ";maxPoolWorkers:" << host.max_pool_workers;
-    }
-    if (host.max_idle_timeout_ms != 0) {
-        out << ";maxIdleMs:" << host.max_idle_timeout_ms;
-    }
-    if (host.effective_isolation_required_mask != 0) {
-        out << ";isoMask:" << host.effective_isolation_required_mask;
-    }
-    if (!host.effective_isolation_cgroup_root.empty()) {
-        out << ";cgroupRoot:" << host.effective_isolation_cgroup_root;
-    }
-    if (!host.default_compatibility_date.empty()) {
-        out << ";defCompatDate:" << host.default_compatibility_date;
-    }
-    if (!host.default_compatibility_flags.empty()) {
-        std::set<std::string> def_flags(host.default_compatibility_flags.begin(),
-                                        host.default_compatibility_flags.end());
-        out << ";defCompatFlags:";
-        for (const std::string& flag : def_flags) {
-            out << flag << ',';
-        }
-    }
-    if (host.has_allowed_compatibility_flags) {
-        std::set<std::string> allowed_flags(host.allowed_compatibility_flags.begin(),
-                                            host.allowed_compatibility_flags.end());
-        out << ";allowedCompatFlags:";
-        for (const std::string& flag : allowed_flags) {
-            out << flag << ',';
-        }
-    }
-    return sha256_raw_hex(out.str());
-}
-
-// The source bundle file name from the committed workerlet.json ("entry").
-// When omitted on a valid JSON object (e.g., workerlet/app-v2 defaults),
-// defaults to "bundle.mjs".
-bool config_entry_name(const std::string& workerlet_json, std::string* out) {
-    json_error_t parse_error;
-    UniqueJson root(json_loadb(workerlet_json.data(), workerlet_json.size(), JSON_REJECT_DUPLICATES,
-                               &parse_error));
-    if (!root || !json_is_object(root.get())) {
-        return false;
-    }
-    json_t* entry = json_object_get(root.get(), "entry");
-    if (entry == nullptr) {
-        *out = "bundle.mjs";
-        return true;
-    }
-    const bool ok =
-        json_is_string(entry) && !json_is_null(entry) && json_string_value(entry)[0] != '\0';
-    if (ok) {
-        *out = json_string_value(entry);
-    }
-    return ok;
-}
-
-// Frozen sourceName derivation: the name a committed generation must
-// carry. A bytecode-bearing version always compiles to bundle.qjsb (the
-// compile convention the attestation claims); a pure source version names
-// its bundle after the committed config's entry. Both are derived from
-// trusted state only — the artifact record is compared against this, not
-// the other way around.
-std::string derive_source_name(const std::string& application, const std::string& version,
-                               const std::string& workerlet_json,
-                               bool bytecode_attestation_present) {
-    if (bytecode_attestation_present) {
-        return workerlet::host::derive_attested_source_name(application, version, {}, true);
-    }
-    std::string entry;
-    if (config_entry_name(workerlet_json, &entry)) {
-        return workerlet::host::derive_attested_source_name(application, version, entry, false);
-    }
-    return "";
-}
-
-// Structural validation of a committed sourceName against the frozen
-// derivation rule: "file://{application}/{version}/{name}" where {name} is
-// the committed config's entry (source artifact) or "bundle.qjsb"
-// (bytecode-bearing artifact) and {version} is a non-empty segment
-// separated by literal '/' characters. The separator is verified as an
-// actual slash: a malformed name like "file://app/v1Xbundle.mjs" (where
-// the version and the artifact name are fused) must not be accepted by
-// length arithmetic. The embedded version segment is returned; its
-// legitimacy is checked against the version mappings by the caller (a
-// generation's name was bound to whichever version published it first, so
-// the segment must be one of the versions mapped to this generation).
-std::string expected_source_suffix(const std::string& workerlet_json,
-                                   bool bytecode_attestation_present) {
-    if (bytecode_attestation_present) {
-        return workerlet::bytecode_format::kBytecodeArtifactFile;
-    }
-    std::string entry;
-    if (config_entry_name(workerlet_json, &entry)) {
-        return entry;
-    }
-    return "";
-}
-
-// Collects every Version ID whose immutable mapping points at
-// `generation` (versions/<version>.json -> {"generation":"..."}). The
-// embedded version segment of a shared generation's sourceName must be one
-// of these: the generation was named by whichever mapped version published
-// it first, and the immutable version mappings are the only trusted record
-// of that. Every mapping is read with a size cap and must be a regular
-// file (no symlinks); a corrupt entry fails the scan (fail closed).
-bool collect_mapping_versions(const ManagedDir& app_state_dir, const std::string& generation,
-                              std::set<std::string>* versions_out) {
-    ManagedDir versions_dir;
-    ManagedFsError err = ManagedFsError::kOk;
-    if (!open_verified_subdir(app_state_dir, "versions", &versions_dir, &err)) {
-        return err == ManagedFsError::kNotFound;
-    }
-    std::vector<ManagedDirEntry> entries;
-    if (!versions_dir.list_entries(&entries)) {
-        return false;
-    }
-    for (const ManagedDirEntry& entry : entries) {
-        const std::string& name = entry.name;
-        if (name.size() <= 5 || name.compare(name.size() - 5, 5, ".json") != 0) {
-            continue;
-        }
-        const std::string version_name = name.substr(0, name.size() - 5);
-        if (version_name.empty()) {
-            continue;
-        }
-        std::string bytes;
-        if (read_file_at(versions_dir, name, 4096, &bytes) != ReadFileStatus::kOk) {
-            return false;
-        }
-        std::string mapped;
-        if (!parse_generation_digest_document(bytes, &mapped)) {
-            return false;
-        }
-        if (mapped == generation) {
-            versions_out->insert(version_name);
-        }
-    }
-    return true;
-}
-bool parse_source_name_structure(const std::string& application, const std::string& workerlet_json,
-                                 bool bytecode_attestation_present, const std::string& source_name,
-                                 std::string* version_out) {
-    const std::string expected_suffix =
-        expected_source_suffix(workerlet_json, bytecode_attestation_present);
-    if (expected_suffix.empty()) {
-        return false;
-    }
-    const std::string prefix = "file://" + application + "/";
-    if (source_name.size() <= prefix.size() + 1 + expected_suffix.size() ||
-        source_name.compare(0, prefix.size(), prefix) != 0) {
-        return false;
-    }
-    // The version segment runs from the prefix to the FIRST slash after it
-    // (the version grammar forbids path separators, so the first slash IS
-    // the separator), and the artifact name must start exactly there.
-    const std::string::size_type separator = source_name.find('/', prefix.size());
-    if (separator == std::string::npos ||
-        separator + 1 + expected_suffix.size() != source_name.size()) {
-        return false;
-    }
-    const std::string version_text = source_name.substr(prefix.size(), separator - prefix.size());
-    if (version_text.empty()) {
-        return false;
-    }
-    if (source_name.compare(separator + 1, expected_suffix.size(), expected_suffix) != 0) {
-        return false;
-    }
-    if (version_out != nullptr) {
-        *version_out = version_text;
-    }
-    return true;
-}
-
-} // namespace
-
-// Result of the shared prepare pipeline (deploy step 1-6: safe-read,
-// artifact selection with attestation verification, authoritative schema +
-// policy + secret compilation, generation identity). Deploy stages every
-// field into the committed generation snapshot; recovery rebuilds from that
-// snapshot alone and never re-reads the upload boundary.
-struct EnvPolicyCompileResult {
-    bool ok = false;
-    std::string error;
-    SecretSnapshotCompileResult snapshot;
-    PolicyCompileResult compiled;
-    std::vector<std::pair<std::string, std::string>> env_values;
-};
-
-EnvPolicyCompileResult compile_env_and_policy(
-    const ManagedHostOptions& options, const AppRequest& app_request,
-    const std::vector<SecretFileOutcome>& outcomes,
-    std::function<bool(const SecretSnapshotCompileResult&, std::string*)> pre_policy_check = {}) {
-    EnvPolicyCompileResult out;
-    std::vector<std::string_view> host_names;
-    for (const std::string& pattern : options.host_policy.env_patterns) {
-        host_names.push_back(pattern);
-    }
-    std::vector<EnvironmentRequest> requests;
-    for (const AppRequest::EnvRequest& request : app_request.env) {
-        EnvironmentRequest parsed;
-        parsed.name = request.name;
-        if (request.from_secret) {
-            parsed.value_from = request.secret_key_id;
-        } else {
-            parsed.value = request.literal;
-        }
-        requests.push_back(parsed);
-    }
-    std::vector<ResolvedSecret> resolved;
-    std::size_t secret_index = 0;
-    for (const AppRequest::EnvRequest& request : app_request.env) {
-        if (!request.from_secret) {
-            continue;
-        }
-        if (secret_index >= outcomes.size() || !outcomes[secret_index].error.empty()) {
-            out.error = "secret resolution failed";
-            return out;
-        }
-        const SecretFileOutcome& resolved_outcome = outcomes[secret_index];
-        resolved.push_back(ResolvedSecret{
-            request.secret_key_id,
-            std::string_view(reinterpret_cast<const char*>(resolved_outcome.value.data()),
-                             resolved_outcome.value.size()),
-            resolved_outcome.revision,
-        });
-        secret_index += 1;
-    }
-    SecretSnapshotCompileInput snapshot_input;
-    snapshot_input.application_id = options.application;
-    snapshot_input.host_environment_names = host_names;
-    snapshot_input.requests = requests;
-    snapshot_input.resolved_secrets = resolved;
-    out.snapshot = compile_secret_snapshot(snapshot_input);
-    if (!out.snapshot.ok) {
-        out.error = "secret snapshot rejected at " + out.snapshot.error.path + ": " +
-                    out.snapshot.error.message;
-        return out;
-    }
-    if (pre_policy_check && !pre_policy_check(out.snapshot, &out.error)) {
-        return out;
-    }
-    for (const EnvironmentSnapshotEntry& entry : out.snapshot.snapshot.entries()) {
-        out.env_values.push_back({entry.name, entry.value});
-    }
-    // The policy compiler requires one resolved entry per env request,
-    // literal or secret; build them from the compiled snapshot metadata.
-    // Literal values are recovered from the request itself.
-    std::vector<EffectiveEnvEntry> resolved_secrets;
-    for (const EnvironmentSnapshotMetadata& meta : out.snapshot.snapshot.metadata()) {
-        EffectiveEnvEntry entry;
-        entry.name = meta.name;
-        if (meta.source == EnvironmentValueSource::kSecret) {
-            entry.from_secret = true;
-            entry.secret_key_id = meta.secret_key_id;
-            entry.secret_revision = meta.opaque_revision;
-        } else {
-            for (const AppRequest::EnvRequest& request : app_request.env) {
-                if (request.name == meta.name && !request.from_secret) {
-                    entry.literal = request.literal;
-                    break;
-                }
-            }
-        }
-        resolved_secrets.push_back(std::move(entry));
-    }
-    out.compiled = compile_policy(options.host_policy, app_request, resolved_secrets);
-    if (!out.compiled.ok) {
-        out.error = out.compiled.error;
-        return out;
-    }
-    out.ok = true;
-    return out;
-}
-
 struct PreparedDeployment {
     bool ok = false;
     std::string error;
-    // The selected artifact bytes (bundle.bin in the snapshot).
     std::vector<std::uint8_t> bundle_bytes;
     SelectedArtifactKind selected = SelectedArtifactKind::kSource;
     std::string source_name;
     EffectiveConfig effective;
     std::vector<std::pair<std::string, std::string>> env_values;
     std::string generation_digest;
-    // Binding v1 §6: the committed immutable Binding snapshot and its
-    // committed document (never secret values).
-    std::vector<workerlet::host::EffectiveBinding> bindings;
+    std::vector<EffectiveBinding> bindings;
     std::string bindings_json;
-    // Full snapshot material for re-verification at recovery time: the
-    // source bundle, the raw bytecode, the attestation claim and its
-    // signature. Empty when the deployment carried none.
     std::vector<std::uint8_t> source_bytes;
     std::vector<std::uint8_t> bytecode_bytes;
     std::string attestation_json_text;
     std::vector<std::uint8_t> signature_bytes;
     std::string attestation_digest;
-    // The authoritative workerlet/app-v2 document, committed verbatim so
-    // recovery can re-run schema validation and policy/secret compilation
-    // against the current Host authority without the upload boundary.
     std::string workerlet_json;
-    // The secret-snapshot compiler's metadata document (names, sources,
-    // key IDs, opaque revisions — never values). The committed generation
-    // stores no literal or secret values.
     std::string env_metadata_json;
-    // M2 item 7 (design §13:682): why the actual selected artifact was
-    // chosen. Empty for a direct source or trusted-bytecode selection;
-    // "compatibility-mismatch" when a provenance-valid attestation fell
-    // back to source. Recorded in artifact.json; never part of the
-    // generation identity (the artifact record is not a digest input).
     std::string fallback_reason;
 };
 
@@ -1973,69 +638,43 @@ PreparedDeployment prepare_deployment(ManagedHostOptions* options, const std::st
     // ---- 2-4. artifact selection with real attestation verification ----
     SelectedArtifactKind selected = SelectedArtifactKind::kSource;
     std::string attestation_digest;
-    // The frozen sourceName: derived from the committed workerlet.json (entry)
-    // for a source artifact, or the compile convention bundle.qjsb when the
-    // version carries bytecode. The derived name is what the attestation
-    // must claim and what the generation record must carry.
     std::string source_name;
-    // Snapshot material for recovery-time re-verification; empty when the
-    // version carried no attestation.
     std::string attestation_json_text;
     if (artifacts.artifacts.has_bytecode) {
-        // The bytecode's module name (the compile filename) is the frozen
-        // sourceName the attestation claims; the verification and the
-        // trusted load both use it.
-        source_name = derive_source_name(options->application, version, {}, true);
         attestation_json_text.assign(artifacts.artifacts.attestation.bytes.begin(),
                                      artifacts.artifacts.attestation.bytes.end());
-        workerlet::host::BytecodeAttestationInput input;
-        input.source = std::span<const std::uint8_t>(artifacts.artifacts.bundle.bytes.data(),
-                                                     artifacts.artifacts.bundle.bytes.size());
-        input.bytecode = std::optional<std::span<const std::uint8_t>>(std::span<const std::uint8_t>(
-            artifacts.artifacts.bytecode.bytes.data(), artifacts.artifacts.bytecode.bytes.size()));
-        input.attestation_json = std::string_view(attestation_json_text);
-        input.signature = std::optional<std::span<const std::uint8_t>>(
-            std::span<const std::uint8_t>(artifacts.artifacts.signature.bytes.data(),
-                                          artifacts.artifacts.signature.bytes.size()));
-        input.expected_application = options->application;
-        input.expected_version = version;
-        input.expected_source_name = source_name;
-        input.runtime_compatibility_id = options->runtime_compatibility_id;
-        input.trusted_keys = std::span<const workerlet::host::TrustedBytecodeKey>(
-            options->trusted_keys.data(), options->trusted_keys.size());
-        const workerlet::host::BytecodeAttestationResult verified =
-            workerlet::host::verify_bytecode_attestation(input);
-        if (verified.selection == workerlet::host::BytecodeArtifactSelection::kTrustedBytecode) {
-            selected = SelectedArtifactKind::kTrustedBytecode;
-            attestation_digest = sha256_raw_hex(attestation_json_text);
-        } else if (verified.selection == workerlet::host::BytecodeArtifactSelection::kSource &&
-                   verified.code ==
-                       workerlet::host::BytecodeAttestationErrorCode::kCompatibilityMismatch) {
-            // Frozen fallback: provenance-valid but compatibility-mismatched
-            // bytecode falls back to source. The verified attestation stays
-            // in the generation identity: a fallback must not collapse to
-            // the identity of an otherwise identical source-only deploy.
-            selected = SelectedArtifactKind::kSource;
-            attestation_digest = sha256_raw_hex(attestation_json_text);
-            // §13:682: the committed artifact record names the fallback
-            // reason next to the verified attestation and the actual
-            // selected artifact.
-            prepared.fallback_reason = "compatibility-mismatch";
-        } else {
-            fail("bytecode attestation rejected: " + verified.message);
+        ArtifactSelectionInput sel_in;
+        sel_in.policy = ArtifactSelectionPolicy::kAutoFallback;
+        sel_in.application = options->application;
+        sel_in.version = version;
+        sel_in.entry_name.clear();
+        sel_in.runtime_compatibility_id = options->runtime_compatibility_id;
+        sel_in.trusted_keys = std::span<const TrustedBytecodeKey>(options->trusted_keys.data(),
+                                                                  options->trusted_keys.size());
+        sel_in.source_bytes = std::span<const std::uint8_t>(
+            artifacts.artifacts.bundle.bytes.data(), artifacts.artifacts.bundle.bytes.size());
+        sel_in.bytecode_bytes = std::span<const std::uint8_t>(
+            artifacts.artifacts.bytecode.bytes.data(), artifacts.artifacts.bytecode.bytes.size());
+        sel_in.attestation_json = std::string_view(attestation_json_text);
+        sel_in.signature_bytes = std::span<const std::uint8_t>(
+            artifacts.artifacts.signature.bytes.data(), artifacts.artifacts.signature.bytes.size());
+        sel_in.preserve_attested_source_name_on_fallback = true;
+
+        const ArtifactSelectionResult sel = select_worker_artifact(sel_in);
+        if (!sel.ok) {
+            fail(sel.error);
             return prepared;
         }
+        selected = sel.selected;
+        source_name = sel.source_name;
+        attestation_digest = sel.attestation_digest;
+        prepared.fallback_reason = sel.fallback_reason;
     }
-    // The warmed artifact is the selected one: bytecode for trusted, the
-    // source bundle otherwise.
     prepared.bundle_bytes = selected == SelectedArtifactKind::kTrustedBytecode
                                 ? artifacts.artifacts.bytecode.bytes
                                 : artifacts.artifacts.bundle.bytes;
 
     // ---- 5. authoritative schema, then policy + secret compilation ----
-    // The workerlet/app-v2 document is validated against the schema
-    // first (unknown fields, duplicates, shapes and limits), so the managed
-    // boundary cannot bypass the authority with a legacy document shape.
     const std::string workerlet_json(artifacts.artifacts.workerlet_json.bytes.begin(),
                                      artifacts.artifacts.workerlet_json.bytes.end());
     const ConfigValidationResult validated =
@@ -2045,9 +684,8 @@ PreparedDeployment prepare_deployment(ManagedHostOptions* options, const std::st
         return prepared;
     }
     if (selected == SelectedArtifactKind::kSource && attestation_digest.empty()) {
-        // Source-only: derive the frozen sourceName from the trusted
-        // committed config's entry (recovery re-derives the same name).
-        source_name = derive_source_name(options->application, version, workerlet_json, false);
+        source_name = derive_managed_source_name(options->application, version, workerlet_json,
+                                                 /*bytecode_attestation_present=*/false);
         if (source_name.empty()) {
             fail("workerlet.json has no usable entry");
             return prepared;
@@ -2059,20 +697,12 @@ PreparedDeployment prepare_deployment(ManagedHostOptions* options, const std::st
         fail(config_error);
         return prepared;
     }
-    // Resolve the secret requests via the provider, then compile the whole
-    // env request through the authoritative secret-snapshot compiler
-    // (compile_secret_snapshot): names, patterns, values, secret keys and
-    // the total snapshot budget are all rejected here, before any staging.
-    // A secret root is only required when at least one env entry references
-    // valueFrom; pure literal entries need no provider.
-    // Binding v1: parse the declared bindings before the secret read so
-    // their key ids join the provider read below.
-    std::vector<workerlet::host::AppBindingRequest> binding_requests;
-    std::vector<workerlet::host::BindingSecretRef> binding_secret_refs;
+
+    std::vector<AppBindingRequest> binding_requests;
     {
         std::string binding_parse_error;
-        if (!workerlet::host::parse_app_bindings(artifacts.artifacts.workerlet_json.bytes,
-                                                 &binding_requests, &binding_parse_error)) {
+        if (!parse_app_bindings(artifacts.artifacts.workerlet_json.bytes, &binding_requests,
+                                &binding_parse_error)) {
             fail(binding_parse_error);
             return prepared;
         }
@@ -2081,28 +711,14 @@ PreparedDeployment prepare_deployment(ManagedHostOptions* options, const std::st
             fail("bindings requested by app but bindingsRoot is not configured");
             return prepared;
         }
-        for (const workerlet::host::AppBindingRequest& request : binding_requests) {
-            binding_secret_refs.insert(binding_secret_refs.end(), request.secrets.begin(),
-                                       request.secrets.end());
-        }
     }
 
-    bool has_secret_requests = false;
-    for (const AppRequest::EnvRequest& request : app_request.env) {
-        if (request.from_secret) {
-            has_secret_requests = true;
-            break;
-        }
-    }
-    // Binding v1: the binding secret key ids join the same provider
-    // read (env key ids first, binding key ids appended in declaration
-    // order); values resolve from the outcomes tail in the 5b block.
-    std::vector<std::string> binding_secret_key_ids;
-    for (const workerlet::host::BindingSecretRef& secret_ref : binding_secret_refs) {
-        binding_secret_key_ids.push_back(secret_ref.key_id);
-    }
+    std::vector<std::string> key_ids;
+    std::size_t env_secret_count = 0;
+    collect_env_and_binding_secret_key_ids(app_request, binding_requests, &key_ids,
+                                           &env_secret_count);
     std::vector<SecretFileOutcome> outcomes;
-    if (has_secret_requests || !binding_secret_key_ids.empty()) {
+    if (!key_ids.empty()) {
         if (!has_secret_root_configured(*options)) {
             fail("secret root not configured");
             return prepared;
@@ -2112,19 +728,11 @@ PreparedDeployment prepare_deployment(ManagedHostOptions* options, const std::st
             fail("secret app directory unverified");
             return prepared;
         }
-        std::vector<std::string> key_ids;
-        for (const AppRequest::EnvRequest& request : app_request.env) {
-            if (request.from_secret) {
-                key_ids.push_back(request.secret_key_id);
-            }
-        }
-        for (const std::string& key_id : binding_secret_key_ids) {
-            key_ids.push_back(key_id);
-        }
         outcomes = read_secret_files(app_secret_dir, key_ids);
     }
-    const EnvPolicyCompileResult env_policy =
-        compile_env_and_policy(*options, app_request, outcomes);
+
+    const ManagedEnvPolicyCompileResult env_policy = compile_managed_env_and_policy(
+        options->application, options->host_policy, app_request, outcomes);
     if (!env_policy.ok) {
         fail(env_policy.error);
         return prepared;
@@ -2135,79 +743,43 @@ PreparedDeployment prepare_deployment(ManagedHostOptions* options, const std::st
     const PolicyCompileResult& compiled = env_policy.compiled;
     const SecretSnapshotCompileResult& snapshot = env_policy.snapshot;
 
-    // ---- 5b. Binding v1: compile the effective binding set from the
-    // committed snapshot material. The digest joins the Generation
-    // Identity; the snapshot travels with the prepared outcome so worker
-    // replacement never re-reads bindingsRoot.
+    // ---- 5b. Binding v1 compilation ----
     std::string binding_set_digest;
-    if (!options->bindings_root.empty()) {
-        if (!binding_requests.empty()) {
-            // §2.1: the Host startup snapshot is authoritative; the
-            // fallback scan only serves callers without one.
-            const workerlet::host::BindingRegistrySnapshot* registry = &options->binding_registry;
-            workerlet::host::BindingRegistrySnapshot fallback;
-            if (!options->binding_registry_loaded) {
-                std::string scan_error;
-#if defined(_WIN32)
-                const std::vector<workerlet::host::BindingOwnerId> binding_owners = {0};
-#else
-                const std::vector<workerlet::host::BindingOwnerId> binding_owners = {0, geteuid()};
-#endif
-                if (!workerlet::host::scan_bindings_root(options->bindings_root, binding_owners,
-                                                         &fallback, &scan_error)) {
-                    fail(scan_error);
-                    return prepared;
-                }
-                registry = &fallback;
-            }
-            workerlet::host::BindingCompileResult binding_result =
-                workerlet::host::compile_effective_bindings(*registry, binding_requests);
-            if (!binding_result.ok) {
-                fail(binding_result.error);
+    if (!options->bindings_root.empty() && !binding_requests.empty()) {
+        const BindingRegistrySnapshot* registry = &options->binding_registry;
+        BindingRegistrySnapshot fallback;
+        if (!options->binding_registry_loaded) {
+            std::string scan_error;
+            if (!scan_bindings_root(options->bindings_root, default_binding_allowed_owners(),
+                                    &fallback, &scan_error)) {
+                fail(scan_error);
                 return prepared;
             }
-            prepared.bindings = std::move(binding_result.bindings);
-            // Binding secret values resolve from the provider outcomes
-            // tail (env key ids first, binding key ids in declaration
-            // order); the public name comes from the ref.
-            std::size_t binding_outcome_index = 0;
-            for (const AppRequest::EnvRequest& request : app_request.env) {
-                if (request.from_secret) {
-                    ++binding_outcome_index;
-                }
-            }
-            for (workerlet::host::EffectiveBinding& binding : prepared.bindings) {
-                for (workerlet::host::BindingSecretRef& secret_ref : binding.request.secrets) {
-                    if (binding_outcome_index >= outcomes.size() ||
-                        !outcomes[binding_outcome_index].error.empty()) {
-                        fail("binding secret is not resolved: " + secret_ref.key_id);
-                        return prepared;
-                    }
-                    workerlet::host::EffectiveBinding::SecretValue value;
-                    value.name = secret_ref.name;
-                    value.key_id = secret_ref.key_id;
-                    value.value.assign(outcomes[binding_outcome_index].value.begin(),
-                                       outcomes[binding_outcome_index].value.end());
-                    secret_ref.opaque_revision = outcomes[binding_outcome_index].revision;
-                    if (secret_ref.opaque_revision.empty()) {
-                        fail("binding secret revision is empty: " + secret_ref.key_id);
-                        return prepared;
-                    }
-                    binding.secret_values.push_back(std::move(value));
-                    ++binding_outcome_index;
-                }
-            }
-            binding_set_digest = workerlet::host::refresh_binding_set_digest(&prepared.bindings);
-            prepared.bindings_json =
-                workerlet::host::serialize_bindings_snapshot(prepared.bindings);
-            if (prepared.bindings_json.empty()) {
-                fail("binding snapshot serialization failed");
-                return prepared;
-            }
+            registry = &fallback;
+        }
+        BindingCompileResult binding_result =
+            compile_effective_bindings(*registry, binding_requests);
+        if (!binding_result.ok) {
+            fail(binding_result.error);
+            return prepared;
+        }
+        prepared.bindings = std::move(binding_result.bindings);
+        std::string binding_secret_error;
+        if (!attach_resolved_binding_secrets(&prepared.bindings, outcomes, env_secret_count,
+                                             /*verify_existing_revision=*/false,
+                                             &binding_secret_error)) {
+            fail(binding_secret_error);
+            return prepared;
+        }
+        binding_set_digest = refresh_binding_set_digest(&prepared.bindings);
+        prepared.bindings_json = serialize_bindings_snapshot(prepared.bindings);
+        if (prepared.bindings_json.empty()) {
+            fail("binding snapshot serialization failed");
+            return prepared;
         }
     }
 
-    // ---- 6. real generation identity (no placeholders) ----
+    // ---- 6. real generation identity ----
     GenerationIdentityInput identity;
     identity.application_id = options->application;
     identity.source_digest = sha256_raw_hex(
@@ -2223,418 +795,21 @@ PreparedDeployment prepare_deployment(ManagedHostOptions* options, const std::st
     identity.runtime_compatibility_id = options->runtime_compatibility_id;
     identity.binding_set_digest = std::move(binding_set_digest);
     identity.protocol_limits_digest =
-        compute_protocol_limits_digest(4, protocol_limits_from(options->channels));
+        compute_protocol_limits_digest(4, protocol_limits_from_config(options->channels));
     prepared.generation_digest = compute_generation_digest(identity);
     prepared.selected = selected;
     prepared.source_name = std::move(source_name);
-    // Snapshot material: the raw source bundle (never the selected
-    // artifact), the raw bytecode and the attestation claim + signature
-    // when the version carried them. The committed generation keeps all of
-    // this so recovery can re-verify without the upload boundary.
     prepared.source_bytes = artifacts.artifacts.bundle.bytes;
     prepared.bytecode_bytes = artifacts.artifacts.bytecode.bytes;
     prepared.attestation_json_text = std::move(attestation_json_text);
     prepared.signature_bytes = artifacts.artifacts.signature.bytes;
     prepared.attestation_digest = std::move(attestation_digest);
     prepared.workerlet_json = workerlet_json;
-    // Metadata only: names, source kind, secret key IDs and opaque
-    // revisions. Values never enter the committed generation.
     prepared.env_metadata_json = snapshot.snapshot.effective_environment_json();
     prepared.ok = true;
     return prepared;
 }
 
-bool env_metadata_equal(const std::vector<EnvironmentSnapshotMetadata>& left,
-                        const std::vector<EnvironmentSnapshotMetadata>& right);
-
-// Result of the shared committed-generation validation. Recovery, the
-// idempotent Version reuse path and the rename-EEXIST shared-generation
-// path all run the SAME validation before reusing a generation, so the
-// check strength cannot drift between the paths (a corrupt COMPLETE-marked
-// object must never be reactivated or remapped).
-struct ValidatedGeneration {
-    bool ok = false;
-    std::string error; // static text
-    SelectedArtifactKind selected = SelectedArtifactKind::kSource;
-    std::string source_name;
-    std::string bundle_bin;
-    EffectiveConfig effective;
-    std::vector<std::pair<std::string, std::string>> env_values;
-    std::vector<workerlet::host::EffectiveBinding> bindings;
-};
-
-// Validates a committed generation snapshot in full and rebuilds the warm
-// material from it exclusively. The validation chain is fail-closed and
-// identical for every caller:
-//   1. generations/<generation>/COMPLETE exists (durable publish marker);
-//   2. every snapshot file parses under its strict schema;
-//   3. generation.json equals the expected content-addressed digest;
-//   4. the artifact record's sourceName equals the name derived from the
-//      trusted committed workerlet.json + app/version (never trusted verbatim);
-//   5. the committed workerlet.json re-validates against the frozen schema and
-//      re-parses;
-//   6. the attestation re-verifies (trusted) or re-verifies as the same
-//      compatibility fallback, the attestation document digest matches the
-//      recorded digest, and for trusted bytecode the bytes actually loaded
-//      (bundle.bin) equal the bytecode covered by the attestation;
-//   7. the CURRENT secret provider re-resolves and the recomputed env
-//      metadata equals the committed env.json (values never come from the
-//      snapshot);
-//   8. the effective policy recompiles under the CURRENT Host policy and
-//      matches the committed effective.json byte for byte;
-//   9. the full generation identity recomputes to the expected digest;
-//  10. a source generation's bundle.bin is exactly its source.bin.
-//
-// The sourceName's embedded version segment is NOT compared to the calling
-// operation's Version ID: content-addressed generations are shared across
-// versions, so a generation first published by v1 and mapped by v2 is
-// legitimately named ".../v1/...". The segment must instead be one of the
-// versions whose immutable mapping points at this generation (the only
-// trusted record of who named it); a drift to any other version is
-// rejected, while the sharing scenarios stay valid.
-ValidatedGeneration validate_committed_generation(const ManagedDir& app_state_dir,
-                                                  const ManagedHostOptions& options,
-                                                  const std::string& generation,
-                                                  const std::string& unmapped_version_hint = {}) {
-    ValidatedGeneration validated;
-    const auto fail = [&](const std::string& message) {
-        validated.ok = false;
-        validated.error = message;
-    };
-    if (!generation_is_complete(app_state_dir, generation)) {
-        fail("committed generation is not complete");
-        return validated;
-    }
-    std::string error;
-    std::string bundle_bin;
-    std::string source_bin;
-    std::string bytecode_bin;
-    std::string attestation_json;
-    std::string signature_bytes;
-    std::string effective_json;
-    std::string env_json;
-    std::string artifact_text;
-    std::string workerlet_json;
-    std::string generation_text;
-    std::string bindings_json;
-    ReadFileStatus bindings_status = ReadFileStatus::kInvalid;
-    {
-        ManagedDir generation_dir;
-        if (!open_generation_dir(app_state_dir, generation, &generation_dir,
-                                 /*ensure_generations_parent=*/true)) {
-            fail("cannot open committed generation");
-            return validated;
-        }
-        const ReadFileStatus bundle_status =
-            read_file_at(generation_dir, "bundle.bin", kMaxArtifactFileBytes, &bundle_bin);
-        const ReadFileStatus source_status =
-            read_file_at(generation_dir, "source.bin", kMaxArtifactFileBytes, &source_bin);
-        const ReadFileStatus effective_status =
-            read_file_at(generation_dir, "effective.json", kMaxConfigFileBytes, &effective_json);
-        const ReadFileStatus env_status =
-            read_file_at(generation_dir, "env.json", kMaxEnvironmentMetadataJsonBytes, &env_json);
-        const ReadFileStatus artifact_status =
-            read_file_at(generation_dir, "artifact.json", kMaxConfigFileBytes, &artifact_text);
-        const ReadFileStatus workerlet_status =
-            read_file_at(generation_dir, "workerlet.json", kMaxConfigFileBytes, &workerlet_json);
-        bindings_status = read_file_at(generation_dir, "bindings.json",
-                                       workerlet::host::kMaxBindingsSnapshotBytes, &bindings_json);
-        const ReadFileStatus generation_status =
-            read_file_at(generation_dir, "generation.json", 4096, &generation_text);
-        const ReadFileStatus bytecode_status =
-            read_file_at(generation_dir, "bytecode.bin", kMaxArtifactFileBytes, &bytecode_bin);
-        const ReadFileStatus attestation_status = read_file_at(
-            generation_dir, "attestation.json", kMaxAttestationFileBytes, &attestation_json);
-        const ReadFileStatus signature_status =
-            read_file_at(generation_dir, workerlet::bytecode_format::kSignatureArtifactFile,
-                         kBytecodeSignatureBytes, &signature_bytes);
-        const bool complete_snapshot =
-            bundle_status == ReadFileStatus::kOk && source_status == ReadFileStatus::kOk &&
-            effective_status == ReadFileStatus::kOk && env_status == ReadFileStatus::kOk &&
-            artifact_status == ReadFileStatus::kOk && workerlet_status == ReadFileStatus::kOk &&
-            generation_status == ReadFileStatus::kOk;
-        const bool optional_snapshot_clean = bytecode_status != ReadFileStatus::kInvalid &&
-                                             attestation_status != ReadFileStatus::kInvalid &&
-                                             signature_status != ReadFileStatus::kInvalid &&
-                                             bindings_status != ReadFileStatus::kInvalid;
-        if (!complete_snapshot) {
-            fail("committed generation snapshot is incomplete");
-            return validated;
-        }
-        if (!optional_snapshot_clean) {
-            fail("committed generation snapshot is invalid");
-            return validated;
-        }
-        if (bindings_status == ReadFileStatus::kOk) {
-            const workerlet::host::BindingSnapshotParseResult bindings_parsed =
-                workerlet::host::parse_bindings_snapshot(bindings_json);
-            if (!bindings_parsed.ok) {
-                fail("committed bindings snapshot is invalid");
-                return validated;
-            }
-            validated.bindings = bindings_parsed.bindings;
-        }
-    }
-    // 3. The committed generation record must match the expected digest.
-    std::string recorded_generation;
-    if (!parse_generation_digest_document(generation_text, &recorded_generation) ||
-        recorded_generation != generation) {
-        fail("committed generation record mismatch");
-        return validated;
-    }
-    // 4. The artifact record: selected kind, frozen source name and the
-    // attestation digest carried by the deployment.
-    SelectedArtifactKind selected = SelectedArtifactKind::kSource;
-    std::string snapshot_source_name;
-    std::string snapshot_attestation_digest;
-    if (!parse_artifact_json(artifact_text, &selected, &snapshot_source_name,
-                             &snapshot_attestation_digest, &error)) {
-        fail(error);
-        return validated;
-    }
-    // 5. The sourceName must follow the frozen derivation rule pinned to
-    // the trusted committed config (entry / compile convention), with a
-    // literal '/' separator before the artifact name — a mutable
-    // artifact.json must not be able to rename the loaded artifact. The
-    // embedded version segment must then be one of the versions whose
-    // immutable mapping points at this generation: it is never compared to
-    // the calling operation's Version ID, because a generation first
-    // published by v1 and mapped by v2 is legitimately named by v1. Any
-    // drift to a version that does not map here is rejected.
-    std::string embedded_version;
-    if (!parse_source_name_structure(options.application, workerlet_json, !attestation_json.empty(),
-                                     snapshot_source_name, &embedded_version)) {
-        fail("committed source name mismatch");
-        return validated;
-    }
-    std::set<std::string> mapped_versions;
-    if (!collect_mapping_versions(app_state_dir, generation, &mapped_versions)) {
-        fail("cannot read version mappings");
-        return validated;
-    }
-    if (mapped_versions.find(embedded_version) == mapped_versions.end() &&
-        (unmapped_version_hint.empty() || embedded_version != unmapped_version_hint)) {
-        fail("committed source name mismatch");
-        return validated;
-    }
-    const std::string derived_source_name = snapshot_source_name;
-    // 6. The committed workerlet.json is re-validated against the frozen
-    // schema and re-parsed, so the CURRENT Host policy and CURRENT secret
-    // provider can be applied to it.
-    const ConfigValidationResult validated_config =
-        validate_config_json(ConfigDocument::kApplication, workerlet_json);
-    if (!validated_config.ok) {
-        fail("committed config rejected at " + validated_config.error.path + ": " +
-             validated_config.error.message);
-        return validated;
-    }
-    AppRequest app_request;
-    if (!parse_app_request(std::vector<std::uint8_t>(workerlet_json.begin(), workerlet_json.end()),
-                           &app_request, &error)) {
-        fail(error);
-        return validated;
-    }
-    // 7. Re-verify the attestation from snapshot material. A committed
-    // trusted generation must re-verify as trusted AND the attestation
-    // document itself must be exactly the one bound into the generation
-    // (whitespace drift changes the file digest without changing any
-    // signed claim), AND the bytes actually loaded (bundle.bin) must be
-    // the bytecode the attestation covers. A committed fallback
-    // (provenance-valid, compatibility-mismatched) must re-verify as the
-    // same fallback with the same attestation digest; a source-only
-    // generation must have carried no attestation at all.
-    if (!attestation_json.empty()) {
-        workerlet::host::BytecodeAttestationInput input;
-        input.source = std::span<const std::uint8_t>(
-            reinterpret_cast<const std::uint8_t*>(source_bin.data()), source_bin.size());
-        input.bytecode = std::optional<std::span<const std::uint8_t>>(std::span<const std::uint8_t>(
-            reinterpret_cast<const std::uint8_t*>(bytecode_bin.data()), bytecode_bin.size()));
-        input.attestation_json = std::string_view(attestation_json);
-        input.signature =
-            std::optional<std::span<const std::uint8_t>>(std::span<const std::uint8_t>(
-                reinterpret_cast<const std::uint8_t*>(signature_bytes.data()),
-                signature_bytes.size()));
-        input.expected_application = options.application;
-        // The embedded version segment is the version the claims were
-        // bound to (already proven to be a version mapped to this
-        // generation above).
-        input.expected_version = embedded_version;
-        input.expected_source_name = derived_source_name;
-        input.runtime_compatibility_id = options.runtime_compatibility_id;
-        input.trusted_keys = std::span<const workerlet::host::TrustedBytecodeKey>(
-            options.trusted_keys.data(), options.trusted_keys.size());
-        const workerlet::host::BytecodeAttestationResult verified =
-            workerlet::host::verify_bytecode_attestation(input);
-        if (selected == SelectedArtifactKind::kTrustedBytecode) {
-            if (verified.selection !=
-                    workerlet::host::BytecodeArtifactSelection::kTrustedBytecode ||
-                sha256_raw_hex(bundle_bin) != sha256_raw_hex(bytecode_bin)) {
-                fail("committed trusted generation failed re-verification");
-                return validated;
-            }
-            if (sha256_raw_hex(attestation_json) != snapshot_attestation_digest) {
-                fail("committed attestation digest mismatch");
-                return validated;
-            }
-        } else if (verified.selection != workerlet::host::BytecodeArtifactSelection::kSource ||
-                   verified.code !=
-                       workerlet::host::BytecodeAttestationErrorCode::kCompatibilityMismatch ||
-                   sha256_raw_hex(attestation_json) != snapshot_attestation_digest) {
-            fail("committed fallback generation failed re-verification");
-            return validated;
-        }
-    } else if (selected == SelectedArtifactKind::kTrustedBytecode ||
-               !snapshot_attestation_digest.empty()) {
-        fail("committed generation lost its attestation");
-        return validated;
-    }
-    // 8. Re-resolve the CURRENT secrets and re-compile the environment
-    // snapshot. Values never come from the committed generation: rotation
-    // after commit must either re-validate against the current provider or
-    // fail closed.
-    bool has_secret_requests = false;
-    for (const AppRequest::EnvRequest& request : app_request.env) {
-        if (request.from_secret) {
-            has_secret_requests = true;
-            break;
-        }
-    }
-    // Binding v1 §6: binding secret key ids join the recovery's secret
-    // reads; the values resolve in order below (values were never
-    // committed — the current provider is the authority).
-    std::vector<std::string> binding_key_ids;
-    for (const workerlet::host::EffectiveBinding& binding : validated.bindings) {
-        for (const workerlet::host::BindingSecretRef& secret_ref : binding.request.secrets) {
-            binding_key_ids.push_back(secret_ref.key_id);
-        }
-    }
-    const bool has_binding_secrets = !binding_key_ids.empty();
-    std::vector<SecretFileOutcome> outcomes;
-    if (has_secret_requests || has_binding_secrets) {
-        if (!has_secret_root_configured(options)) {
-            fail("secret root not configured");
-            return validated;
-        }
-        ManagedDir app_secret_dir;
-        if (!open_verified_app_secret_dir(options, &app_secret_dir)) {
-            fail("secret app directory unverified");
-            return validated;
-        }
-        std::vector<std::string> key_ids;
-        for (const AppRequest::EnvRequest& request : app_request.env) {
-            if (request.from_secret) {
-                key_ids.push_back(request.secret_key_id);
-            }
-        }
-        for (const std::string& key_id : binding_key_ids) {
-            key_ids.push_back(key_id);
-        }
-        outcomes = read_secret_files(app_secret_dir, key_ids);
-    }
-    // Binding secret values resolve from the tail of the outcomes list
-    // (env key ids first, binding key ids appended in declaration order).
-    {
-        std::size_t binding_outcome_index = 0;
-        for (const AppRequest::EnvRequest& request : app_request.env) {
-            if (request.from_secret) {
-                ++binding_outcome_index;
-            }
-        }
-        for (workerlet::host::EffectiveBinding& binding : validated.bindings) {
-            for (const workerlet::host::BindingSecretRef& secret_ref : binding.request.secrets) {
-                if (binding_outcome_index >= outcomes.size() ||
-                    !outcomes[binding_outcome_index].error.empty()) {
-                    fail("binding secret resolution failed: " + secret_ref.key_id);
-                    return validated;
-                }
-                if (outcomes[binding_outcome_index].revision != secret_ref.opaque_revision) {
-                    fail("committed binding secret revision mismatch: " + secret_ref.key_id);
-                    return validated;
-                }
-                workerlet::host::EffectiveBinding::SecretValue value;
-                value.name = secret_ref.name;
-                value.key_id = secret_ref.key_id;
-                value.value.assign(outcomes[binding_outcome_index].value.begin(),
-                                   outcomes[binding_outcome_index].value.end());
-                binding.secret_values.push_back(std::move(value));
-                ++binding_outcome_index;
-            }
-        }
-    }
-    EnvPolicyCompileResult env_policy = compile_env_and_policy(
-        options, app_request, outcomes,
-        [&env_json](const SecretSnapshotCompileResult& compiled_snapshot, std::string* err) {
-            std::vector<EnvironmentSnapshotMetadata> committed_metadata;
-            if (!parse_env_metadata(env_json, &committed_metadata, err)) {
-                return false;
-            }
-            if (!env_metadata_equal(compiled_snapshot.snapshot.metadata(), committed_metadata)) {
-                *err = "committed environment metadata mismatch";
-                return false;
-            }
-            return true;
-        });
-    if (!env_policy.ok) {
-        fail(env_policy.error);
-        return validated;
-    }
-    PolicyCompileResult& compiled = env_policy.compiled;
-    const SecretSnapshotCompileResult& snapshot = env_policy.snapshot;
-    if (compiled.effective.effective_json != effective_json) {
-        fail("committed effective config mismatch");
-        return validated;
-    }
-    // 11. Recompute the complete generation identity from snapshot
-    // material and the CURRENT authority; it must equal the committed
-    // digest.
-    GenerationIdentityInput identity;
-    identity.application_id = options.application;
-    identity.source_digest = sha256_raw_hex(source_bin);
-    identity.bytecode_attestation_digest = snapshot_attestation_digest;
-    identity.selected_artifact = selected;
-    identity.normalized_app_config_digest = compiled.effective.app_config_digest;
-    identity.effective_policy_digest = compiled.effective.effective_digest;
-    identity.effective_resource_digest = compiled.effective.effective_digest;
-    identity.host_config_digest = host_policy_identity(options.host_policy);
-    identity.secret_revision = snapshot.snapshot.secret_revision();
-    identity.runtime_compatibility_id = options.runtime_compatibility_id;
-    // §6: the binding set digest joins the identity — recomputed from the
-    // committed snapshot, so a Binding generation re-derives the same
-    // digest it was committed under.
-    {
-        if (!validated.bindings.empty()) {
-            identity.binding_set_digest =
-                workerlet::host::refresh_binding_set_digest(&validated.bindings);
-        }
-    }
-    identity.protocol_limits_digest =
-        compute_protocol_limits_digest(4, protocol_limits_from(options.channels));
-    const std::string recomputed_digest = compute_generation_digest(identity);
-    if (recomputed_digest != generation) {
-        fail("committed generation identity mismatch");
-        return validated;
-    }
-    // 12. The warmed artifact bytes must match the identity. For a source
-    // generation bundle.bin is exactly the source bundle (a tampered
-    // bundle.bin is caught here); for a trusted generation the attestation
-    // re-verification above bound bundle.bin to the attested bytecode.
-    if (selected == SelectedArtifactKind::kSource &&
-        sha256_raw_hex(bundle_bin) != sha256_raw_hex(source_bin)) {
-        fail("committed bundle tampered");
-        return validated;
-    }
-    validated.ok = true;
-    validated.selected = selected;
-    validated.source_name = derived_source_name;
-    validated.bundle_bin = std::move(bundle_bin);
-    validated.effective = std::move(compiled.effective);
-    validated.env_values = std::move(env_policy.env_values);
-    return validated;
-}
-
-// Internal deploy body. Every exit path leaves a terminal state in
-// *status; the public wrapper records that terminal state in the
-// operation registry (success and failure alike).
 DeployOutcome run_deploy_operation(ManagedHostOptions* options, const std::string& version,
                                    const std::string& tenant, OperationStatus* status) {
     DeployOutcome outcome;
@@ -2657,27 +832,29 @@ DeployOutcome run_deploy_operation(ManagedHostOptions* options, const std::strin
     const std::string effective_tenant = tenant.empty() ? options->application : tenant;
     outcome.tenant = effective_tenant;
 
-    // ---- 1-6. shared prepare pipeline: safe-read, artifact selection with
-    // real attestation verification, authoritative schema + policy + secret
-    // compilation, real generation identity ----
+    // ---- 1-6. prepare pipeline ----
     const PreparedDeployment prepared = prepare_deployment(options, version, status);
     if (!prepared.ok) {
         outcome.error = prepared.error;
         return outcome;
     }
-    // M2 item 7: §12.1 deploy family — validation completed; the remaining
-    // stage events land on their success edges below (stage/activate).
-    workerlet_worker_config diag_config{};
-    workerlet_resource_limits diag_limits{};
     std::string diag_fields;
-    std::string diag_error;
-    if (prepare_managed_worker_config(*options, prepared.effective, diag_config, diag_limits,
-                                      &diag_error)) {
-        const bool has_delegated_cgroup =
-            prepared.effective.strict_sandbox &&
-            !options->host_policy.effective_isolation_cgroup_root.empty();
-        diag_fields = format_resource_limits_fields_json(inspect_resource_limits(
-            prepared.effective, diag_config, diag_limits, has_delegated_cgroup));
+    {
+        WorkerResourceConfigInput res_in;
+        res_in.worker_path = options->worker_path;
+        res_in.effective = prepared.effective;
+        res_in.isolation_required_mask = options->host_policy.effective_isolation_required_mask;
+        res_in.cgroup_root = options->host_policy.effective_isolation_cgroup_root;
+        res_in.local_mode = false;
+        workerlet_worker_config diag_config{};
+        workerlet_resource_limits diag_limits{};
+        bool diag_has_limits = false;
+        ResourceLimitDiagnostics diag;
+        std::string diag_error;
+        if (prepare_worker_resource_config(res_in, &diag_config, &diag_limits, &diag_has_limits,
+                                           &diag, &diag_error)) {
+            diag_fields = format_resource_limits_fields_json(diag);
+        }
     }
     emit_deploy_stage(options->metrics, "validate", "ok", options->application);
     emit_log(options->log, LogLane::kControl,
@@ -2687,24 +864,21 @@ DeployOutcome run_deploy_operation(ManagedHostOptions* options, const std::strin
               .stage = "validate",
               .result = "ok",
               .fields = diag_fields});
+
     const SelectedArtifactKind selected = prepared.selected;
     std::string source_name = prepared.source_name;
     const EffectiveConfig& effective = prepared.effective;
     const std::vector<std::pair<std::string, std::string>>& env_values = prepared.env_values;
     const std::string& generation_digest = prepared.generation_digest;
     const std::vector<std::uint8_t>& bundle_bytes = prepared.bundle_bytes;
+    const GenerationStoreContext store_ctx = make_store_context(*options);
 
     // ---- 7. immutable version mapping gate ----
-    // Version IDs are immutable once published: the same Version ID must
-    // map to exactly one generation forever. A redeploy of the same
-    // version resolves to the same generation (idempotent); different
-    // content under the same Version ID is rejected before any staging.
     if (!is_valid_managed_component(version)) {
         outcome.error = "invalid version id";
         status->state = OperationState::kFailed;
         return outcome;
     }
-    std::string error;
     ManagedDir state_dir;
     if (!open_verified_state_root(options->state_root, &state_dir)) {
         outcome.error = "cannot open state root";
@@ -2718,7 +892,7 @@ DeployOutcome run_deploy_operation(ManagedHostOptions* options, const std::strin
         status->state = OperationState::kFailed;
         return outcome;
     }
-    workerlet::host::AppOperationLock app_lock(options->application);
+    AppOperationLock app_lock(options->application);
     const int mapping = check_version_mapping(app_state_dir, version, generation_digest);
     if (mapping == -2) {
         outcome.error = "cannot read version mapping";
@@ -2733,7 +907,7 @@ DeployOutcome run_deploy_operation(ManagedHostOptions* options, const std::strin
     if (mapping == 0) {
         status->state = OperationState::kValidating;
         const ValidatedGeneration validated =
-            validate_committed_generation(app_state_dir, *options, generation_digest);
+            validate_committed_generation(app_state_dir, store_ctx, generation_digest);
         if (!validated.ok) {
             status->state = OperationState::kFailed;
             status->error = validated.error;
@@ -2769,17 +943,17 @@ DeployOutcome run_deploy_operation(ManagedHostOptions* options, const std::strin
         outcome.pre_acquired_elastic = pre_acquired_elastic;
         if (validated.selected == SelectedArtifactKind::kSource) {
             ensure_generation_local_bytecode_cache(
-                app_state_dir, *options, generation_digest, bundle, validated.source_name,
+                app_state_dir, store_ctx, generation_digest, bundle, validated.source_name,
                 validated.effective.strict_sandbox, outcome.operation_id);
         }
         const CommittedBundleMeta expected_bundle_meta =
             (validated.selected == SelectedArtifactKind::kSource &&
-             bundle.size() >= workerlet::host::kMinLocalBytecodeCacheSourceBytes)
-                ? capture_committed_bundle_meta(*options, generation_digest, bundle.size())
+             bundle.size() >= kMinLocalBytecodeCacheSourceBytes)
+                ? capture_committed_bundle_meta(store_ctx, generation_digest, bundle.size())
                 : CommittedBundleMeta{};
         auto sealed_source = std::make_shared<GenerationSealedSource>();
         const WarmPoolResult warm = warm_worker_pool(
-            *options, effective_tenant, warm_count, bundle,
+            *options, store_ctx, effective_tenant, warm_count, bundle,
             validated.selected == SelectedArtifactKind::kTrustedBytecode, validated.source_name,
             generation_digest, validated.effective, validated.env_values, validated.bindings,
             expected_bundle_meta.has_stat ? &expected_bundle_meta : nullptr, sealed_source);
@@ -2809,120 +983,37 @@ DeployOutcome run_deploy_operation(ManagedHostOptions* options, const std::strin
                           app_state_dir, replacement, status);
         return outcome;
     }
-    // mapping == -1: first publish of this Version ID; stage it.
-    ManagedDir staging_root_dir;
-    if (!prepare_subdir_at(state_dir, "staging", &staging_root_dir)) {
-        outcome.error = "staging directory is not a verified directory";
-        status->state = OperationState::kFailed;
-        return outcome;
-    }
-    ManagedDir staging_dir;
-    if (!staging_root_dir.create_exclusive_subdir(outcome.operation_id, &staging_dir)) {
-        outcome.error = "cannot create exclusive staging directory";
-        status->state = OperationState::kFailed;
-        return outcome;
-    }
+
+    // mapping == -1: first publish of this Version ID; stage and commit it.
     status->state = OperationState::kStaging;
-    std::vector<std::uint8_t> local_cache_sidecar;
-    if (selected == SelectedArtifactKind::kSource &&
-        bundle_bytes.size() >= workerlet::host::kMinLocalBytecodeCacheSourceBytes &&
-        !options->worker_path.empty() && !options->runtime_compatibility_id.empty()) {
-        std::vector<std::uint8_t> compiled_qjsb;
-        std::string compile_err;
-        if (workerlet::host::compile_local_bytecode_cache(
-                options->worker_path, source_name, bundle_bytes, effective.strict_sandbox,
-                workerlet::host::kDefaultLocalCompileTimeoutMs, &compiled_qjsb, &compile_err,
-                options->stop_requested)) {
-            std::string encode_err;
-            const std::span<const std::uint8_t> hmac_key = effective_local_cache_hmac_key(*options);
-            if (!workerlet::host::encode_local_bytecode_cache_sidecar(
-                    options->runtime_compatibility_id, source_name, bundle_bytes, compiled_qjsb,
-                    hmac_key, &local_cache_sidecar, &encode_err)) {
-                local_cache_sidecar.clear();
-            }
-        }
-    }
-    const std::string generation_storage = generation_storage_dir_name(generation_digest);
-    bool committed = false;
-    bool shared_generation = false;
-    if (!generation_storage.empty() &&
-        write_file_at(staging_dir, "bundle.bin",
-                      std::string(bundle_bytes.begin(), bundle_bytes.end()), &error) &&
-        write_file_at(staging_dir, "source.bin",
-                      std::string(prepared.source_bytes.begin(), prepared.source_bytes.end()),
-                      &error) &&
-        (local_cache_sidecar.empty() ||
-         write_file_at(staging_dir, workerlet::bytecode_format::kLocalCacheSidecarFile,
-                       std::string(local_cache_sidecar.begin(), local_cache_sidecar.end()),
-                       &error)) &&
-        (prepared.bytecode_bytes.empty() ||
-         write_file_at(staging_dir, "bytecode.bin",
-                       std::string(prepared.bytecode_bytes.begin(), prepared.bytecode_bytes.end()),
-                       &error)) &&
-        (prepared.attestation_json_text.empty() ||
-         write_file_at(staging_dir, "attestation.json", prepared.attestation_json_text, &error)) &&
-        (prepared.signature_bytes.empty() ||
-         write_file_at(
-             staging_dir, workerlet::bytecode_format::kSignatureArtifactFile,
-             std::string(prepared.signature_bytes.begin(), prepared.signature_bytes.end()),
-             &error)) &&
-        write_file_at(staging_dir, "effective.json", effective.effective_json, &error) &&
-        write_file_at(staging_dir, "env.json", prepared.env_metadata_json, &error) &&
-        (prepared.bindings_json.empty() ||
-         write_file_at(staging_dir, "bindings.json", prepared.bindings_json, &error)) &&
-        write_file_at(staging_dir, "workerlet.json", prepared.workerlet_json, &error) &&
-        write_file_at(staging_dir, "artifact.json",
-                      artifact_json(selected, source_name, prepared.attestation_digest,
-                                    prepared.fallback_reason),
-                      &error) &&
-        write_file_at(staging_dir, "generation.json",
-                      "{\"generation\":\"" + generation_digest + "\"}", &error) &&
-        write_file_at(staging_dir, kCompleteMarker, "ok\n", &error, /*barrier_sync=*/true)) {
-        ManagedDir generations_dir;
-        if (!prepare_subdir_at(app_state_dir, "generations", &generations_dir)) {
-            error = "cannot prepare generations directory";
-        } else if (!staging_dir.sync_dir_barrier(&error)) {
-            error = "cannot sync the staged generation";
-        } else {
-            // Close the staged directory handle BEFORE moving it so Windows
-            // NTFS never rejects the directory rename with ERROR_ACCESS_DENIED.
-            staging_dir.reset();
-            const CommitSubdirStatus pub_status =
-                ManagedDir::commit_staged_subdir(staging_root_dir, outcome.operation_id,
-                                                 generations_dir, generation_storage, &error);
-            bool shared_ok = false;
-            if (pub_status == CommitSubdirStatus::kAlreadyExists) {
-                shared_generation = true;
-                const ValidatedGeneration shared = validate_committed_generation(
-                    app_state_dir, *options, generation_digest, version);
-                shared_ok = shared.ok;
-                if (shared.ok) {
-                    source_name = shared.source_name;
-                } else {
-                    error = "cannot share an invalid generation";
-                }
-            }
-            const bool accepted =
-                pub_status == CommitSubdirStatus::kCommitted || (shared_generation && shared_ok);
-            if (accepted && generations_dir.sync_dir_barrier(&error)) {
-                committed = true;
-            } else if (!accepted && error.empty()) {
-                error = "cannot publish the generation";
-            }
-            if (committed && shared_generation) {
-                (void)staging_root_dir.remove_subdir_tree(outcome.operation_id);
-            }
-        }
-    }
-    staging_dir.reset();
-    if (!committed) {
-        (void)staging_root_dir.remove_subdir_tree(outcome.operation_id);
-        outcome.error = error.empty() ? "staging failed" : error;
+    PreparedGenerationSnapshot snapshot;
+    snapshot.generation_digest = generation_digest;
+    snapshot.selected = selected;
+    snapshot.source_name = source_name;
+    snapshot.bundle_bytes = bundle_bytes;
+    snapshot.source_bytes = prepared.source_bytes;
+    snapshot.bytecode_bytes = prepared.bytecode_bytes;
+    snapshot.attestation_json_text = prepared.attestation_json_text;
+    snapshot.signature_bytes = prepared.signature_bytes;
+    snapshot.attestation_digest = prepared.attestation_digest;
+    snapshot.effective_json = effective.effective_json;
+    snapshot.env_metadata_json = prepared.env_metadata_json;
+    snapshot.bindings_json = prepared.bindings_json;
+    snapshot.workerlet_json = prepared.workerlet_json;
+    snapshot.fallback_reason = prepared.fallback_reason;
+    snapshot.strict_sandbox = effective.strict_sandbox;
+
+    const StageCommitResult stage_result = stage_and_commit_generation(
+        state_dir, app_state_dir, store_ctx, outcome.operation_id, version, snapshot);
+    if (!stage_result.ok) {
+        outcome.error = stage_result.error;
         status->state = OperationState::kFailed;
         status->error = outcome.error;
         return outcome;
     }
-    staging_root_dir.reset();
+    const bool shared_generation = stage_result.shared_generation;
+    source_name = stage_result.resolved_source_name;
+
     emit_deploy_stage(options->metrics, "stage", "ok", options->application);
     emit_log(options->log, LogLane::kControl,
              {.event = log_events::kDeployStage,
@@ -2930,7 +1021,9 @@ DeployOutcome run_deploy_operation(ManagedHostOptions* options, const std::strin
               .generation = generation_digest,
               .stage = "stage",
               .result = "ok"});
+
     // ---- 9. immutable version mapping, after the generation commit ----
+    std::string error;
     if (!write_version_mapping(app_state_dir, version, generation_digest, &error)) {
         outcome.error = error.empty() ? "cannot record version mapping" : error;
         status->state = OperationState::kFailed;
@@ -2964,18 +1057,18 @@ DeployOutcome run_deploy_operation(ManagedHostOptions* options, const std::strin
     outcome.pre_acquired_elastic = pre_acquired_elastic;
     status->state = OperationState::kWarming;
     if (shared_generation && selected == SelectedArtifactKind::kSource) {
-        ensure_generation_local_bytecode_cache(app_state_dir, *options, generation_digest,
+        ensure_generation_local_bytecode_cache(app_state_dir, store_ctx, generation_digest,
                                                bundle_bytes, source_name, effective.strict_sandbox,
                                                outcome.operation_id);
     }
     const CommittedBundleMeta expected_bundle_meta =
         (selected == SelectedArtifactKind::kSource &&
-         bundle_bytes.size() >= workerlet::host::kMinLocalBytecodeCacheSourceBytes)
-            ? capture_committed_bundle_meta(*options, generation_digest, bundle_bytes.size())
+         bundle_bytes.size() >= kMinLocalBytecodeCacheSourceBytes)
+            ? capture_committed_bundle_meta(store_ctx, generation_digest, bundle_bytes.size())
             : CommittedBundleMeta{};
     auto sealed_source = std::make_shared<GenerationSealedSource>();
     const WarmPoolResult warm = warm_worker_pool(
-        *options, effective_tenant, warm_count, bundle_bytes,
+        *options, store_ctx, effective_tenant, warm_count, bundle_bytes,
         selected == SelectedArtifactKind::kTrustedBytecode, source_name, generation_digest,
         effective, env_values, prepared.bindings,
         expected_bundle_meta.has_stat ? &expected_bundle_meta : nullptr, sealed_source);
@@ -3003,30 +1096,6 @@ DeployOutcome run_deploy_operation(ManagedHostOptions* options, const std::strin
     return outcome;
 }
 
-DeployOutcome managed_deploy(ManagedHostOptions* options, const std::string& version,
-                             OperationStatus* status) {
-    return managed_deploy(options, version,
-                          options != nullptr ? options->application : std::string(), status);
-}
-
-DeployOutcome managed_deploy(ManagedHostOptions* options, const std::string& version,
-                             const std::string& tenant, OperationStatus* status) {
-    DeployOutcome outcome;
-    if (options == nullptr || !has_applications_root_configured(*options) ||
-        options->worker_path.empty() || version.empty()) {
-        outcome.error = "invalid managed host arguments";
-        return outcome;
-    }
-    outcome = run_deploy_operation(options, version, tenant, status);
-    record_operation(outcome.operation_id, *status);
-    if (options->metrics != nullptr) {
-        const bool ok = status->state == OperationState::kActive;
-        options->metrics->count_deploy_operation(ok ? "ok" : "fail", options->application);
-        refresh_log_dropped(options->metrics, options->log, options->application);
-    }
-    return outcome;
-}
-
 DeployOutcome run_retire_operation(ManagedHostOptions* options, OperationStatus* status) {
     DeployOutcome outcome;
     outcome.operation_id = unique_operation_id();
@@ -3051,7 +1120,7 @@ DeployOutcome run_retire_operation(ManagedHostOptions* options, OperationStatus*
         return outcome;
     }
     state_dir.reset();
-    workerlet::host::AppOperationLock app_lock(options->application);
+    AppOperationLock app_lock(options->application);
     ManagedActiveStateFilesystem filesystem(app_state_dir);
     const ActiveStateReadResult current = filesystem.read_active_file();
     ActiveStateDocument document;
@@ -3063,9 +1132,6 @@ DeployOutcome run_retire_operation(ManagedHostOptions* options, OperationStatus*
         if (parsed.ok) {
             document.tenant = parsed.document.tenant;
             if (parsed.document.state == ActiveServiceState::kRetired) {
-                // Idempotent retire: the tombstone already carries the
-                // previous generation; re-persist exactly that so repeated
-                // retires never mutate the canonical tombstone.
                 document.previous_version = parsed.document.previous_version;
                 document.previous_generation = parsed.document.previous_generation;
             } else {
@@ -3074,9 +1140,6 @@ DeployOutcome run_retire_operation(ManagedHostOptions* options, OperationStatus*
             }
         }
     }
-    // §9.3 retire transaction: prepare_retire before the tombstone
-    // persist (may fail), commit_retire after it (noexcept — drain
-    // signal + ledger category switch), abort_retire when it failed.
     std::string plan_error;
     auto plan = options->prepare_retire(options->application, &plan_error);
     if (!plan) {
@@ -3093,9 +1156,6 @@ DeployOutcome run_retire_operation(ManagedHostOptions* options, OperationStatus*
         status->state = OperationState::kFailed;
         return outcome;
     }
-    // §9.4: the serving pool leaves steady for surge (draining); its
-    // count is released when the reaper finished (the pool's
-    // on_drain_complete hook).
     if (options->ledger != nullptr) {
         const auto capacity = plan->pool ? plan->pool->capacity_lease() : nullptr;
         if (capacity)
@@ -3107,8 +1167,6 @@ DeployOutcome run_retire_operation(ManagedHostOptions* options, OperationStatus*
     options->commit_retire(plan.get());
     status->state = OperationState::kActive;
     outcome.ok = true;
-    // M2 item 7: §12.1 recovery family — a retire is a terminal recovery
-    // decision, recorded only when the tombstone is durable.
     if (options->metrics != nullptr) {
         options->metrics->count_recovery_retire(options->application);
         refresh_log_dropped(options->metrics, options->log, options->application);
@@ -3118,23 +1176,6 @@ DeployOutcome run_retire_operation(ManagedHostOptions* options, OperationStatus*
     return outcome;
 }
 
-DeployOutcome managed_retire(ManagedHostOptions* options, OperationStatus* status) {
-    DeployOutcome outcome;
-    if (options == nullptr || options->state_root.empty()) {
-        outcome.error = "invalid managed host arguments";
-        return outcome;
-    }
-    outcome = run_retire_operation(options, status);
-    record_operation(outcome.operation_id, *status);
-    return outcome;
-}
-
-// Internal quarantine body; the public wrapper records the terminal state.
-// The tombstone keeps the CURRENT active document's version and generation
-// (the quarantined generation) and marks the reason CRASH_BUDGET_EXCEEDED,
-// mirroring the retire tombstone path: same verified dirfd walk, same
-// per-App mutex, same persist chain. Idempotent: an already-quarantined
-// or retired App is a no-op success.
 DeployOutcome run_quarantine_operation(ManagedHostOptions* options,
                                        const std::string& expected_generation,
                                        OperationStatus* status,
@@ -3157,9 +1198,7 @@ DeployOutcome run_quarantine_operation(ManagedHostOptions* options,
     }
     state_dir.reset();
     ManagedActiveStateFilesystem filesystem(app_state_dir);
-    // Per-App mutex: the quarantine read-modify-write must not interleave
-    // with a concurrent deploy/retire/recover on the same App.
-    workerlet::host::AppOperationLock app_lock(options->application);
+    AppOperationLock app_lock(options->application);
     if (still_current && !still_current()) {
         outcome.ok = true;
         status->state = OperationState::kActive;
@@ -3167,7 +1206,6 @@ DeployOutcome run_quarantine_operation(ManagedHostOptions* options,
     }
     const ActiveStateReadResult current = filesystem.read_active_file();
     if (current.status == ActiveStateIoStatus::kNotFound) {
-        // No durable document at all: nothing to quarantine.
         outcome.ok = true;
         status->state = OperationState::kActive;
         return outcome;
@@ -3185,14 +1223,11 @@ DeployOutcome run_quarantine_operation(ManagedHostOptions* options,
         return outcome;
     }
     if (parsed.document.state != ActiveServiceState::kActive) {
-        // Already quarantined or retired: the App is already not serving.
         outcome.ok = true;
         status->state = OperationState::kActive;
         return outcome;
     }
     if (parsed.document.generation != expected_generation) {
-        // The event belongs to a replaced/aborted pool. In particular,
-        // a matching digest alone cannot identify a same-version replay.
         outcome.ok = true;
         status->state = OperationState::kActive;
         return outcome;
@@ -3213,14 +1248,173 @@ DeployOutcome run_quarantine_operation(ManagedHostOptions* options,
     }
     status->state = OperationState::kActive;
     outcome.ok = true;
-    // M2 item 7: §12.1 recovery family — the coordinator-level quarantine
-    // (crash-budget tombstone) mirrors the supervisor-level one.
     if (options->metrics != nullptr) {
         options->metrics->count_recovery_quarantine(options->application);
         refresh_log_dropped(options->metrics, options->log, options->application);
     }
     emit_log(options->log, LogLane::kControl,
              {.event = log_events::kQuarantine, .app = options->application, .result = "ok"});
+    return outcome;
+}
+
+DeployOutcome run_recover_operation(ManagedHostOptions* options, OperationStatus* status) {
+    DeployOutcome outcome;
+    outcome.operation_id = unique_operation_id();
+    status->operation_id = outcome.operation_id;
+    ManagedDir state_dir;
+    ManagedFsError err = ManagedFsError::kOk;
+    if (!open_verified_state_root(options->state_root, &state_dir, &err)) {
+        if (err == ManagedFsError::kNotFound) {
+            outcome.ok = true;
+            return outcome;
+        }
+        outcome.error = "cannot open state root";
+        status->state = OperationState::kFailed;
+        return outcome;
+    }
+    ManagedDir app_state_dir;
+    if (!open_verified_app_state_dir(state_dir, options->application, /*create=*/false,
+                                     &app_state_dir, &err)) {
+        if (err == ManagedFsError::kNotFound) {
+            outcome.ok = true;
+            return outcome;
+        }
+        outcome.error = "cannot open app state directory";
+        status->state = OperationState::kFailed;
+        return outcome;
+    }
+    state_dir.reset();
+    AppOperationLock app_lock(options->application);
+    ManagedActiveStateFilesystem filesystem(app_state_dir);
+    const ActiveStateRecoveryResult recovered =
+        recover_active_state(options->application, filesystem);
+    if (!recovered.ok) {
+        outcome.error = "active state recovery failed";
+        status->state = OperationState::kFailed;
+        status->error = outcome.error;
+        return outcome;
+    }
+    outcome.recovery_action = recovered.action;
+    if (recovered.action != ActiveStateRecoveryAction::kActivate) {
+        outcome.ok = true;
+        return outcome;
+    }
+    status->version = recovered.document.version;
+    const std::string& active_generation = recovered.document.generation;
+    const GenerationStoreContext store_ctx = make_store_context(*options);
+    status->state = OperationState::kValidating;
+    const ValidatedGeneration validated =
+        validate_committed_generation(app_state_dir, store_ctx, active_generation);
+    if (!validated.ok) {
+        outcome.error = validated.error;
+        status->state = OperationState::kFailed;
+        status->error = outcome.error;
+        return outcome;
+    }
+    status->state = OperationState::kWarming;
+    const std::vector<std::uint8_t> bundle(validated.bundle_bin.begin(),
+                                           validated.bundle_bin.end());
+    const std::string effective_tenant(recovered.document.effective_tenant());
+    const std::uint32_t warm_count = validated.effective.min_ready;
+    {
+        std::string tenant_error;
+        if (!reserve_tenant_quota_for_deploy(options, effective_tenant,
+                                             validated.effective.min_ready, warm_count,
+                                             &tenant_error)) {
+            status->state = OperationState::kFailed;
+            status->error = tenant_error.empty() ? "tenant quota exceeded" : tenant_error;
+            outcome.error = status->error;
+            return outcome;
+        }
+    }
+    if (options->ledger != nullptr &&
+        !options->ledger->reserve_fresh(options->application, validated.effective.min_ready)) {
+        release_tenant_quota_for_deploy(options);
+        record_pool_rejection(options->metrics, options->log, options->application,
+                              effective_tenant, active_generation, "host_capacity_exhausted");
+        status->state = OperationState::kFailed;
+        status->error = "worker capacity exceeded";
+        outcome.error = status->error;
+        return outcome;
+    }
+    if (validated.selected == SelectedArtifactKind::kSource) {
+        ensure_generation_local_bytecode_cache(
+            app_state_dir, store_ctx, active_generation, bundle, validated.source_name,
+            validated.effective.strict_sandbox, outcome.operation_id);
+    }
+    const CommittedBundleMeta expected_bundle_meta =
+        (validated.selected == SelectedArtifactKind::kSource &&
+         bundle.size() >= kMinLocalBytecodeCacheSourceBytes)
+            ? capture_committed_bundle_meta(store_ctx, active_generation, bundle.size())
+            : CommittedBundleMeta{};
+    auto sealed_source = std::make_shared<GenerationSealedSource>();
+    WarmPoolResult warm = warm_worker_pool(
+        *options, store_ctx, effective_tenant, validated.effective.min_ready, bundle,
+        validated.selected == SelectedArtifactKind::kTrustedBytecode, validated.source_name,
+        active_generation, validated.effective, validated.env_values, validated.bindings,
+        expected_bundle_meta.has_stat ? &expected_bundle_meta : nullptr, sealed_source);
+    if (!warm.ok) {
+        if (options->ledger != nullptr) {
+            options->ledger->abort_reserve(options->application, validated.effective.min_ready,
+                                           /*replacement=*/false);
+        }
+        release_tenant_quota_for_deploy(options);
+        status->state = OperationState::kFailed;
+        status->error = warm.error;
+        outcome.error = warm.error;
+        return outcome;
+    }
+    release_tenant_quota_for_deploy(options);
+    status->state = OperationState::kActive;
+    outcome.ok = true;
+    outcome.version = recovered.document.version;
+    outcome.generation_digest = active_generation;
+    outcome.tenant = effective_tenant;
+    outcome.effective = validated.effective;
+    outcome.generation_factory =
+        make_generation_factory(*options, effective_tenant, bundle, active_generation,
+                                validated.selected == SelectedArtifactKind::kTrustedBytecode,
+                                validated.source_name, validated.effective, validated.env_values,
+                                validated.bindings, expected_bundle_meta, sealed_source);
+    outcome.release_idle_resources = [sealed_source] { sealed_source->release(); };
+    outcome.workers = std::move(warm.workers);
+    return outcome;
+}
+
+} // namespace
+
+DeployOutcome managed_deploy(ManagedHostOptions* options, const std::string& version,
+                             OperationStatus* status) {
+    return managed_deploy(options, version,
+                          options != nullptr ? options->application : std::string(), status);
+}
+
+DeployOutcome managed_deploy(ManagedHostOptions* options, const std::string& version,
+                             const std::string& tenant, OperationStatus* status) {
+    DeployOutcome outcome;
+    if (options == nullptr || !has_applications_root_configured(*options) ||
+        options->worker_path.empty() || version.empty()) {
+        outcome.error = "invalid managed host arguments";
+        return outcome;
+    }
+    outcome = run_deploy_operation(options, version, tenant, status);
+    record_operation(outcome.operation_id, *status);
+    if (options->metrics != nullptr) {
+        const bool ok = status->state == OperationState::kActive;
+        options->metrics->count_deploy_operation(ok ? "ok" : "fail", options->application);
+        refresh_log_dropped(options->metrics, options->log, options->application);
+    }
+    return outcome;
+}
+
+DeployOutcome managed_retire(ManagedHostOptions* options, OperationStatus* status) {
+    DeployOutcome outcome;
+    if (options == nullptr || options->state_root.empty()) {
+        outcome.error = "invalid managed host arguments";
+        return outcome;
+    }
+    outcome = run_retire_operation(options, status);
+    record_operation(outcome.operation_id, *status);
     return outcome;
 }
 
@@ -3285,195 +1479,10 @@ ManagedLifecycleSnapshot managed_read_lifecycle(ManagedHostOptions* options) {
 
 HealthCheckConfig managed_read_health_check(ManagedHostOptions* options,
                                             const std::string& generation) {
-    HealthCheckConfig result;
     if (options == nullptr) {
-        return result;
+        return HealthCheckConfig{};
     }
-    ManagedDir state_dir;
-    ManagedDir app_state_dir;
-    ManagedDir generation_dir;
-    if (!open_verified_state_root(options->state_root, &state_dir) ||
-        !open_verified_app_state_dir(state_dir, options->application, /*create=*/false,
-                                     &app_state_dir) ||
-        !open_generation_dir(app_state_dir, generation, &generation_dir,
-                             /*ensure_generations_parent=*/true)) {
-        return result;
-    }
-    std::string workerlet_json;
-    const ReadFileStatus status =
-        read_file_at(generation_dir, "workerlet.json", kMaxConfigFileBytes, &workerlet_json);
-    if (status != ReadFileStatus::kOk) {
-        // M2 item 7: §12.2 control-plane event — a committed health check
-        // that cannot be read means the App is silently passive; never
-        // fabricate a probe from an unreadable document.
-        emit_log(options->log, LogLane::kControl,
-                 {.event = log_events::kHealthProbe,
-                  .app = options->application,
-                  .generation = generation,
-                  .result = "error",
-                  .message = "cannot read committed health check; "
-                             "passive signals only"});
-        return result;
-    }
-    AppRequest app;
-    std::string error;
-    if (!parse_app_request(std::vector<std::uint8_t>(workerlet_json.begin(), workerlet_json.end()),
-                           &app, &error)) {
-        emit_log(options->log, LogLane::kControl,
-                 {.event = log_events::kHealthProbe,
-                  .app = options->application,
-                  .generation = generation,
-                  .result = "error",
-                  .message = "cannot parse committed health check; "
-                             "passive signals only"});
-        return result;
-    }
-    return app.health_check;
-}
-
-// Compares two environment metadata records (name, source kind, secret key
-// id, opaque revision) in lockstep. Both sides are compiler-sorted by name,
-// so order is a stable part of the comparison.
-bool env_metadata_equal(const std::vector<EnvironmentSnapshotMetadata>& left,
-                        const std::vector<EnvironmentSnapshotMetadata>& right) {
-    if (left.size() != right.size()) {
-        return false;
-    }
-    for (std::size_t index = 0; index < left.size(); ++index) {
-        const EnvironmentSnapshotMetadata& a = left[index];
-        const EnvironmentSnapshotMetadata& b = right[index];
-        if (a.name != b.name || a.source != b.source || a.secret_key_id != b.secret_key_id ||
-            a.opaque_revision != b.opaque_revision) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// Internal recovery body; the public wrapper records the terminal state.
-DeployOutcome run_recover_operation(ManagedHostOptions* options, OperationStatus* status) {
-    DeployOutcome outcome;
-    outcome.operation_id = unique_operation_id();
-    status->operation_id = outcome.operation_id;
-    ManagedDir state_dir;
-    ManagedFsError err = ManagedFsError::kOk;
-    if (!open_verified_state_root(options->state_root, &state_dir, &err)) {
-        if (err == ManagedFsError::kNotFound) {
-            outcome.ok = true;
-            return outcome;
-        }
-        outcome.error = "cannot open state root";
-        status->state = OperationState::kFailed;
-        return outcome;
-    }
-    ManagedDir app_state_dir;
-    if (!open_verified_app_state_dir(state_dir, options->application, /*create=*/false,
-                                     &app_state_dir, &err)) {
-        if (err == ManagedFsError::kNotFound) {
-            outcome.ok = true;
-            return outcome;
-        }
-        outcome.error = "cannot open app state directory";
-        status->state = OperationState::kFailed;
-        return outcome;
-    }
-    state_dir.reset();
-    workerlet::host::AppOperationLock app_lock(options->application);
-    ManagedActiveStateFilesystem filesystem(app_state_dir);
-    const ActiveStateRecoveryResult recovered =
-        recover_active_state(options->application, filesystem);
-    if (!recovered.ok) {
-        outcome.error = "active state recovery failed";
-        status->state = OperationState::kFailed;
-        status->error = outcome.error;
-        return outcome;
-    }
-    outcome.recovery_action = recovered.action;
-    if (recovered.action != ActiveStateRecoveryAction::kActivate) {
-        outcome.ok = true;
-        return outcome;
-    }
-    status->version = recovered.document.version;
-    const std::string& active_generation = recovered.document.generation;
-    status->state = OperationState::kValidating;
-    const ValidatedGeneration validated =
-        validate_committed_generation(app_state_dir, *options, active_generation);
-    if (!validated.ok) {
-        outcome.error = validated.error;
-        status->state = OperationState::kFailed;
-        status->error = outcome.error;
-        return outcome;
-    }
-    status->state = OperationState::kWarming;
-    const std::vector<std::uint8_t> bundle(validated.bundle_bin.begin(),
-                                           validated.bundle_bin.end());
-    const std::string effective_tenant(recovered.document.effective_tenant());
-    const std::uint32_t warm_count = validated.effective.min_ready;
-    {
-        std::string tenant_error;
-        if (!reserve_tenant_quota_for_deploy(options, effective_tenant,
-                                             validated.effective.min_ready, warm_count,
-                                             &tenant_error)) {
-            status->state = OperationState::kFailed;
-            status->error = tenant_error.empty() ? "tenant quota exceeded" : tenant_error;
-            outcome.error = status->error;
-            return outcome;
-        }
-    }
-    if (options->ledger != nullptr &&
-        !options->ledger->reserve_fresh(options->application, validated.effective.min_ready)) {
-        release_tenant_quota_for_deploy(options);
-        record_pool_rejection(options->metrics, options->log, options->application,
-                              effective_tenant, active_generation, "host_capacity_exhausted");
-        status->state = OperationState::kFailed;
-        status->error = "worker capacity exceeded";
-        outcome.error = status->error;
-        return outcome;
-    }
-    if (validated.selected == SelectedArtifactKind::kSource) {
-        ensure_generation_local_bytecode_cache(
-            app_state_dir, *options, active_generation, bundle, validated.source_name,
-            validated.effective.strict_sandbox, outcome.operation_id);
-    }
-    const CommittedBundleMeta expected_bundle_meta =
-        (validated.selected == SelectedArtifactKind::kSource &&
-         bundle.size() >= workerlet::host::kMinLocalBytecodeCacheSourceBytes)
-            ? capture_committed_bundle_meta(*options, active_generation, bundle.size())
-            : CommittedBundleMeta{};
-    auto sealed_source = std::make_shared<GenerationSealedSource>();
-    WarmPoolResult warm = warm_worker_pool(
-        *options, effective_tenant, validated.effective.min_ready, bundle,
-        validated.selected == SelectedArtifactKind::kTrustedBytecode, validated.source_name,
-        active_generation, validated.effective, validated.env_values, validated.bindings,
-        expected_bundle_meta.has_stat ? &expected_bundle_meta : nullptr, sealed_source);
-    if (!warm.ok) {
-        if (options->ledger != nullptr) {
-            options->ledger->abort_reserve(options->application, validated.effective.min_ready,
-                                           /*replacement=*/false);
-        }
-        release_tenant_quota_for_deploy(options);
-        status->state = OperationState::kFailed;
-        status->error = warm.error;
-        outcome.error = warm.error;
-        return outcome;
-    }
-    release_tenant_quota_for_deploy(options);
-    status->state = OperationState::kActive;
-    outcome.ok = true;
-    // PR-09c: the generation identity + replacement factory travel with
-    // the outcome so the data plane can adopt a pool in place.
-    outcome.version = recovered.document.version;
-    outcome.generation_digest = active_generation;
-    outcome.tenant = effective_tenant;
-    outcome.effective = validated.effective;
-    outcome.generation_factory =
-        make_generation_factory(*options, effective_tenant, bundle, active_generation,
-                                validated.selected == SelectedArtifactKind::kTrustedBytecode,
-                                validated.source_name, validated.effective, validated.env_values,
-                                validated.bindings, expected_bundle_meta, sealed_source);
-    outcome.release_idle_resources = [sealed_source] { sealed_source->release(); };
-    outcome.workers = std::move(warm.workers);
-    return outcome;
+    return read_committed_generation_health_check(make_store_context(*options), generation);
 }
 
 DeployOutcome managed_recover(ManagedHostOptions* options, OperationStatus* status) {
@@ -3499,9 +1508,6 @@ OperationStatus managed_operation_status(const ManagedHostOptions& options,
 }
 
 AppStatus managed_app_status(const ManagedHostOptions& options) {
-    // Every result for a configured App carries the canonical "app" field,
-    // including the inactive shapes, so the Admin boundary can verify the
-    // status belongs to the routed App.
     AppStatus status;
     status.active = false;
     status.app = options.application;
@@ -3530,9 +1536,6 @@ AppStatus managed_app_status(const ManagedHostOptions& options) {
     if (!parsed.ok) {
         return status;
     }
-    // A retired tombstone carries previousVersion/previousGeneration, not
-    // the active document's version/generation. Emit the canonical inactive
-    // shape rather than empty identity fields rejected by the Admin boundary.
     if (parsed.document.state == ActiveServiceState::kRetired) {
         return status;
     }

@@ -16,15 +16,14 @@
 //       End-to-end POST /v1/deploy tenant binding, GET /v1/apps/<app>, v1-compatible
 //       omission in active.json when omitted, recovery, retire, and quota gate.
 
-#include "common/win32_compat.h"
-#if !defined(_WIN32)
+#include "host_win32_test_fs.h"
+
 #include "host/active_state.h"
 #include "host/admin_api.h"
-#include "host/managed_admin_backend.h"
-#endif
 #include "host/eviction_coordinator.h"
 #include "host/generation_pool.h"
 #include "host/host_config_model.h"
+#include "host/managed_admin_backend.h"
 #include "host/managed_fs.h"
 #include "host/managed_host.h"
 #include "host/managed_listener.h"
@@ -1509,27 +1508,19 @@ void run_tenant_quota_swap_and_rejections(const std::string& worker_path) {
     std::cout << "PASS: tenant_quota_swap_and_rejections" << std::endl;
 }
 
-#if !defined(_WIN32)
 std::string create_temp_dir(const char* prefix) {
-    std::string tmpl = std::string("/tmp/") + prefix + "-XXXXXX";
-    require(mkdtemp(&tmpl[0]) != nullptr, "cannot create temp directory");
-    return tmpl;
+    const std::string dir = workerlet::test_fs::create_secure_temp_dir(prefix);
+    require(!dir.empty(), "cannot create temp directory");
+    return dir;
 }
 
 void write_text_file(const std::string& path, const std::string& content) {
-    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    require(fd >= 0, "cannot create file: " + path);
-    require(content.empty() ||
-                write(fd, content.data(), content.size()) == static_cast<ssize_t>(content.size()),
-            "cannot write file: " + path);
-    close(fd);
+    require(workerlet::test_fs::write_file_owner_only(path, content), "cannot write file: " + path);
 }
 
 std::string read_text_file(const std::string& path) {
-    std::ifstream input(path, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    return workerlet::test_fs::read_file_bytes(path);
 }
-#endif
 
 void run_overlapping_tenant_warmups() {
     TenancyConfig tenancy;
@@ -1551,20 +1542,22 @@ void run_overlapping_tenant_warmups() {
 }
 
 void run_admin_deploy_tenant_and_persistence(const std::string& worker_path) {
-#if defined(_WIN32)
-    (void)worker_path;
-    std::cout << "SKIP: admin_deploy_tenant_and_persistence requires POSIX managed_host"
-              << std::endl;
-    std::exit(77);
-#else
-    const std::string apps_root = create_temp_dir("workerlet-tenant-apps");
-    const std::string state_root = create_temp_dir("workerlet-tenant-state");
+    const std::string apps_root = create_temp_dir("wl-ta");
+    const std::string state_root = create_temp_dir("wl-ts");
+    struct TempCleanup {
+        std::string a;
+        std::string s;
+        ~TempCleanup() {
+            workerlet::test_fs::remove_tree_best_effort(a);
+            workerlet::test_fs::remove_tree_best_effort(s);
+        }
+    } temp_cleanup{apps_root, state_root};
 
     for (const auto& [app, min_ready] :
          std::vector<std::pair<std::string, int>>{{"orders", 1}, {"plain", 1}, {"payments", 2}}) {
-        require(mkdir((apps_root + "/" + app).c_str(), 0700) == 0, "mkdir app failed");
+        require(workerlet::test_fs::mkdir_owner_only(apps_root + "/" + app), "mkdir app failed");
         const std::string v1 = apps_root + "/" + app + "/v1";
-        require(mkdir(v1.c_str(), 0700) == 0, "mkdir v1 failed");
+        require(workerlet::test_fs::mkdir_owner_only(v1), "mkdir v1 failed");
         write_text_file(
             v1 + "/workerlet.json",
             "{\"apiVersion\":\"workerlet/app-v4\",\"entry\":\"bundle.mjs\",\"pool\":{\"minReady\":" +
@@ -1681,12 +1674,18 @@ void run_admin_deploy_tenant_and_persistence(const std::string& worker_path) {
     workerlet::host::ManagedAdminBackend backend(all_opts);
 
     workerlet::host::AdminApiOptions api_opts;
-    api_opts.authorization.allowed_uid = static_cast<std::uint64_t>(geteuid());
     api_opts.max_header_bytes = 4096;
     api_opts.max_body_bytes = 4096;
     workerlet::host::AdminPeerCredentials peer;
+#if defined(_WIN32)
+    require(workerlet::test_fs::query_current_user_sid(&api_opts.authorization.allowed_user_sid),
+            "cannot query current Windows user SID");
+    peer.user_sid = api_opts.authorization.allowed_user_sid;
+#else
+    api_opts.authorization.allowed_uid = static_cast<std::uint64_t>(geteuid());
     peer.uid = static_cast<std::uint64_t>(geteuid());
     peer.gid = static_cast<std::uint64_t>(getegid());
+#endif
 
     // 1. Deploy orders with explicit tenant "vip-acme".
     workerlet::host::AdminRequest deploy_orders;
@@ -1783,8 +1782,257 @@ void run_admin_deploy_tenant_and_persistence(const std::string& worker_path) {
     }
     for (const auto& pool : retired_pools)
         pool->stop_and_join();
+    apps_dir.reset();
     std::cout << "PASS: admin_deploy_tenant_and_persistence" << std::endl;
-#endif
+}
+
+// SEAM-3: 3-OS non-mock real MemorySampler eviction & admission denial test.
+// Uses default production MemorySampler (zero mock lambdas) + real
+// strict_sandbox=1 workers touching every 4 KiB page of +24 MiB Uint8Array
+// buffers on Linux (smaps_rollup), macOS (proc_pid_rusage ri_phys_footprint),
+// and Windows (PROCESS_MEMORY_COUNTERS_EX PrivateUsage/WorkingSetSize).
+void run_real_strict_sandbox_memory_sampler(const std::string& worker_path) {
+    constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+    const std::string bundle = "const slabs = [];\n"
+                               "export default {\n"
+                               "  async fetch(request) {\n"
+                               "    const url = new URL(request.url);\n"
+                               "    if (url.pathname.endsWith('/alloc')) {\n"
+                               "      const mb = Number(url.searchParams.get('mb') || '24');\n"
+                               "      const buf = new Uint8Array(mb * 1024 * 1024);\n"
+                               "      for (let i = 0; i < buf.length; i += 4096) {\n"
+                               "        buf[i] = (i >>> 12) & 0xff;\n"
+                               "      }\n"
+                               "      slabs.push(buf);\n"
+                               "      const hold = Number(url.searchParams.get('hold') || '0');\n"
+                               "      if (hold > 0) {\n"
+                               "        await new Promise((r) => setTimeout(r, hold));\n"
+                               "      }\n"
+                               "      return new Response('alloc:' + slabs.length);\n"
+                               "    }\n"
+                               "    return new Response('ok');\n"
+                               "  }\n"
+                               "};\n";
+
+    auto strict_factory = [worker_path, bundle](workerlet_worker** out,
+                                                std::string* factory_error) -> bool {
+        workerlet_worker_config config;
+        workerlet_worker_config_init(&config);
+        config.worker_path = worker_path.c_str();
+        config.strict_sandbox = 1;
+        config.request_timeout_ms = 15000;
+        config.js_heap_limit = 128ULL * kMiB;
+        workerlet_worker* worker = nullptr;
+        const workerlet::host::ProtocolLaunch launch;
+        if (workerlet::host::spawn_with_protocol(&config, launch, &worker) != WORKERLET_OK) {
+            *factory_error = "strict_sandbox worker spawn failed";
+            return false;
+        }
+        if (workerlet_worker_load_bundle(worker,
+                                         reinterpret_cast<const std::uint8_t*>(bundle.data()),
+                                         bundle.size()) != WORKERLET_OK ||
+            workerlet_worker_flush(worker) != WORKERLET_OK) {
+            workerlet_worker_destroy(worker);
+            *factory_error = "bundle load/flush failed";
+            return false;
+        }
+        *out = worker;
+        return true;
+    };
+
+    // Default production MemorySampler: ZERO mock lambdas!
+    MemorySampler sampler;
+    WorkerCapacityLedger ledger(6, 0);
+    MetricsRegistry metrics;
+
+    // Phase 0: warm 1 quiet worker and 2 dirty (+24 MiB) noisy workers.
+    MemoryBudgetConfig setup_mem;
+    setup_mem.configured = false;
+    TenancyConfig empty_tenancy;
+    GlobalEvictionCoordinator setup_coord(setup_mem, empty_tenancy, &ledger, &sampler, &metrics);
+    GlobalEvictionCoordinator* active_coord = &setup_coord;
+
+    auto make_strict_pool = [&](const std::string& app, const std::string& tenant,
+                                std::uint32_t max_workers) {
+        GenerationPoolOptions opts;
+        opts.application_id = app;
+        opts.tenant_id = tenant;
+        opts.version = "v1";
+        opts.generation_digest = "sha256:" + std::string(64, app.front());
+        opts.workers = max_workers;
+        opts.has_min_ready = true;
+        opts.min_ready = 0;
+        opts.idle_timeout_ms = 60000;
+        opts.max_inflight_per_worker = 1;
+        opts.max_queued_requests = 8;
+        opts.queue_timeout_ms = 10000;
+        opts.factory = strict_factory;
+        opts.recovery = default_recovery_policy();
+        opts.metrics = &metrics;
+        opts.acquire_worker_slot = [&active_coord](const GenerationPool* req, std::string* reason) {
+            return active_coord->acquire_worker_slot(req, reason);
+        };
+        opts.release_elastic_slot = [&ledger, app] { ledger.release_elastic(app, 1); };
+        opts.handoff_elastic_to_reaping = [&ledger, app] {
+            return ledger.handoff_elastic_to_reaping(app);
+        };
+        opts.try_acquire_reaping_slot = [&ledger, app] { return ledger.try_acquire_reaping(app); };
+        opts.release_reaping_slot = [&ledger, app] { ledger.finish_reaping(app, 1); };
+        std::string err;
+        auto pool = GenerationPool::create(std::move(opts), &err);
+        require(pool != nullptr, "GenerationPool::create failed for " + app + ": " + err);
+        setup_coord.register_pool(pool);
+        return pool;
+    };
+
+    auto quiet_pool = make_strict_pool("quiet", "quiet", 2);
+    auto noisy_pool = make_strict_pool("noisy", "noisy", 3);
+
+    auto routing = std::make_shared<RoutingTable>();
+    routing->publish(RoutingSnapshot::build({{"quiet", quiet_pool}, {"noisy", noisy_pool}}));
+    ManagedListenerOptions lopts;
+    lopts.config = loopback_path_listener();
+    lopts.routing = routing;
+    ManagedListener listener(lopts);
+    std::string error;
+    require(listener.start(&error), "listener start failed: " + error);
+    const std::uint16_t port = listener.bound_port();
+
+    require(do_http_get(port, "/@workerlet/quiet/").status == 200, "quiet warmup failed");
+    std::thread n1([port] {
+        const HttpResponse r = do_http_get(port, "/@workerlet/noisy/alloc?mb=24&hold=400");
+        require(r.status == 200, "noisy worker 1 alloc failed");
+    });
+    std::thread n2([port] {
+        const HttpResponse r = do_http_get(port, "/@workerlet/noisy/alloc?mb=24&hold=400");
+        require(r.status == 200, "noisy worker 2 alloc failed");
+    });
+    n1.join();
+    n2.join();
+
+    require(wait_for(
+                [&] {
+                    return quiet_pool->ready_workers() == 1 && quiet_pool->inflight() == 0 &&
+                           noisy_pool->ready_workers() == 2 && noisy_pool->inflight() == 0;
+                },
+                std::chrono::seconds(10)),
+            "strict_sandbox workers did not settle idle (quiet=" +
+                std::to_string(quiet_pool->ready_workers()) +
+                ", noisy=" + std::to_string(noisy_pool->ready_workers()) + ")");
+
+    // 1. Verify real OS memory sampling on strict_sandbox=1 workers.
+    const auto quiet_snaps = quiet_pool->snapshot_workers();
+    const auto noisy_snaps = noisy_pool->snapshot_workers();
+    require(quiet_snaps.size() == 1 && noisy_snaps.size() == 2,
+            "unexpected worker snapshot counts");
+    const std::uint64_t b_quiet =
+        sampler.sample_worker_bytes(quiet_snaps[0].pid, quiet_snaps[0].cgroup_path, true);
+    const std::uint64_t b_noisy_1 =
+        sampler.sample_worker_bytes(noisy_snaps[0].pid, noisy_snaps[0].cgroup_path, true);
+    const std::uint64_t b_noisy_2 =
+        sampler.sample_worker_bytes(noisy_snaps[1].pid, noisy_snaps[1].cgroup_path, true);
+    require(b_quiet > 0, "production MemorySampler returned 0 for strict_sandbox quiet worker");
+    require(b_noisy_1 >= b_quiet + 16ULL * kMiB && b_noisy_2 >= b_quiet + 16ULL * kMiB,
+            "dirty +24 MiB workers did not register >= quiet + 16 MiB (quiet=" +
+                std::to_string(b_quiet) + ", noisy1=" + std::to_string(b_noisy_1) +
+                ", noisy2=" + std::to_string(b_noisy_2) + ")");
+
+    // 2. Phase 1 fair-share eviction: self-calibrate watermarks (high=85%, low=70%)
+    // so total sits at ~92% of limit_bytes -> evicts exactly 1 noisy worker
+    // with reason="tenant_overshare" while protecting quiet.
+    const std::uint64_t total_bytes = b_quiet + b_noisy_1 + b_noisy_2;
+    MemoryBudgetConfig fair_budget;
+    fair_budget.configured = true;
+    fair_budget.limit_bytes = (total_bytes * 100ULL) / 92ULL;
+    fair_budget.high_watermark_percent = 85;
+    fair_budget.low_watermark_percent = 70;
+    fair_budget.min_residency_ms = 0;
+    fair_budget.check_interval_ms = 0;
+
+    GlobalEvictionCoordinator fair_coord(fair_budget, empty_tenancy, &ledger, &sampler, &metrics);
+    fair_coord.register_pool(quiet_pool);
+    fair_coord.register_pool(noisy_pool);
+    active_coord = &fair_coord;
+
+    const std::size_t evicted = fair_coord.run_eviction_cycle(/*refresh_samples=*/true);
+    require(evicted == 1 && noisy_pool->ready_workers() == 1 && quiet_pool->ready_workers() == 1,
+            "Phase 1 fair-share eviction expected 1 noisy eviction protecting quiet (evicted=" +
+                std::to_string(evicted) + ", quiet=" + std::to_string(quiet_pool->ready_workers()) +
+                ", noisy=" + std::to_string(noisy_pool->ready_workers()) + ")");
+    const std::string prom_after_fair = metrics.render_prometheus_text();
+    require(prom_after_fair.find("workerlet_pool_evictions_total{app=\"noisy\",tenant=\"noisy\","
+                                 "reason=\"tenant_overshare\"} 1") != std::string::npos,
+            "Phase 1 eviction did not record reason=\"tenant_overshare\":\n" + prom_after_fair);
+
+    // 3. Synchronous admission denials using real sampled footprints:
+    //    (a) tenant_hard_memory when noisy is at its real hard_memory_bytes limit;
+    //    (b) host_capacity_exhausted when global budget is saturated by busy workers.
+    require(wait_for([&] { return noisy_pool->snapshot_workers().size() == 1; },
+                     std::chrono::seconds(5)),
+            "evicted noisy worker did not finish retiring");
+    const auto remaining_noisy = noisy_pool->snapshot_workers();
+    require(remaining_noisy.size() == 1, "expected 1 remaining noisy worker");
+    const std::uint64_t b_noisy_rem =
+        sampler.sample_worker_bytes(remaining_noisy[0].pid, remaining_noisy[0].cgroup_path, true);
+    require(b_noisy_rem >= b_quiet + 16ULL * kMiB, "remaining noisy worker footprint dropped");
+
+    TenancyConfig hard_tenancy;
+    hard_tenancy.configured = true;
+    // Leave a 4 MiB margin below the live sampled RSS so minor OS page-reclaim
+    // jitter between samples cannot drop the worker beneath its own hard cap.
+    hard_tenancy.overrides["noisy"].hard_memory_bytes =
+        b_noisy_rem > 4ULL * kMiB ? b_noisy_rem - 4ULL * kMiB : b_noisy_rem / 2U;
+    GlobalEvictionCoordinator tenant_hard_coord(setup_mem, hard_tenancy, &ledger, &sampler,
+                                                &metrics);
+    tenant_hard_coord.register_pool(quiet_pool);
+    tenant_hard_coord.register_pool(noisy_pool);
+    active_coord = &tenant_hard_coord;
+
+    {
+        auto busy_noisy = noisy_pool->acquire_worker();
+        require(static_cast<bool>(busy_noisy), "cannot hold busy lease on noisy worker");
+        std::string deny_reason;
+        require(noisy_pool->request_scale_out(&deny_reason) ==
+                        GenerationPool::ScaleOutResult::kCapacityRejected &&
+                    deny_reason == "tenant_hard_memory",
+                "expected synchronous tenant_hard_memory admission denial, got: " + deny_reason);
+    }
+
+    MemoryBudgetConfig tight_budget;
+    tight_budget.configured = true;
+    const std::uint64_t combined_rss = b_quiet + b_noisy_rem;
+    tight_budget.limit_bytes =
+        combined_rss > 4ULL * kMiB ? combined_rss - 4ULL * kMiB : combined_rss / 2U;
+    tight_budget.high_watermark_percent = 80;
+    tight_budget.low_watermark_percent = 60;
+    tight_budget.min_residency_ms = 0;
+    tight_budget.check_interval_ms = 0;
+    GlobalEvictionCoordinator host_cap_coord(tight_budget, empty_tenancy, &ledger, &sampler,
+                                             &metrics);
+    host_cap_coord.register_pool(quiet_pool);
+    host_cap_coord.register_pool(noisy_pool);
+    active_coord = &host_cap_coord;
+
+    {
+        auto busy_quiet = quiet_pool->acquire_worker();
+        auto busy_noisy = noisy_pool->acquire_worker();
+        require(static_cast<bool>(busy_quiet) && static_cast<bool>(busy_noisy),
+                "cannot hold busy leases on quiet and noisy workers");
+        std::string deny_reason;
+        require(noisy_pool->request_scale_out(&deny_reason) ==
+                        GenerationPool::ScaleOutResult::kCapacityRejected &&
+                    deny_reason == "host_capacity_exhausted",
+                "expected synchronous host_capacity_exhausted admission denial, got: " +
+                    deny_reason);
+    }
+
+    listener.request_stop();
+    listener.wait(&error);
+    quiet_pool->stop_and_join();
+    noisy_pool->stop_and_join();
+    std::cout << "PASS: real_strict_sandbox_memory_sampler (quiet=" << (b_quiet / kMiB)
+              << " MiB, noisy1=" << (b_noisy_1 / kMiB) << " MiB, noisy2=" << (b_noisy_2 / kMiB)
+              << " MiB)" << std::endl;
 }
 
 void run_real_cgroup_memory_current(const std::string& worker_path) {
@@ -2109,6 +2357,7 @@ int main(int argc, char** argv) {
     }
 #if defined(_WIN32)
     require(workerlet::win32::ensure_winsock(), "cannot initialize Winsock");
+    workerlet::win32::set_binary_file_defaults();
 #endif
     const std::string worker_path = argv[1];
     const std::string mode = argv[2];
@@ -2168,6 +2417,10 @@ int main(int argc, char** argv) {
     }
     if (mode == "real_cgroup_memory_current") {
         run_real_cgroup_memory_current(worker_path);
+        return 0;
+    }
+    if (mode == "real_strict_sandbox_memory_sampler") {
+        run_real_strict_sandbox_memory_sampler(worker_path);
         return 0;
     }
     if (mode == "three_surface_reason_parity") {

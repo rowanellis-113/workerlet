@@ -279,15 +279,25 @@ struct RuntimePolicy {
     std::vector<std::string> rule_resources;
     std::vector<workerlet_permission_rule> rules;
     std::vector<std::string> egress_targets;
+    std::vector<std::size_t> egress_rule_target_indices;
     std::vector<workerlet_egress_rule> egress_rules;
     // Resolved env values (name -> literal value), in env-request order.
     std::vector<std::pair<std::string, std::string>> env_values;
     std::vector<workerlet_env_entry> env_entries;
-    workerlet_capability_policy capability;
-    workerlet_egress_policy egress;
+    workerlet_capability_policy capability{};
+    workerlet_egress_policy egress{};
     // False when the effective config grants no fetch targets; the worker
     // keeps its deny-all egress default (config.egress_policy stays null).
     bool has_egress = false;
+
+    RuntimePolicy() = default;
+    RuntimePolicy(const RuntimePolicy& other);
+    RuntimePolicy& operator=(const RuntimePolicy& other);
+    RuntimePolicy(RuntimePolicy&& other) noexcept;
+    RuntimePolicy& operator=(RuntimePolicy&& other) noexcept;
+
+    // Rebinds all internal C struct pointers to this instance's own storage.
+    void rebind_pointers();
 
     // Wires the owned policy structs into config. Must be called only after
     // build_runtime_policy succeeded (all vectors stable).

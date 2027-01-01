@@ -12,7 +12,6 @@
 
 #include "workerlet/runtime.h"
 #include "runtime/client_inspector.h"
-#include "runtime/client_memory.h"
 #include "host/active_state.h"
 #include "host/binding_compile.h"
 #include "host/binding_registry.h"
@@ -26,6 +25,7 @@
 #include "host/managed_fs.h"
 #include "host/managed_listener.h"
 #include "host/metrics.h"
+#include "host/outbound_channel_dispatcher.h"
 #include "host/policy_compiler.h"
 #include "host/process_snapshot.h"
 #include "host/resource_diagnostics.h"
@@ -33,15 +33,12 @@
 #include "host/structured_log.h"
 #include "host/trusted_key_store.h"
 #include "host/units.h"
-#include "host/worker_cgroup.h"
 #include "host/worker_executor.h"
+#include "host/worker_launch_builder.h"
 #include "host/worker_recovery.h"
 #include "common/json_escape.h"
 #include "host/net_target.h"
 #include "common/win32_compat.h"
-#if defined(_WIN32)
-#include "common/sandbox_win32_token.h"
-#endif
 
 #include <jansson.h>
 
@@ -508,20 +505,14 @@ bool write_ready_line(int ready_fd, const std::string& application, const std::s
     return true;
 }
 
-struct WorkerLaunchSpec {
-    std::string worker_path;
+struct LocalWorkerLaunchSpec {
+    WorkerLaunchPlan plan;
     std::string source_name;
     bool trusted_bytecode = false;
-    ProtocolLaunch protocol;
-    uint64_t memory_budget = UINT64_MAX;
-    workerlet::inspector::LaunchConfig inspector_launch;
     bool ipc_metrics_enabled = false;
     std::vector<std::uint8_t> bundle;
     ImmutableRoSourceHandle borrowed_source;
     std::vector<EffectiveBinding> bindings;
-    RuntimePolicy runtime_policy;
-    workerlet_resource_limits limits{};
-    workerlet_worker_config config{};
 };
 
 void emit_log(StructuredLog* log, LogLane lane, LogFields fields) {
@@ -710,6 +701,7 @@ class LocalDevHostImpl : public std::enable_shared_from_this<LocalDevHostImpl> {
     std::chrono::steady_clock::time_point drain_ended_at_{};
     std::uint64_t drain_deadline_ms_ = 0;
 
+    std::shared_ptr<OutboundChannelDispatcher> outbound_dispatcher_;
     std::shared_ptr<GenerationPool> pool_;
     std::unique_ptr<ManagedListener> listener_;
     std::shared_ptr<InspectorService> inspector_service_;
@@ -1037,13 +1029,8 @@ bool LocalDevHostImpl::resolve_local_config_and_policy(const std::string& app_id
             }
             auto scanned = std::make_shared<BindingRegistrySnapshot>();
             std::string scan_error;
-#if defined(_WIN32)
-            const std::vector<BindingOwnerId> allowed_owners = {0};
-#else
-            const std::vector<BindingOwnerId> allowed_owners = {0, geteuid()};
-#endif
-            if (!scan_bindings_root(effective_bindings_dir, allowed_owners, scanned.get(),
-                                    &scan_error)) {
+            if (!scan_bindings_root(effective_bindings_dir, default_binding_allowed_owners(),
+                                    scanned.get(), &scan_error)) {
                 return fail_start(error, "bindings directory rejected: " + scan_error);
             }
             registry = std::move(scanned);
@@ -1081,7 +1068,7 @@ bool LocalDevHostImpl::resolve_local_config_and_policy(const std::string& app_id
     }
 
     // 7. Artifact selection (source | auto | bytecode) using shared
-    // derive_attested_source_name and Ed25519 verification (§7.1.3).
+    // select_worker_artifact and Ed25519 verification (§7.1.3).
     if (options_.artifact_mode != LocalArtifactMode::kSource) {
         TrustedKeyStore key_store;
         if (out->has_host_config && !out->host_cfg.trusted_keys.empty()) {
@@ -1097,68 +1084,41 @@ bool LocalDevHostImpl::resolve_local_config_and_policy(const std::string& app_id
             build_info.compatibility_id == nullptr) {
             return fail_start(error, "cannot query runtime compatibility ID");
         }
-        const std::string expected_qjsb_name =
-            derive_attested_source_name(app_id, bytecode_version, artifacts.entry_name, true);
-        BytecodeAttestationInput att_in;
-        att_in.source = std::span<const std::uint8_t>(artifacts.bundle_bytes.data(),
-                                                      artifacts.bundle_bytes.size());
+        ArtifactSelectionInput sel_in;
+        sel_in.policy = options_.artifact_mode == LocalArtifactMode::kBytecode
+                            ? ArtifactSelectionPolicy::kRequireBytecode
+                            : ArtifactSelectionPolicy::kAutoFallback;
+        sel_in.application = app_id;
+        sel_in.version = bytecode_version;
+        sel_in.entry_name = artifacts.entry_name;
+        sel_in.runtime_compatibility_id = build_info.compatibility_id;
+        sel_in.trusted_keys = key_store.keys();
+        sel_in.source_bytes = std::span<const std::uint8_t>(artifacts.bundle_bytes.data(),
+                                                            artifacts.bundle_bytes.size());
         if (artifacts.qjsb_bytes.has_value()) {
-            att_in.bytecode = std::span<const std::uint8_t>(artifacts.qjsb_bytes->data(),
-                                                            artifacts.qjsb_bytes->size());
+            sel_in.bytecode_bytes = std::span<const std::uint8_t>(artifacts.qjsb_bytes->data(),
+                                                                  artifacts.qjsb_bytes->size());
         }
         std::string att_json_str;
         if (artifacts.qjsb_attestation_bytes.has_value()) {
             att_json_str.assign(artifacts.qjsb_attestation_bytes->begin(),
                                 artifacts.qjsb_attestation_bytes->end());
-            att_in.attestation_json = std::string_view(att_json_str);
+            sel_in.attestation_json = std::string_view(att_json_str);
         }
         if (artifacts.qjsb_sig_bytes.has_value()) {
-            att_in.signature = std::span<const std::uint8_t>(artifacts.qjsb_sig_bytes->data(),
-                                                             artifacts.qjsb_sig_bytes->size());
+            sel_in.signature_bytes = std::span<const std::uint8_t>(
+                artifacts.qjsb_sig_bytes->data(), artifacts.qjsb_sig_bytes->size());
         }
-        att_in.expected_application = app_id;
-        att_in.expected_version = bytecode_version;
-        att_in.expected_source_name = expected_qjsb_name;
-        att_in.runtime_compatibility_id = build_info.compatibility_id;
-        att_in.trusted_keys = key_store.keys();
+        sel_in.preserve_attested_source_name_on_fallback = false;
 
-        const BytecodeAttestationResult att_res = verify_bytecode_attestation(att_in);
-        if (options_.artifact_mode == LocalArtifactMode::kBytecode) {
-            if (att_res.selection != BytecodeArtifactSelection::kTrustedBytecode ||
-                att_res.code != BytecodeAttestationErrorCode::kNone) {
-                return fail_start(error,
-                                  "bytecode artifact mode rejected: " +
-                                      (att_res.message.empty()
-                                           ? std::string("trusted bytecode artifacts missing")
-                                           : att_res.message));
-            }
-            out->use_trusted_bytecode = true;
-            out->selected_artifact = "bytecode";
-            out->attested_source_name = expected_qjsb_name;
-        } else {
-            // kAuto
-            if (att_res.selection == BytecodeArtifactSelection::kTrustedBytecode &&
-                att_res.code == BytecodeAttestationErrorCode::kNone) {
-                out->use_trusted_bytecode = true;
-                out->selected_artifact = "bytecode";
-                out->attested_source_name = expected_qjsb_name;
-            } else if (att_res.selection == BytecodeArtifactSelection::kSource &&
-                       att_res.code == BytecodeAttestationErrorCode::kNone) {
-                out->use_trusted_bytecode = false;
-                out->selected_artifact = "source";
-                out->attested_source_name = derive_attested_source_name(
-                    app_id, bytecode_version, artifacts.entry_name, false);
-            } else if (att_res.selection == BytecodeArtifactSelection::kSource &&
-                       att_res.code == BytecodeAttestationErrorCode::kCompatibilityMismatch) {
-                out->use_trusted_bytecode = false;
-                out->selected_artifact = "source";
-                out->fallback_reason = "compatibility-mismatch";
-                out->attested_source_name = derive_attested_source_name(
-                    app_id, bytecode_version, artifacts.entry_name, false);
-            } else {
-                return fail_start(error, "bytecode attestation rejected: " + att_res.message);
-            }
+        const ArtifactSelectionResult sel = select_worker_artifact(sel_in);
+        if (!sel.ok) {
+            return fail_start(error, sel.error);
         }
+        out->use_trusted_bytecode = sel.use_trusted_bytecode();
+        out->selected_artifact = out->use_trusted_bytecode ? "bytecode" : "source";
+        out->fallback_reason = sel.fallback_reason;
+        out->attested_source_name = sel.source_name;
     }
     if (options_.inspector.enabled && out->use_trusted_bytecode &&
         options_.inspector.app_mode == workerlet::protocol::kInspectorAppBrk) {
@@ -1285,9 +1245,8 @@ bool LocalDevHostImpl::start(const std::vector<std::uint8_t>* inline_bundle, std
         return false;
     }
 
-    // Build long-lived WorkerLaunchSpec for GenerationPool creation & replacements.
-    auto spec = std::make_shared<WorkerLaunchSpec>();
-    spec->worker_path = worker_path;
+    // Build long-lived LocalWorkerLaunchSpec for GenerationPool creation & replacements.
+    auto spec = std::make_shared<LocalWorkerLaunchSpec>();
     spec->trusted_bytecode = resolved.use_trusted_bytecode;
     const char* source_name_env = std::getenv("WORKERLET_LOCAL_SOURCE_NAME");
     spec->source_name = !resolved.attested_source_name.empty()
@@ -1297,56 +1256,6 @@ bool LocalDevHostImpl::start(const std::vector<std::uint8_t>* inline_bundle, std
                                    : ((source_name_env != nullptr && source_name_env[0] != '\0')
                                           ? std::string(source_name_env)
                                           : make_file_url_from_path(artifacts.bundle_path)));
-    spec->protocol = (!options_.protocol_explicit && resolved.has_host_config &&
-                      resolved.host_cfg.channels.configured)
-                         ? ProtocolLaunch::from(resolved.host_cfg.channels)
-                         : options_.protocol;
-#if defined(_WIN32)
-    if (resolved.compiled.effective.strict_sandbox) {
-        bool needs_user_fs = false;
-        for (const std::string& p : resolved.compiled.effective.fs_read) {
-            if (workerlet::win32_sandbox::path_requires_current_user_read(p)) {
-                needs_user_fs = true;
-                break;
-            }
-        }
-        if (!needs_user_fs) {
-            for (const EffectiveBinding& b : resolved.compiled_bindings) {
-                for (const std::string& p : b.request.fs_read) {
-                    if (workerlet::win32_sandbox::path_requires_current_user_read(p)) {
-                        needs_user_fs = true;
-                        break;
-                    }
-                }
-                for (const std::string& p : b.request.fs_write) {
-                    if (workerlet::win32_sandbox::path_requires_current_user_read(p)) {
-                        needs_user_fs = true;
-                        break;
-                    }
-                }
-                if (needs_user_fs) {
-                    break;
-                }
-            }
-        }
-        if (needs_user_fs) {
-            spec->protocol.options.spawn_flags |= WORKERLET_SPAWN_FLAG_WIN32_USER_FS;
-        }
-    }
-#endif
-    spec->protocol.configure_module_worker(
-        static_cast<std::uint32_t>(resolved.compiled.effective.tail_timeout_ms),
-        static_cast<std::uint32_t>(resolved.compiled.effective.max_active_tails),
-        resolved.compiled.effective.explicit_binding_env_names);
-    spec->protocol.configure_compatibility(resolved.compiled.effective.nodejs_compat,
-                                           resolved.compiled.effective.service_worker_syntax);
-    if (options_.inspector.enabled) {
-        spec->inspector_launch.enabled = true;
-        spec->inspector_launch.wire_config.app_mode = options_.inspector.app_mode;
-        spec->inspector_launch.wire_config.all_bindings = options_.inspector.all_bindings ? 1u : 0u;
-        spec->inspector_launch.wire_config.brk_binding_id = options_.inspector.brk_binding_id;
-        spec->inspector_launch.wire_config.binding_filter = options_.inspector.binding_filter;
-    }
     const char* metrics_env = std::getenv("WORKERLET_HOST_IPC_METRICS");
     spec->ipc_metrics_enabled = metrics_env != nullptr && std::strcmp(metrics_env, "1") == 0;
     spec->bundle = resolved.use_trusted_bytecode ? std::move(*artifacts.qjsb_bytes)
@@ -1367,15 +1276,13 @@ bool LocalDevHostImpl::start(const std::vector<std::uint8_t>* inline_bundle, std
         std::vector<std::uint8_t> compiled_qjsb;
         ImmutableRoSourceHandle ro_source;
         const bool compiled = compile_local_bytecode_cache(
-            spec->worker_path, spec->source_name, spec->bundle, strict_compile,
+            worker_path, spec->source_name, spec->bundle, strict_compile,
             kDefaultLocalCompileTimeoutMs, &compiled_qjsb, nullptr, &stop_requested_);
         if (compiled &&
             create_local_cache_mapping(spec->bundle, compiled_qjsb, &ro_source, nullptr)) {
             spec->bundle = std::move(compiled_qjsb);
             spec->trusted_bytecode = true;
             spec->borrowed_source = std::move(ro_source);
-            spec->protocol.configure_borrowed_source(spec->borrowed_source.handle(),
-                                                     spec->borrowed_source.size());
         } else if (!stop_requested_.load(std::memory_order_acquire)) {
             // Compiler stderr can contain application source. Only report the failed stage.
             emit_log(options_.log, LogLane::kControl,
@@ -1388,110 +1295,65 @@ bool LocalDevHostImpl::start(const std::vector<std::uint8_t>* inline_bundle, std
         }
     }
     spec->bindings = std::move(resolved.compiled_bindings);
-    if (!spec->bindings.empty() && resolved.compiled.effective.memory_bytes) {
-        spec->memory_budget = resolved.compiled.effective.memory_bytes;
-    }
 
     std::vector<std::pair<std::string, std::string>> env_values;
     env_values.reserve(resolved.compiled.effective.env.size());
     for (const EffectiveEnvEntry& entry : resolved.compiled.effective.env) {
         env_values.emplace_back(entry.name, entry.literal);
     }
-    std::string policy_build_err;
-    if (!build_runtime_policy(resolved.compiled.effective, env_values, &spec->runtime_policy,
-                              &policy_build_err)) {
-        return fail_start(error, artifacts.workerlet_label + ": " + policy_build_err);
-    }
 
-    std::uint32_t stream_window = options_.initial_stream_window;
-    if (stream_window == 65536U) {
-        if (const char* win_env = std::getenv("WORKERLET_INITIAL_STREAM_WINDOW")) {
-            errno = 0;
-            char* end = nullptr;
-            const unsigned long long parsed = std::strtoull(win_env, &end, 10);
-            if (win_env[0] >= '0' && win_env[0] <= '9' && errno == 0 && end != nullptr &&
-                *end == '\0' && parsed > 0 &&
-                parsed <=
-                    static_cast<unsigned long long>(std::numeric_limits<std::uint32_t>::max())) {
-                stream_window = static_cast<std::uint32_t>(parsed);
-            }
-        }
-    }
+    const std::uint32_t stream_window =
+        resolve_initial_stream_window(options_.initial_stream_window);
 
-    workerlet_worker_config_init(&spec->config);
-    workerlet_resource_limits_init(&spec->limits);
-    spec->config.worker_path = spec->worker_path.c_str();
-    spec->config.request_timeout_ms = resolved.compiled.effective.request_timeout_ms;
-    spec->config.initial_stream_window = stream_window;
-    spec->config.strict_sandbox = resolved.compiled.effective.strict_sandbox ? 1U : 0U;
-    if (spec->config.strict_sandbox && resolved.has_host_config) {
+    std::uint32_t isolation_required_mask = 0;
+    if (resolved.compiled.effective.strict_sandbox && resolved.has_host_config) {
         ResolvedIsolationPolicy resolved_iso;
         std::string feature_error;
         if (!resolve_isolation_policy(resolved.host_cfg.isolation, options_.inspector.enabled,
                                       &resolved_iso, &feature_error)) {
             return fail_start(error, feature_error);
         }
-        spec->config.sandbox_required_features |= resolved_iso.required_mask;
+        isolation_required_mask = resolved_iso.required_mask;
     }
-    spec->config.max_inflight_requests = static_cast<std::uint32_t>(
-        std::min<std::uint64_t>(resolved.compiled.effective.requests_per_worker,
-                                std::numeric_limits<std::uint32_t>::max()));
-    spec->runtime_policy.apply(&spec->config);
-    if (resolved.compiled.effective.js_heap_bytes > 0) {
-        spec->config.js_heap_limit = resolved.compiled.effective.js_heap_bytes;
+
+    WorkerLaunchPlanInput plan_input;
+    plan_input.worker_path = worker_path;
+    plan_input.effective = resolved.compiled.effective;
+    plan_input.env_values = std::move(env_values);
+    plan_input.bindings = spec->bindings;
+    plan_input.base_protocol = (!options_.protocol_explicit && resolved.has_host_config &&
+                                resolved.host_cfg.channels.configured)
+                                   ? ProtocolLaunch::from(resolved.host_cfg.channels)
+                                   : options_.protocol;
+    plan_input.initial_stream_window = stream_window;
+    plan_input.isolation_required_mask = isolation_required_mask;
+    plan_input.local_mode = true;
+    plan_input.append_spawn_result_detail = true;
+    if (options_.inspector.enabled) {
+        plan_input.inspector_launch.enabled = true;
+        plan_input.inspector_launch.wire_config.app_mode = options_.inspector.app_mode;
+        plan_input.inspector_launch.wire_config.all_bindings =
+            options_.inspector.all_bindings ? 1u : 0u;
+        plan_input.inspector_launch.wire_config.brk_binding_id = options_.inspector.brk_binding_id;
+        plan_input.inspector_launch.wire_config.binding_filter = options_.inspector.binding_filter;
     }
-#if (defined(_WIN32) || defined(__APPLE__)) && !defined(WORKERLET_ASAN_BUILD) &&                   \
-    !defined(WORKERLET_TSAN_BUILD)
-    if (resolved.compiled.effective.memory_bytes > 0) {
-        spec->config.process_memory_limit = resolved.compiled.effective.memory_bytes;
+
+    std::string plan_err;
+    if (!build_worker_launch_plan(plan_input, &spec->plan, &plan_err)) {
+        return fail_start(error, plan_err);
     }
-#endif
-    if (resolved.compiled.effective.file_descriptors > 0) {
-        if (resolved.compiled.effective.file_descriptors >
-            std::numeric_limits<std::uint32_t>::max()) {
-            return fail_start(error, "file descriptor limit exceeds worker range");
-        }
-        spec->limits.enabled_fields |= WORKERLET_RESOURCE_LIMIT_FILE_DESCRIPTORS;
-        spec->limits.file_descriptors =
-            static_cast<std::uint32_t>(resolved.compiled.effective.file_descriptors);
-        spec->config.resource_limits = &spec->limits;
-    }
-    const ResourceLimitDiagnostics limit_diag =
-        inspect_resource_limits(resolved.compiled.effective, spec->config, spec->limits, false);
-    const std::string limit_diag_fields = format_resource_limits_fields_json(limit_diag);
-    if (spec->config.process_memory_limit != 0 &&
-        spec->config.js_heap_limit > spec->config.process_memory_limit) {
-        return fail_start(error, format_resource_limit_mismatch_error(limit_diag, true));
-    }
+    const std::string limit_diag_fields =
+        format_resource_limits_fields_json(spec->plan.diagnostics);
 
     WorkerExecutor::WorkerFactory factory = [spec](workerlet_worker** out_worker,
                                                    std::string* factory_error) -> bool {
-        workerlet_worker* worker = nullptr;
-        const workerlet_result spawn_result =
-            spec->inspector_launch.enabled
-                ? workerlet::inspector::spawn_worker_with_inspector(
-                      &spec->config, &spec->protocol.options, spec->inspector_launch,
-                      spec->memory_budget, &worker)
-                : workerlet::spawn_with_memory_budget(&spec->config, &spec->protocol.options,
-                                                      spec->memory_budget, &worker);
-        if (spawn_result != WORKERLET_OK) {
-            if (factory_error != nullptr) {
-                *factory_error =
-                    "worker spawn failed: " + std::string(workerlet_result_string(spawn_result));
-            }
-            return false;
-        }
-        if (!load_worker_bindings_and_artifact(worker, spec->bindings, spec->bundle,
-                                               spec->trusted_bytecode, spec->source_name,
-                                               factory_error)) {
-            workerlet_worker_destroy(worker);
-            return false;
-        }
-        *out_worker = worker;
-        return true;
+        return spawn_and_load_worker(
+            spec->plan, spec->bindings, spec->bundle, spec->trusted_bytecode, spec->source_name,
+            spec->borrowed_source.valid() ? spec->borrowed_source.handle() : -1,
+            spec->borrowed_source.valid() ? spec->borrowed_source.size() : 0, out_worker,
+            factory_error);
     };
-    factory.expected_ready =
-        expected_worker_ready_proof(spec->bindings, spec->config, spec->inspector_launch.enabled);
+    factory.expected_ready = spec->plan.expected_ready;
 
     // 8. Start GenerationPool and ManagedListener, publish route, run startup health probe.
     std::shared_ptr<ServiceChannelBudget> channel_budget =
@@ -1505,6 +1367,12 @@ bool LocalDevHostImpl::start(const std::vector<std::uint8_t>* inline_bundle, std
     const std::uint64_t body_limit = options_.max_request_body_bytes_override.value_or(
         effective_max_request_body_bytes(resolved.compiled.effective.memory_bytes));
 
+    OutboundDispatcherOptions outbound_opts;
+    const std::size_t hc = static_cast<std::size_t>(std::thread::hardware_concurrency());
+    outbound_opts.io_threads = std::clamp<std::size_t>(hc == 0 ? 1U : hc, 1U, 2U);
+    std::shared_ptr<OutboundChannelDispatcher> outbound_dispatcher =
+        OutboundChannelDispatcher::create(std::move(outbound_opts));
+
     GenerationPoolOptions pool_options;
     pool_options.application_id = app_id;
     pool_options.version = "local";
@@ -1515,6 +1383,7 @@ bool LocalDevHostImpl::start(const std::vector<std::uint8_t>* inline_bundle, std
     pool_options.idle_timeout_ms = resolved.compiled.effective.idle_timeout_ms;
     pool_options.factory = std::move(factory);
     pool_options.channel_budget = channel_budget;
+    pool_options.outbound_dispatcher = outbound_dispatcher;
     pool_options.recovery = resolved.recovery_resolved.policy;
     pool_options.max_inflight_per_worker = resolved.compiled.effective.requests_per_worker;
     pool_options.max_queued_requests = resolved.compiled.effective.queue_requests;
@@ -1573,6 +1442,7 @@ bool LocalDevHostImpl::start(const std::vector<std::uint8_t>* inline_bundle, std
         LocalDevHostImpl* self = nullptr;
         std::shared_ptr<InspectorService>* inspector = nullptr;
         std::shared_ptr<GenerationPool>* pool = nullptr;
+        std::shared_ptr<OutboundChannelDispatcher>* outbound_dispatcher = nullptr;
         std::unique_ptr<ManagedListener>* listener = nullptr;
         bool active = true;
 
@@ -1590,6 +1460,10 @@ bool LocalDevHostImpl::start(const std::vector<std::uint8_t>* inline_bundle, std
                 (*pool)->stop_and_join();
                 pool->reset();
             }
+            if (outbound_dispatcher && *outbound_dispatcher) {
+                (*outbound_dispatcher)->stop_and_join();
+                outbound_dispatcher->reset();
+            }
             if (inspector && *inspector) {
                 (*inspector)->stop();
                 if (self) {
@@ -1604,7 +1478,7 @@ bool LocalDevHostImpl::start(const std::vector<std::uint8_t>* inline_bundle, std
     std::string pool_error;
     std::shared_ptr<GenerationPool> pool;
     std::unique_ptr<ManagedListener> listener;
-    StartRollback rollback{this, &inspector_service, &pool, &listener, true};
+    StartRollback rollback{this, &inspector_service, &pool, &outbound_dispatcher, &listener, true};
 
     pool = GenerationPool::create(std::move(pool_options), &pool_error);
     if (pool == nullptr) {
@@ -1694,6 +1568,7 @@ bool LocalDevHostImpl::start(const std::vector<std::uint8_t>* inline_bundle, std
 
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
+        outbound_dispatcher_ = std::move(outbound_dispatcher);
         pool_ = std::move(pool);
         listener_ = std::move(listener);
         bound_port_.store(port, std::memory_order_release);
@@ -1808,6 +1683,7 @@ bool LocalDevHostImpl::wait(std::string* error) {
             }
         }
         std::shared_ptr<InspectorService> inspector_service;
+        std::shared_ptr<OutboundChannelDispatcher> outbound_dispatcher;
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
             if (pool_ != nullptr) {
@@ -1816,8 +1692,12 @@ bool LocalDevHostImpl::wait(std::string* error) {
             }
             listener_.reset();
             pool_.reset();
+            outbound_dispatcher = std::move(outbound_dispatcher_);
             inspector_service = std::move(inspector_service_);
             bound_port_.store(0, std::memory_order_release);
+        }
+        if (outbound_dispatcher) {
+            outbound_dispatcher->stop_and_join();
         }
         if (inspector_service) {
             inspector_service->stop();

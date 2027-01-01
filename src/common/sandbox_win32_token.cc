@@ -95,6 +95,14 @@ bool create_strict_primary_token(const StrictTokenOptions& options, HANDLE* out_
     if (!options.keep_current_user) {
         SID_AND_ATTRIBUTES user_entry = {tu->User.Sid, 0};
         disable_sids.push_back(user_entry);
+    } else {
+        // Keep the token restricted (IsTokenRestricted == TRUE) even when
+        // CurrentUser read access is needed for explicit fs.read.allow roots:
+        // restricting to {CurrentUser, Everyone, BUILTIN\Users, LogonSID}
+        // blocks all Administrators and other group ACEs while Low IL blocks
+        // all Medium/High-IL writes.
+        SID_AND_ATTRIBUTES user_entry = {tu->User.Sid, 0};
+        restrict_sids.push_back(user_entry);
     }
     for (DWORD i = 0; i < tg->GroupCount; ++i) {
         const DWORD attrs = tg->Groups[i].Attributes;
@@ -102,10 +110,8 @@ bool create_strict_primary_token(const StrictTokenOptions& options, HANDLE* out_
             continue;
         }
         if ((attrs & SE_GROUP_LOGON_ID) != 0) {
-            if (!options.keep_current_user) {
-                SID_AND_ATTRIBUTES logon_entry = {tg->Groups[i].Sid, 0};
-                restrict_sids.push_back(logon_entry);
-            }
+            SID_AND_ATTRIBUTES logon_entry = {tg->Groups[i].Sid, 0};
+            restrict_sids.push_back(logon_entry);
             continue;
         }
         if (EqualSid(tg->Groups[i].Sid, sid_everyone) || EqualSid(tg->Groups[i].Sid, sid_users)) {
@@ -114,7 +120,7 @@ bool create_strict_primary_token(const StrictTokenOptions& options, HANDLE* out_
         SID_AND_ATTRIBUTES grp_entry = {tg->Groups[i].Sid, 0};
         disable_sids.push_back(grp_entry);
     }
-    if (!options.keep_current_user) {
+    {
         SID_AND_ATTRIBUTES ev_entry = {sid_everyone, 0};
         SID_AND_ATTRIBUTES us_entry = {sid_users, 0};
         restrict_sids.push_back(ev_entry);

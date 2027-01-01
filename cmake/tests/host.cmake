@@ -75,28 +75,35 @@ if(WORKERLET_BUILD_HOST)
         workerlet_register_test(host_local_bytecode_cache TIMEOUT 60 COMMAND
             test-host-local-bytecode-cache --worker $<TARGET_FILE:workerlet-core>)
     endif()
-    if(NOT WIN32)
-        workerlet_add_cc_test(test-host-artifact-safe-read CXX_STD 20 SOURCES
-            tests/test_host_artifact_safe_read.cc LIBS workerlet_host_core)
-        workerlet_register_test(host_artifact_safe_read COMMAND test-host-artifact-safe-read)
+    workerlet_add_cc_test(test-host-artifact-safe-read CXX_STD 20 SOURCES
+        tests/test_host_artifact_safe_read.cc LIBS workerlet_host_core)
+    if(WIN32)
+        target_link_libraries(test-host-artifact-safe-read PRIVATE ws2_32 advapi32)
     endif()
-    if(NOT WIN32)
-        workerlet_add_cc_test(test-host-secret-file-provider CXX_STD 20 SOURCES
-            tests/test_host_secret_file_provider.cc LIBS workerlet_host_core)
-        workerlet_register_test(host_secret_file_provider COMMAND test-host-secret-file-provider)
+    workerlet_register_test(host_artifact_safe_read COMMAND test-host-artifact-safe-read)
+    workerlet_add_cc_test(test-host-secret-file-provider CXX_STD 20 SOURCES
+        tests/test_host_secret_file_provider.cc LIBS workerlet_host_core)
+    if(WIN32)
+        target_link_libraries(test-host-secret-file-provider PRIVATE ws2_32 advapi32)
     endif()
+    workerlet_register_test(host_secret_file_provider COMMAND test-host-secret-file-provider)
+    workerlet_add_cc_test(test-host-admin-api CXX_STD 20 SOURCES tests/test_host_admin_api.cc LIBS
+        workerlet_host_core)
+    if(WIN32)
+        target_link_libraries(test-host-admin-api PRIVATE ws2_32 advapi32)
+    endif()
+    foreach(WORKERLET_ADMIN_API_TEST_ID host_admin_peer_credentials host_admin_socket_mode
+        host_admin_global_authorization host_admin_four_endpoints host_admin_request_limits
+        host_admin_strict_requests_and_redaction host_admin_identifier_grammar
+        host_admin_bodyless_routes_and_safe_status host_admin_backend_exception_redacted
+        host_admin_backend_output_validation host_admin_submission_status
+        host_admin_stale_socket_recovery host_admin_socket_path_fail_closed)
+        workerlet_register_test("${WORKERLET_ADMIN_API_TEST_ID}" TIMEOUT 10 COMMAND
+            test-host-admin-api "${WORKERLET_ADMIN_API_TEST_ID}")
+    endforeach()
     if(UNIX)
-        workerlet_add_cc_test(test-host-admin-api CXX_STD 20 SOURCES tests/test_host_admin_api.cc LIBS
-            workerlet_host_core)
-        foreach(WORKERLET_ADMIN_API_TEST_ID host_admin_peer_credentials host_admin_socket_mode
-            host_admin_global_authorization host_admin_four_endpoints host_admin_request_limits
-            host_admin_strict_requests_and_redaction host_admin_identifier_grammar
-            host_admin_bodyless_routes_and_safe_status host_admin_backend_exception_redacted
-            host_admin_backend_output_validation host_admin_submission_status host_admin_socket_group
-            host_admin_stale_socket_recovery host_admin_socket_path_fail_closed)
-            workerlet_register_test("${WORKERLET_ADMIN_API_TEST_ID}" TIMEOUT 10 COMMAND
-                test-host-admin-api "${WORKERLET_ADMIN_API_TEST_ID}")
-        endforeach()
+        workerlet_register_test(host_admin_socket_group TIMEOUT 10 COMMAND test-host-admin-api
+            host_admin_socket_group)
     endif()
     workerlet_add_cc_test(test-host-poll-limits CXX_STD 20 SOURCES tests/test_host_poll_limits.cc LIBS
         workerlet_host_core Boost::system Threads::Threads)
@@ -104,10 +111,13 @@ if(WORKERLET_BUILD_HOST)
     workerlet_add_cc_test(test-host-credit-limits CXX_STD 20 SOURCES tests/test_host_credit_limits.cc
         LIBS workerlet_host_core Boost::system Threads::Threads)
     workerlet_register_test(host_credit_limits_clamp TIMEOUT 10 COMMAND test-host-credit-limits)
-    if(UNIX AND Boost_FOUND)
+    if(Boost_FOUND)
         find_package(Threads REQUIRED)
         workerlet_add_cc_test(test-host-admin-http CXX_STD 20 SOURCES tests/test_host_admin_http.cc LIBS
             workerlet_host_core Boost::system Threads::Threads)
+        if(WIN32)
+            target_link_libraries(test-host-admin-http PRIVATE ws2_32 advapi32)
+        endif()
         foreach(WORKERLET_ADMIN_HTTP_TEST_ID host_admin_http_authorized_round_trip
             host_admin_http_fragmented_headers host_admin_http_chunked_requests
             host_admin_http_chunked_errors host_admin_http_fragmented_limits
@@ -121,6 +131,9 @@ if(WORKERLET_BUILD_HOST)
         endforeach()
         workerlet_add_cc_test(test-host-admin-service CXX_STD 20 SOURCES
             tests/test_host_admin_service.cc LIBS workerlet_host_core Boost::system Threads::Threads)
+        if(WIN32)
+            target_link_libraries(test-host-admin-service PRIVATE ws2_32 advapi32)
+        endif()
         foreach(WORKERLET_ADMIN_SERVICE_TEST_ID host_admin_service_multiple_connections
             host_admin_service_idle_stop host_admin_service_slow_client_stop
             host_admin_service_preserves_replaced_path host_admin_service_stop_burst_is_nonblocking
@@ -130,21 +143,34 @@ if(WORKERLET_BUILD_HOST)
                 test-host-admin-service "${WORKERLET_ADMIN_SERVICE_TEST_ID}")
         endforeach()
     endif()
-    if(WORKERLET_BUILD_WORKER AND NOT WIN32)
+    if(WORKERLET_BUILD_WORKER)
         find_package(Threads REQUIRED)
+        workerlet_add_cc_test(test-managed-worker-gate CXX_STD 20 SOURCES
+            tests/managed_worker_gate_helper.cc LIBS workerlet_worker_core)
+        get_target_property(_workerlet_gate_worker_ipo workerlet_worker_core
+            INTERPROCEDURAL_OPTIMIZATION)
+        if(_workerlet_gate_worker_ipo)
+            set_property(TARGET test-managed-worker-gate PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+        endif()
         workerlet_add_cc_test(test-host-managed-admin-backend CXX_STD 20 SOURCES
             tests/test_host_managed_admin_backend.cc LIBS workerlet_runtime workerlet_host_core
             workerlet_jansson OpenSSL::Crypto Threads::Threads)
+        if(WIN32)
+            target_link_libraries(test-host-managed-admin-backend PRIVATE ws2_32 advapi32)
+        endif()
         foreach(WORKERLET_MANAGED_ADMIN_TEST_ID host_admin_async_deploy_progress
             host_admin_async_failure_and_capacity host_managed_admin_routes_real_coordinator
             host_admin_managed_status_dispatch_round_trip host_admin_async_rejects_submission_after_stop)
             workerlet_register_test("${WORKERLET_MANAGED_ADMIN_TEST_ID}" TIMEOUT 10 COMMAND
                 test-host-managed-admin-backend "${WORKERLET_MANAGED_ADMIN_TEST_ID}")
         endforeach()
-        if(UNIX AND NOT APPLE AND Boost_FOUND AND TARGET workerlet)
+        if(Boost_FOUND AND TARGET workerlet)
             workerlet_add_cc_test(test-host-managed-executable CXX_STD 20 SOURCES
                 tests/test_host_managed_executable.cc LIBS workerlet_jansson Threads::Threads DEPENDS
-                workerlet workerlet-core)
+                workerlet workerlet-core test-managed-worker-gate)
+            if(WIN32)
+                target_link_libraries(test-host-managed-executable PRIVATE ws2_32 advapi32)
+            endif()
             foreach(WORKERLET_MANAGED_EXECUTABLE_TEST_ID host_managed_executable_deploy_and_shutdown
                 host_managed_executable_stops_during_deploy host_managed_executable_recovers_on_restart
                 host_managed_executable_rejects_host_config_fifo
@@ -190,11 +216,13 @@ if(WORKERLET_BUILD_HOST)
             endforeach()
             set_tests_properties(host_managed_executable_active_state_foreign_owner PROPERTIES
                 SKIP_RETURN_CODE 77 LABELS "host;managed;sandbox")
-            workerlet_register_test(host_managed_tenant_hard_memory_cgroup TIMEOUT 90 LABELS
-                "host;managed;sandbox" SKIP_RETURN_CODE 77 COMMAND sh
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/sandbox/run-tenant-memory-cgroup.sh"
-                $<TARGET_FILE:test-host-managed-executable> $<TARGET_FILE:workerlet>
-                $<TARGET_FILE:workerlet-core>)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                workerlet_register_test(host_managed_tenant_hard_memory_cgroup TIMEOUT 90 LABELS
+                    "host;managed;sandbox" SKIP_RETURN_CODE 77 COMMAND sh
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/sandbox/run-tenant-memory-cgroup.sh"
+                    $<TARGET_FILE:test-host-managed-executable> $<TARGET_FILE:workerlet>
+                    $<TARGET_FILE:workerlet-core>)
+            endif()
             set_tests_properties(host_managed_executable_crash_replaced
                 host_managed_executable_crash_loop_quarantines
                 host_managed_executable_quarantine_cleared_by_deploy
@@ -207,80 +235,87 @@ if(WORKERLET_BUILD_HOST)
                     TIMEOUT 90)
             endif()
         endif()
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            workerlet_add_cc_test(test-host-managed CXX_STD 20 SOURCES tests/test_host_managed.cc LIBS
-                workerlet_runtime workerlet_host_core workerlet_jansson OpenSSL::Crypto DEPENDS
-                workerlet-compile workerlet-core)
-            if(Boost_FOUND)
-                target_link_libraries(test-host-managed PRIVATE Boost::system)
-                if(WORKERLET_STRICT_WARNINGS AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-                    target_compile_options(test-host-managed PRIVATE -Wno-maybe-uninitialized)
-                endif()
+        workerlet_add_cc_test(test-host-managed CXX_STD 20 SOURCES tests/test_host_managed.cc LIBS
+            workerlet_runtime workerlet_host_core workerlet_jansson OpenSSL::Crypto DEPENDS
+            workerlet-compile workerlet-core test-managed-worker-gate)
+        if(WIN32)
+            target_link_libraries(test-host-managed PRIVATE ws2_32 advapi32)
+        endif()
+        if(Boost_FOUND)
+            target_link_libraries(test-host-managed PRIVATE Boost::system)
+            if(WORKERLET_STRICT_WARNINGS AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+                target_compile_options(test-host-managed PRIVATE -Wno-maybe-uninitialized)
             endif()
-            foreach(WORKERLET_MANAGED_TEST_ID host_managed_deploy_integration
-                host_managed_queue_config_deploy host_managed_sse_permit_config_deploy
-                host_managed_write_timeout_config_deploy host_managed_fixed_pool_deploy_and_recover
-                host_managed_generation_factory_replacement
-                host_managed_admin_generation_replacement_exit_status
-                host_managed_admin_fixed_generation_replacement_exit_status
-                host_managed_request_cancel_exit_status host_managed_fixed_request_cancel_exit_status
-                host_managed_health_recycle_quarantine_exit_status
-                host_managed_quarantine_stale_generation
-                host_managed_quarantine_same_generation_reactivation
-                host_managed_quarantine_aborted_generation
-                host_managed_quarantine_prepared_generation_commits host_managed_quarantine_retire_stale
-                host_managed_quarantine_persist_failure host_managed_quarantine_pending_shutdown
-                host_managed_quarantine_expired_notifications host_managed_quarantine_stale_handles
-                host_managed_prepare_failure_capacity host_managed_misconfigured_activation_capacity
-                host_managed_fixed_pool_warm_failure_is_atomic host_managed_admin_fixed_pool_handoff
-                host_managed_admin_worker_lifecycle host_managed_admin_requires_activation_transaction
-                host_managed_trusted_bytecode host_managed_compatibility_fallback
-                host_managed_fallback_identity_retains_attestation host_managed_fallback_records_reason
-                host_managed_bytecode_key_rotation_deploys host_managed_revoked_key_deploy_rejected
-                host_managed_revoked_key_recovery_fail_closed host_managed_restart_identity_stable
-                host_managed_secret_snapshot host_managed_secret_snapshot_limit_precedes_staging
-                host_managed_secret_app_symlink_rejected host_managed_secret_value_not_persisted
-                host_managed_secret_rotation_generates_new_pool
-                host_managed_recovery_accepts_large_valid_env_metadata host_managed_deploy_fail_closed
-                host_managed_deploy_persist_failure_aborts host_managed_retire_and_recovery
-                host_managed_retire_is_idempotent host_managed_recovery_warms_worker
-                host_managed_version_immutability host_managed_version_mapping_canonical_path
-                host_managed_resource_config_affects_identity host_managed_applies_worker_memory_limit
-                host_managed_rejects_request_limit_over_host host_managed_host_policy_affects_identity
-                host_managed_fetch_policy_warms_worker host_managed_multiple_rules_stable
-                host_managed_multiple_env_entries_stable host_managed_rejects_unknown_config
-                host_managed_literal_env_without_secret_root host_managed_runtime_identity_fail_closed
-                host_managed_state_root_symlink_rejected host_managed_staging_symlink_rejected
-                host_managed_generations_symlink_rejected host_managed_complete_symlink_rejected
-                host_managed_concurrent_operation_ids host_managed_recovery_uses_committed_generation
-                host_managed_recovery_cleans_stale_temp host_managed_recovery_rejects_generation_tamper
-                host_managed_recovery_rejects_snapshot_fifo_promptly
-                host_managed_recovery_rejects_optional_snapshot_fifo
-                host_managed_recovery_rejects_oversized_snapshot
-                host_managed_recovery_revalidates_host_policy
-                host_managed_recovery_never_reuses_stale_secret
-                host_managed_recovery_rejects_trusted_bundle_swap
-                host_managed_recovery_rejects_trusted_attestation_drift
-                host_managed_recovery_rejects_source_name_tamper
-                host_managed_recovery_rejects_source_name_separator_tamper
-                host_managed_recovery_rejects_source_name_segment_tamper
-                host_managed_idempotent_rejects_corrupt_generation
-                host_managed_shared_generation_cleans_staging host_managed_shared_generation_redeploys
-                host_managed_shared_generation_recovers host_managed_storage_namespace_reaches_worker
-                host_managed_stdio_stream_reaches_worker
-                host_managed_rejects_storage_namespace_over_host
-                host_managed_rejects_stdio_stream_over_host host_managed_resource_fields_affect_identity
-                host_managed_resource_limits_reach_worker
-                host_managed_process_address_space_reaches_release_runtime
-                host_managed_process_address_space_skipped_under_tsan
-                host_managed_failed_deploy_cleans_staging host_managed_staging_mode_rejected
-                host_managed_generations_mode_rejected host_managed_rejects_corrupt_version_mapping
-                host_managed_failed_operation_status)
-                workerlet_register_test("${WORKERLET_MANAGED_TEST_ID}" TIMEOUT 120 COMMAND
-                    test-host-managed "${WORKERLET_MANAGED_TEST_ID}" $<TARGET_FILE:workerlet-core>
-                    $<TARGET_FILE:workerlet-compile>
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ipc-sync-response.js")
-            endforeach()
+        endif()
+        foreach(WORKERLET_MANAGED_TEST_ID host_managed_deploy_integration
+            host_managed_queue_config_deploy host_managed_sse_permit_config_deploy
+            host_managed_write_timeout_config_deploy host_managed_fixed_pool_deploy_and_recover
+            host_managed_generation_factory_replacement
+            host_managed_admin_generation_replacement_exit_status
+            host_managed_admin_fixed_generation_replacement_exit_status
+            host_managed_request_cancel_exit_status host_managed_fixed_request_cancel_exit_status
+            host_managed_health_recycle_quarantine_exit_status
+            host_managed_quarantine_stale_generation
+            host_managed_quarantine_same_generation_reactivation
+            host_managed_quarantine_aborted_generation
+            host_managed_quarantine_prepared_generation_commits host_managed_quarantine_retire_stale
+            host_managed_quarantine_persist_failure host_managed_quarantine_pending_shutdown
+            host_managed_quarantine_expired_notifications host_managed_quarantine_stale_handles
+            host_managed_prepare_failure_capacity host_managed_misconfigured_activation_capacity
+            host_managed_fixed_pool_warm_failure_is_atomic host_managed_admin_fixed_pool_handoff
+            host_managed_admin_worker_lifecycle host_managed_admin_requires_activation_transaction
+            host_managed_trusted_bytecode host_managed_compatibility_fallback
+            host_managed_fallback_identity_retains_attestation host_managed_fallback_records_reason
+            host_managed_bytecode_key_rotation_deploys host_managed_revoked_key_deploy_rejected
+            host_managed_revoked_key_recovery_fail_closed host_managed_restart_identity_stable
+            host_managed_secret_snapshot host_managed_secret_snapshot_limit_precedes_staging
+            host_managed_secret_app_symlink_rejected host_managed_secret_value_not_persisted
+            host_managed_secret_rotation_generates_new_pool
+            host_managed_recovery_accepts_large_valid_env_metadata host_managed_deploy_fail_closed
+            host_managed_deploy_persist_failure_aborts host_managed_retire_and_recovery
+            host_managed_retire_is_idempotent host_managed_recovery_warms_worker
+            host_managed_version_immutability host_managed_version_mapping_canonical_path
+            host_managed_resource_config_affects_identity host_managed_applies_worker_memory_limit
+            host_managed_rejects_request_limit_over_host host_managed_host_policy_affects_identity
+            host_managed_fetch_policy_warms_worker host_managed_multiple_rules_stable
+            host_managed_multiple_env_entries_stable host_managed_rejects_unknown_config
+            host_managed_literal_env_without_secret_root host_managed_runtime_identity_fail_closed
+            host_managed_state_root_symlink_rejected host_managed_staging_symlink_rejected
+            host_managed_generations_symlink_rejected host_managed_complete_symlink_rejected
+            host_managed_concurrent_operation_ids host_managed_recovery_uses_committed_generation
+            host_managed_recovery_cleans_stale_temp host_managed_recovery_rejects_generation_tamper
+            host_managed_recovery_rejects_snapshot_fifo_promptly
+            host_managed_recovery_rejects_optional_snapshot_fifo
+            host_managed_recovery_rejects_oversized_snapshot
+            host_managed_recovery_revalidates_host_policy
+            host_managed_recovery_never_reuses_stale_secret
+            host_managed_recovery_rejects_trusted_bundle_swap
+            host_managed_recovery_rejects_trusted_attestation_drift
+            host_managed_recovery_rejects_source_name_tamper
+            host_managed_recovery_rejects_source_name_separator_tamper
+            host_managed_recovery_rejects_source_name_segment_tamper
+            host_managed_idempotent_rejects_corrupt_generation
+            host_managed_shared_generation_cleans_staging host_managed_shared_generation_redeploys
+            host_managed_shared_generation_recovers host_managed_storage_namespace_reaches_worker
+            host_managed_stdio_stream_reaches_worker
+            host_managed_rejects_storage_namespace_over_host
+            host_managed_rejects_stdio_stream_over_host host_managed_resource_fields_affect_identity
+            host_managed_resource_limits_reach_worker
+            host_managed_process_address_space_reaches_release_runtime
+            host_managed_process_address_space_skipped_under_tsan
+            host_managed_failed_deploy_cleans_staging host_managed_staging_mode_rejected
+            host_managed_generations_mode_rejected host_managed_rejects_corrupt_version_mapping
+            host_managed_failed_operation_status)
+            workerlet_register_test("${WORKERLET_MANAGED_TEST_ID}" TIMEOUT 120 COMMAND
+                test-host-managed "${WORKERLET_MANAGED_TEST_ID}" $<TARGET_FILE:workerlet-core>
+                $<TARGET_FILE:workerlet-compile>
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ipc-sync-response.js")
+        endforeach()
+        if(WORKERLET_ENABLE_ASAN OR WORKERLET_ENABLE_TSAN)
+            set_tests_properties(host_managed_recovery_rejects_oversized_snapshot PROPERTIES
+                SKIP_RETURN_CODE 77)
+        endif()
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             workerlet_add_cc_test(test-host-managed-activation-fd CXX_STD 20 SOURCES
                 tests/test_host_managed_activation_fd.cc LIBS workerlet_runtime workerlet_host_core
                 workerlet_jansson OpenSSL::Crypto LINK_OPTS "-Wl,--wrap=close" DEPENDS workerlet-core)
@@ -297,10 +332,6 @@ if(WORKERLET_BUILD_HOST)
                     test-host-managed-activation-fd "${WORKERLET_ACTIVATION_FD_TEST_ID}"
                     $<TARGET_FILE:workerlet-core>)
             endforeach()
-            if(WORKERLET_ENABLE_ASAN OR WORKERLET_ENABLE_TSAN)
-                set_tests_properties(host_managed_recovery_rejects_oversized_snapshot PROPERTIES
-                    SKIP_RETURN_CODE 77)
-            endif()
         endif()
     endif()
     workerlet_add_cc_test(test-host-structured-log CXX_STD 20 SOURCES tests/test_host_structured_log.cc
@@ -528,6 +559,8 @@ if(WORKERLET_BUILD_HOST)
             list(APPEND WORKERLET_WS_SECONDARY_MODES managed)
         endif()
         set(WORKERLET_WS_BACKEND_MODES single-worker ${WORKERLET_WS_SECONDARY_MODES})
+        set(WORKERLET_CORE_MANAGED_SECONDARY_MODES static-pool managed)
+        set(WORKERLET_CORE_MANAGED_MODES single-worker ${WORKERLET_CORE_MANAGED_SECONDARY_MODES})
         workerlet_add_cc_test(test-protocol-options SOURCES tests/test_protocol_options.cc LIBS
             workerlet_runtime)
         workerlet_register_test(protocol_options_size_negotiation TIMEOUT 30 LABELS "abi;protocol"
@@ -1017,7 +1050,7 @@ if(WORKERLET_BUILD_HOST)
         workerlet_register_test(host_ws_upgrade_gates TIMEOUT 30 LABELS "host;integration" COMMAND
             "${WORKERLET_HOST_TEST_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_ws_upgrade.mjs"
             --host "$<TARGET_FILE:workerlet>" --worker "$<TARGET_FILE:workerlet-core>")
-        foreach(ws_mode IN LISTS WORKERLET_WS_SECONDARY_MODES)
+        foreach(ws_mode IN LISTS WORKERLET_CORE_MANAGED_SECONDARY_MODES)
             workerlet_register_test(host_ws_upgrade_gates_${ws_mode} TIMEOUT 45 LABELS
                 "host;integration" COMMAND "${WORKERLET_HOST_TEST_NODE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_ws_upgrade.mjs" --host
@@ -1044,7 +1077,7 @@ if(WORKERLET_BUILD_HOST)
         if(NOT WIN32)
             list(APPEND WORKERLET_PARENT_STOP_CASES signal)
         endif()
-        foreach(stop_mode IN ITEMS single-worker static-pool)
+        foreach(stop_mode IN ITEMS single-worker static-pool managed)
             foreach(stop_case IN LISTS WORKERLET_PARENT_STOP_CASES)
                 workerlet_register_test("host_parent_stop_${stop_mode}_${stop_case}" TIMEOUT 40 LABELS
                     "host;integration;websocket;lifecycle" COMMAND "${WORKERLET_HOST_TEST_NODE}"
@@ -1058,6 +1091,13 @@ if(WORKERLET_BUILD_HOST)
                 endif()
             endforeach()
         endforeach()
+        if(WIN32)
+            workerlet_register_test(host_parent_stop_managed_ctrl-break TIMEOUT 40 LABELS
+                "host;integration;websocket;lifecycle" COMMAND "${WORKERLET_HOST_TEST_NODE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_parent_stop.mjs" --host
+                $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode managed --case
+                ctrl-break)
+        endif()
         workerlet_add_cc_test(test-host-static-pool-faults NO_MAYBE_UNINIT CXX_STD 20 SOURCES
             tests/test_host_static_pool_faults.cc LIBS workerlet_runtime workerlet_host_core
             Boost::system workerlet_jansson OpenSSL::Crypto)
@@ -1212,16 +1252,14 @@ if(WORKERLET_BUILD_HOST)
                 $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode
                 "${WORKERLET_WS_MODE}")
         endforeach()
-        if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$")
-            foreach(WORKERLET_MESSAGE_PORT_MODE IN LISTS WORKERLET_WS_BACKEND_MODES)
-                workerlet_register_test("native_message_port_order_${WORKERLET_MESSAGE_PORT_MODE}"
-                    TIMEOUT 60 LABELS "host;events;messagechannel;reference-gate" COMMAND
-                    "${WORKERLET_HOST_TEST_NODE}"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_message_port_order.mjs" --host
-                    $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode
-                    "${WORKERLET_MESSAGE_PORT_MODE}")
-            endforeach()
-        endif()
+        foreach(WORKERLET_MESSAGE_PORT_MODE IN LISTS WORKERLET_CORE_MANAGED_MODES)
+            workerlet_register_test("native_message_port_order_${WORKERLET_MESSAGE_PORT_MODE}"
+                TIMEOUT 60 LABELS "host;events;messagechannel;reference-gate" COMMAND
+                "${WORKERLET_HOST_TEST_NODE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_message_port_order.mjs" --host
+                $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode
+                "${WORKERLET_MESSAGE_PORT_MODE}")
+        endforeach()
         workerlet_register_test(workerd_ws_mutation_controls TIMEOUT 120 LABELS
             "host;websocket;reference-gate" COMMAND "${WORKERLET_HOST_TEST_NODE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_workerd_ws_mutations.mjs" --host
@@ -1422,56 +1460,56 @@ if(WORKERLET_BUILD_HOST)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_websocket_owner_lifecycle.mjs" --host
                 $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode
                 "${WORKERLET_OUTBOUND_MODE}")
-            workerlet_register_test("websocket_throw_wire_${WORKERLET_OUTBOUND_MODE}" TIMEOUT 45 LABELS
+        endforeach()
+        foreach(WORKERLET_CORE_MODE IN LISTS WORKERLET_CORE_MANAGED_MODES)
+            workerlet_register_test("websocket_throw_wire_${WORKERLET_CORE_MODE}" TIMEOUT 45 LABELS
                 "host;websocket;framing;reference-gate" COMMAND "${WORKERLET_HOST_TEST_NODE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_websocket_throw_wire.mjs" --host
                 $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode
-                "${WORKERLET_OUTBOUND_MODE}")
-            workerlet_register_test("websocket_frame_boundaries_${WORKERLET_OUTBOUND_MODE}" TIMEOUT 120
+                "${WORKERLET_CORE_MODE}")
+            workerlet_register_test("websocket_frame_boundaries_${WORKERLET_CORE_MODE}" TIMEOUT 120
                 LABELS "host;websocket;framing" COMMAND "${WORKERLET_HOST_TEST_NODE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_websocket_frame_boundaries.mjs" --host
                 $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode
-                "${WORKERLET_OUTBOUND_MODE}")
-            if(NOT WORKERLET_OUTBOUND_MODE STREQUAL "managed" OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-                workerlet_register_test("host_session_tracking_${WORKERLET_OUTBOUND_MODE}" TIMEOUT 45
-                    LABELS "host;http;lifecycle" COMMAND "${WORKERLET_HOST_TEST_NODE}"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_session_tracking.mjs" --host
-                    $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode
-                    "${WORKERLET_OUTBOUND_MODE}")
-            endif()
-            workerlet_register_test("websocket_outbound_${WORKERLET_OUTBOUND_MODE}" TIMEOUT 120 LABELS
+                "${WORKERLET_CORE_MODE}")
+            workerlet_register_test("host_session_tracking_${WORKERLET_CORE_MODE}" TIMEOUT 45 LABELS
+                "host;http;lifecycle" COMMAND "${WORKERLET_HOST_TEST_NODE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_session_tracking.mjs" --host
+                $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode
+                "${WORKERLET_CORE_MODE}")
+            workerlet_register_test("websocket_outbound_${WORKERLET_CORE_MODE}" TIMEOUT 120 LABELS
                 "host;websocket" COMMAND "${WORKERLET_HOST_TEST_NODE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_websocket_outbound.mjs" --host
                 $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode
-                "${WORKERLET_OUTBOUND_MODE}" --openssl "${WORKERLET_TEST_OPENSSL_EXECUTABLE}")
-            workerlet_register_test("websocket_budget_${WORKERLET_OUTBOUND_MODE}" TIMEOUT 120 LABELS
+                "${WORKERLET_CORE_MODE}" --openssl "${WORKERLET_TEST_OPENSSL_EXECUTABLE}")
+            workerlet_register_test("websocket_budget_${WORKERLET_CORE_MODE}" TIMEOUT 120 LABELS
                 "host;websocket;capacity;metrics" COMMAND "${WORKERLET_HOST_TEST_NODE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_websocket_budget.mjs" --host
                 $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode
-                "${WORKERLET_OUTBOUND_MODE}")
+                "${WORKERLET_CORE_MODE}")
+        endforeach()
+        set(WORKERLET_MANAGED_SOAK_MEMORY_MODE production)
+        if(WORKERLET_ENABLE_ASAN OR WORKERLET_ENABLE_UBSAN OR WORKERLET_ENABLE_TSAN)
+            set(WORKERLET_MANAGED_SOAK_MEMORY_MODE sanitizer)
+        endif()
+        workerlet_register_test(websocket_managed_soak_controls TIMEOUT 90 LABELS
+            "host;websocket;managed;lifecycle;soak" COMMAND "${WORKERLET_HOST_TEST_NODE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_managed_websocket_soak.mjs" --host
+            $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --memory-mode
+            "${WORKERLET_MANAGED_SOAK_MEMORY_MODE}")
+        workerlet_register_test(websocket_managed_local_owner TIMEOUT 45 LABELS
+            "host;websocket;managed;lifecycle" COMMAND "${WORKERLET_HOST_TEST_NODE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_websocket_managed_local_owner.mjs" --host
+            $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode managed)
+        foreach(WORKERLET_MANAGED_WS_CASE IN ITEMS deploy retire-deadline replacement
+            replacement-recursion deploy-persist-failure reclamation-idle)
+            workerlet_register_test("websocket_managed_${WORKERLET_MANAGED_WS_CASE}" TIMEOUT 120 LABELS
+                "host;websocket;managed;lifecycle" COMMAND "${WORKERLET_HOST_TEST_NODE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_websocket_managed_lifecycle.mjs" --host
+                $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --case
+                "${WORKERLET_MANAGED_WS_CASE}")
         endforeach()
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            set(WORKERLET_MANAGED_SOAK_MEMORY_MODE production)
-            if(WORKERLET_ENABLE_ASAN OR WORKERLET_ENABLE_UBSAN OR WORKERLET_ENABLE_TSAN)
-                set(WORKERLET_MANAGED_SOAK_MEMORY_MODE sanitizer)
-            endif()
-            workerlet_register_test(websocket_managed_soak_controls TIMEOUT 90 LABELS
-                "host;websocket;managed;lifecycle;soak" COMMAND "${WORKERLET_HOST_TEST_NODE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_managed_websocket_soak.mjs" --host
-                $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --memory-mode
-                "${WORKERLET_MANAGED_SOAK_MEMORY_MODE}")
-            workerlet_register_test(websocket_managed_local_owner TIMEOUT 45 LABELS
-                "host;websocket;managed;lifecycle" COMMAND "${WORKERLET_HOST_TEST_NODE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_websocket_managed_local_owner.mjs" --host
-                $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --mode managed)
-            foreach(WORKERLET_MANAGED_WS_CASE IN ITEMS deploy retire-deadline replacement
-                replacement-recursion deploy-persist-failure reclamation-idle)
-                workerlet_register_test("websocket_managed_${WORKERLET_MANAGED_WS_CASE}" TIMEOUT 120
-                    LABELS "host;websocket;managed;lifecycle" COMMAND "${WORKERLET_HOST_TEST_NODE}"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_websocket_managed_lifecycle.mjs" --host
-                    $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --case
-                    "${WORKERLET_MANAGED_WS_CASE}")
-            endforeach()
             if(WORKERLET_ENABLE_ASAN)
                 foreach(WORKERLET_ASAN_RESOURCE_CASE IN ITEMS replacement-recursion reclamation-idle)
                     workerlet_register_test("websocket_managed_asan_resources_${WORKERLET_ASAN_RESOURCE_CASE}"
@@ -1652,11 +1690,7 @@ if(WORKERLET_BUILD_HOST)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_workerd_fanout.mjs"
                 ${WORKERLET_FANOUT_BACKEND_ARGS} ${WORKERLET_FANOUT_NODE_ARGS})
         endforeach()
-        set(WORKERLET_ENCODING_MODES single-worker static-pool)
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            list(APPEND WORKERLET_ENCODING_MODES managed)
-        endif()
-        foreach(WORKERLET_ENCODING_MODE IN LISTS WORKERLET_ENCODING_MODES)
+        foreach(WORKERLET_ENCODING_MODE IN LISTS WORKERLET_CORE_MANAGED_MODES)
             workerlet_register_test("gb18030_compatibility_${WORKERLET_ENCODING_MODE}" TIMEOUT 60 LABELS
                 "host;encoding;compatibility" COMMAND "${WORKERLET_HOST_TEST_NODE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gb18030_compatibility.mjs"
@@ -1965,7 +1999,7 @@ if(WORKERLET_BUILD_WORKER)
             tests/test_host_eviction_coordinator.cc LIBS workerlet_runtime workerlet_host_core
             Boost::system workerlet_jansson OpenSSL::Crypto DEPENDS workerlet-core)
         if(WIN32)
-            target_link_libraries(test-host-eviction-coordinator PRIVATE ws2_32)
+            target_link_libraries(test-host-eviction-coordinator PRIVATE ws2_32 advapi32)
         endif()
         if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$")
             foreach(WORKERLET_EVICTION_CASE IN ITEMS phase1_overshare_protects_small_tenant
@@ -1975,15 +2009,15 @@ if(WORKERLET_BUILD_WORKER)
                 shrink_to_floor_returns_elastic_slot overlapping_tenant_warmups
                 draining_generation_counted_in_memory active_retiring_worker_counted_in_soft_watermark
                 on_demand_watermark_counts_previous_victim tenant_quota_swap_and_rejections
-                three_surface_reason_parity)
+                three_surface_reason_parity admin_deploy_tenant_and_persistence)
                 workerlet_register_test("host_eviction_${WORKERLET_EVICTION_CASE}" TIMEOUT 90 LABELS
                     "host;managed;lifecycle" COMMAND test-host-eviction-coordinator
                     $<TARGET_FILE:workerlet-core> "${WORKERLET_EVICTION_CASE}")
             endforeach()
-            if(NOT WIN32)
-                workerlet_register_test(host_eviction_admin_deploy_tenant_and_persistence TIMEOUT 90
-                    LABELS "host;managed;lifecycle" COMMAND test-host-eviction-coordinator
-                    $<TARGET_FILE:workerlet-core> admin_deploy_tenant_and_persistence)
+            workerlet_register_test(host_eviction_real_strict_sandbox_memory_sampler TIMEOUT 60 LABELS
+                "host;managed;lifecycle;sandbox" COMMAND test-host-eviction-coordinator
+                $<TARGET_FILE:workerlet-core> real_strict_sandbox_memory_sampler)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 workerlet_register_test(host_eviction_real_cgroup_memory_current TIMEOUT 90 LABELS
                     "host;managed;lifecycle;sandbox" SKIP_RETURN_CODE 77 COMMAND
                     test-host-eviction-coordinator $<TARGET_FILE:workerlet-core>

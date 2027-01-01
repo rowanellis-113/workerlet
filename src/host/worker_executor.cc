@@ -5,7 +5,7 @@
 
 #include "host/worker_executor.h"
 #include <stdexcept>
-#include "host/websocket_dialer.h"
+#include "host/outbound_channel_dispatcher.h"
 #include "runtime/client_channel_state.h"
 
 #include "host/binding_compile.h"
@@ -156,6 +156,12 @@ void WorkerExecutor::set_channel_budget(std::shared_ptr<ServiceChannelBudget> bu
         throw std::logic_error("channel budget must be set before worker startup");
     channel_budget_ = std::move(budget);
 }
+void WorkerExecutor::set_outbound_dispatcher(
+    std::shared_ptr<OutboundChannelDispatcher> dispatcher) {
+    if (started_)
+        throw std::logic_error("outbound dispatcher must be set before worker startup");
+    outbound_dispatcher_ = std::move(dispatcher);
+}
 WorkerExecutor::~WorkerExecutor() { stop_and_join(); }
 
 bool WorkerExecutor::start(const WorkerFactory& factory, std::string* error) {
@@ -293,8 +299,14 @@ void WorkerExecutor::stop_and_join() {
     if (worker_thread_.joinable()) {
         worker_thread_.join();
     }
-    if (outbound_)
+    if (outbound_) {
         outbound_->stop_and_join();
+        outbound_.reset();
+    }
+    if (owned_outbound_dispatcher_) {
+        owned_outbound_dispatcher_->stop_and_join();
+        owned_outbound_dispatcher_.reset();
+    }
 }
 
 bool WorkerExecutor::submit(Command command) { return submit_command(std::move(command), false); }
@@ -1828,9 +1840,17 @@ bool WorkerExecutor::handle_worker_protocol_event(const workerlet_event& event) 
             workerlet::EgressPolicy authority;
             if (!workerlet::client_egress_snapshot(worker_, &authority))
                 return false;
-            WebSocketDialerOptions options;
+            std::shared_ptr<OutboundChannelDispatcher> dispatcher = outbound_dispatcher_;
+            if (!dispatcher) {
+                OutboundDispatcherOptions disp_opts;
+                disp_opts.io_threads = 1;
+                owned_outbound_dispatcher_ =
+                    OutboundChannelDispatcher::create(std::move(disp_opts));
+                dispatcher = owned_outbound_dispatcher_;
+            }
+            OutboundEndpointOptions options;
             options.budget = channel_budget_;
-            outbound_ = std::make_unique<WebSocketDialer>(
+            outbound_ = dispatcher->open_worker_endpoint(
                 std::move(authority), channel_limits_,
                 [this](Command command) { return try_submit_channel(std::move(command)); },
                 [this](size_t bytes) {

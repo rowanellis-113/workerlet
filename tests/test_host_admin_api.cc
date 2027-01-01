@@ -1,13 +1,11 @@
-// Frozen M1D Unix Admin API RED suite.
+// Frozen M1D Unix Admin API RED suite (Linux, macOS, Windows).
 //
-// The first-party Host's old --mode single-worker executable is a benchmark
-// fixture, not a deployment API. This suite freezes the internal Admin
-// boundary that a managed executable will own: Unix listener creation,
-// kernel peer credentials, one global authorization decision, four exact
-// routes, bounded requests and redacted errors. The production header is
-// intentionally feature-detected so the pre-implementation tree still
-// builds and produces explicit runtime REDs instead of one opaque compiler
-// failure.
+// Freezes the internal Admin boundary that a managed executable owns:
+// AF_UNIX listener creation, kernel peer credentials (SO_PEERCRED / getpeereid
+// / SIO_AF_UNIX_GETPEERPID + TokenUser SID), one global authorization decision,
+// four exact routes, bounded requests, and redacted errors.
+
+#include "host_win32_test_fs.h"
 
 #if __has_include("host/admin_api.h")
 #include "host/admin_api.h"
@@ -16,13 +14,8 @@
 #define WORKERLET_HAS_ADMIN_API 0
 #endif
 
+#include "host/managed_fs.h"
 #include "host/managed_host.h"
-
-#include <fcntl.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <unistd.h>
 
 #include <cerrno>
 #include <cstdint>
@@ -146,7 +139,12 @@ class FakeAdminBackend final : public workerlet::host::AdminBackend {
 
 workerlet::host::AdminApiOptions authorized_options() {
     workerlet::host::AdminApiOptions options;
+#if defined(_WIN32)
+    require(workerlet::test_fs::query_current_user_sid(&options.authorization.allowed_user_sid),
+            "cannot query current Windows user SID");
+#else
     options.authorization.allowed_uid = static_cast<std::uint64_t>(geteuid());
+#endif
     options.max_header_bytes = 1024;
     options.max_body_bytes = 1024;
     return options;
@@ -154,8 +152,13 @@ workerlet::host::AdminApiOptions authorized_options() {
 
 workerlet::host::AdminPeerCredentials current_peer() {
     workerlet::host::AdminPeerCredentials peer;
+#if defined(_WIN32)
+    require(workerlet::test_fs::query_current_user_sid(&peer.user_sid),
+            "cannot query current Windows peer SID");
+#else
     peer.uid = static_cast<std::uint64_t>(geteuid());
     peer.gid = static_cast<std::uint64_t>(getegid());
+#endif
     return peer;
 }
 
@@ -186,6 +189,7 @@ void require_json_response(const workerlet::host::AdminResponse& response, unsig
             label + " did not return one JSON object");
 }
 
+#if !defined(_WIN32)
 template <typename Options> bool configure_socket_group(Options* options, std::uint64_t gid) {
     if constexpr (requires(Options& value, std::uint64_t group) { value.group_gid = group; }) {
         options->group_gid = gid;
@@ -195,12 +199,17 @@ template <typename Options> bool configure_socket_group(Options* options, std::u
     (void)gid;
     return false;
 }
+#endif
 
 #endif
 
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    require(workerlet::win32::ensure_winsock(), "cannot initialize Winsock");
+    workerlet::win32::set_binary_file_defaults();
+#endif
     require(argc == 2, "expected one Admin API test mode");
     const std::string mode = argv[1];
 
@@ -209,25 +218,32 @@ int main(int argc, char** argv) {
 #else
     if (mode == "host_admin_peer_credentials") {
         int sockets[2] = {-1, -1};
-        require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
-                "cannot create Admin credential socketpair");
+        require(workerlet::test_fs::create_af_unix_connected_pair(sockets),
+                "cannot create Admin credential AF_UNIX pair");
         workerlet::host::AdminPeerCredentials peer;
         std::string error;
         require(workerlet::host::query_admin_peer_credentials(sockets[0], &peer, &error),
                 "cannot query kernel Admin peer credentials: " + error);
-        close(sockets[0]);
-        close(sockets[1]);
+        workerlet::test_fs::close_fd(sockets[0]);
+        workerlet::test_fs::close_fd(sockets[1]);
+#if defined(_WIN32)
+        std::string expected_sid;
+        require(workerlet::test_fs::query_current_user_sid(&expected_sid),
+                "cannot query current Windows user SID");
+        require(!peer.user_sid.empty() && peer.user_sid == expected_sid,
+                "Admin peer SID did not match current process user SID");
+#else
         require(peer.uid == static_cast<std::uint64_t>(geteuid()) &&
                     peer.gid == static_cast<std::uint64_t>(getegid()),
                 "Admin peer credentials were not sourced from the kernel");
+#endif
         std::cout << "PASS" << std::endl;
         return 0;
     }
 
     if (mode == "host_admin_socket_mode") {
-        std::string directory = "/tmp/workerlet-admin-api-XXXXXX";
-        require(mkdtemp(directory.data()) != nullptr,
-                "cannot create Admin socket fixture directory");
+        const std::string directory = workerlet::test_fs::create_secure_temp_dir("wl-adm");
+        require(!directory.empty(), "cannot create Admin socket fixture directory");
         const std::string path = directory + "/admin.sock";
         workerlet::host::AdminSocketOptions options;
         options.path = path;
@@ -237,9 +253,29 @@ int main(int argc, char** argv) {
         std::string error;
         require(workerlet::host::open_admin_listener(options, &listener, &error),
                 "cannot open Admin listener: " + error);
+        require(listener >= 0 && workerlet::test_fs::is_socket_nofollow(path),
+                "Admin listener did not publish its AF_UNIX socket");
+#if defined(_WIN32)
+        std::wstring wide_path;
+        require(workerlet::win32::utf8_to_wide(path, &wide_path), "cannot widen socket path");
+        const HANDLE h_sock =
+            CreateFileW(wide_path.c_str(), FILE_READ_ATTRIBUTES | READ_CONTROL,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        require(h_sock != INVALID_HANDLE_VALUE, "cannot inspect bound AF_UNIX socket ACL");
+        std::string acl_error;
+        const bool acl_ok =
+            workerlet::host::validate_win32_owner_only_dacl(h_sock, "admin socket", &acl_error);
+        CloseHandle(h_sock);
+        require(acl_ok, "Admin listener socket failed owner-only DACL check: " + acl_error);
+        DWORD handle_flags = 0;
+        require(GetHandleInformation(reinterpret_cast<HANDLE>(_get_osfhandle(listener)),
+                                     &handle_flags) != 0 &&
+                    (handle_flags & HANDLE_FLAG_INHERIT) == 0,
+                "Admin listener handle can leak across worker CreateProcessW");
+#else
         struct stat metadata = {};
-        require(listener >= 0 && lstat(path.c_str(), &metadata) == 0,
-                "Admin listener did not publish its Unix socket");
+        require(lstat(path.c_str(), &metadata) == 0, "cannot stat Admin listener socket");
         require(S_ISSOCK(metadata.st_mode), "Admin listener path is not a socket");
         require((metadata.st_mode & 0777) == 0600,
                 "Admin listener ignored the configured 0600 mode");
@@ -247,17 +283,22 @@ int main(int argc, char** argv) {
         const int descriptor_flags = fcntl(listener, F_GETFD);
         require(descriptor_flags >= 0 && (descriptor_flags & FD_CLOEXEC) != 0,
                 "Admin listener can leak across worker exec");
-        close(listener);
-        require(unlink(path.c_str()) == 0, "cannot remove Admin listener fixture");
-        require(rmdir(directory.c_str()) == 0, "cannot remove Admin socket fixture directory");
+#endif
+        workerlet::test_fs::close_fd(listener);
+        require(workerlet::test_fs::unlink_path(path), "cannot remove Admin listener fixture");
+        workerlet::test_fs::remove_tree_best_effort(directory);
         std::cout << "PASS" << std::endl;
         return 0;
     }
 
     if (mode == "host_admin_global_authorization") {
         workerlet::host::AdminApiOptions options = authorized_options();
+#if defined(_WIN32)
+        options.authorization.allowed_user_sid = "S-1-5-18";
+#else
         options.authorization.allowed_uid = static_cast<std::uint64_t>(geteuid()) + 1U;
         options.authorization.allowed_gid = std::nullopt;
+#endif
         const workerlet::host::AdminPeerCredentials peer = current_peer();
         FakeAdminBackend backend;
         const workerlet::host::AdminRequest requests[] = {
@@ -274,11 +315,17 @@ int main(int argc, char** argv) {
         require(backend.total_calls() == 0,
                 "unauthorized Admin peer reached a coordinator callback");
 
+#if defined(_WIN32)
+        options.authorization.allowed_user_sid = peer.user_sid;
+        require(workerlet::host::admin_peer_authorized(options.authorization, peer),
+                "configured Admin user SID did not authorize its peer");
+#else
         // A configured management group is an OR authority, not a per-App
         // ACL: the same peer becomes authorized for every endpoint.
         options.authorization.allowed_gid = peer.gid;
         require(workerlet::host::admin_peer_authorized(options.authorization, peer),
                 "configured Admin group did not authorize its peer");
+#endif
         std::cout << "PASS" << std::endl;
         return 0;
     }
@@ -362,8 +409,6 @@ int main(int argc, char** argv) {
         require(backend.total_calls() == 0,
                 "bounded Admin rejection reached a coordinator callback");
 
-        // RFC 9110 §8.3.1: standard UTF-8 charset parameter and quoted extension
-        // parameters (including embedded semicolons) must be accepted.
         require_json_response(
             dispatch(options, peer,
                      request("POST", "/v1/deploy", "application/json; charset=utf-8",
@@ -455,7 +500,6 @@ int main(int argc, char** argv) {
         require(backend.total_calls() == 0,
                 "invalid Admin identifier reached a coordinator callback");
 
-        // Stage 3: invalid tenant identifier on POST /v1/deploy and App status.
         const std::string bad_tenant_bodies[] = {
             "{\"app\":\"orders\",\"version\":\"v1\",\"tenant\":\"Bad_Tenant\"}",
             "{\"app\":\"orders\",\"version\":\"v1\",\"tenant\":\"\"}",
@@ -534,8 +578,6 @@ int main(int argc, char** argv) {
         require(app_version.body.find(canary) == std::string::npos,
                 "Admin API reflected an invalid App status version");
 
-        // C1: unknown eviction/rejection reasons or invalid counts must be
-        // rejected fail-closed at the Admin API boundary without echoing canary.
         const workerlet::host::AppStatus bad_diagnostic_statuses[] = {
             {.active = false, .app = "orders", .evictions = {{"bogus_" + canary, 1}}},
             {.active = false, .app = "orders", .evictions = {{"global_lru", 0}}},
@@ -656,9 +698,10 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+#if !defined(_WIN32)
     if (mode == "host_admin_socket_group") {
-        std::string directory = "/tmp/workerlet-admin-group-XXXXXX";
-        require(mkdtemp(directory.data()) != nullptr, "cannot create grouped Admin socket fixture");
+        const std::string directory = workerlet::test_fs::create_secure_temp_dir("wl-admg");
+        require(!directory.empty(), "cannot create grouped Admin socket fixture");
         const std::string path = directory + "/admin.sock";
         workerlet::host::AdminSocketOptions options;
         options.path = path;
@@ -679,20 +722,16 @@ int main(int argc, char** argv) {
             }
         }
         if (expected_group == getegid()) {
-            // This machine has no distinct supplementary group with which
-            // pathname ownership can be observed. Keep the test portable;
-            // Linux CI and the M1 target machines provide one.
-            require(rmdir(directory.c_str()) == 0, "cannot clean untestable Admin group fixture");
+            workerlet::test_fs::remove_tree_best_effort(directory);
             std::cout << "PASS" << std::endl;
             return 0;
         }
         const bool has_group =
             configure_socket_group(&options, static_cast<std::uint64_t>(expected_group));
         if (!has_group) {
-            (void)rmdir(directory.c_str());
+            workerlet::test_fs::remove_tree_best_effort(directory);
         }
-        require(has_group, "Admin socket options do not expose the fixed management "
-                           "group");
+        require(has_group, "Admin socket options do not expose the fixed management group");
         int listener = -1;
         std::string error;
         require(workerlet::host::open_admin_listener(options, &listener, &error),
@@ -704,16 +743,17 @@ int main(int argc, char** argv) {
                                     metadata.st_gid == expected_group &&
                                     (metadata.st_mode & 0777) == 0660;
         close(listener);
-        require(unlink(path.c_str()) == 0 && rmdir(directory.c_str()) == 0,
-                "cannot clean grouped Admin socket fixture");
+        require(unlink(path.c_str()) == 0, "cannot unlink grouped Admin socket fixture");
+        workerlet::test_fs::remove_tree_best_effort(directory);
         require(exact_identity, "Admin listener did not apply its exact owner/group/mode");
         std::cout << "PASS" << std::endl;
         return 0;
     }
+#endif
 
     if (mode == "host_admin_stale_socket_recovery") {
-        std::string directory = "/tmp/workerlet-admin-stale-XXXXXX";
-        require(mkdtemp(directory.data()) != nullptr, "cannot create stale Admin socket fixture");
+        const std::string directory = workerlet::test_fs::create_secure_temp_dir("wl-adms");
+        require(!directory.empty(), "cannot create stale Admin socket fixture");
         const std::string path = directory + "/admin.sock";
         workerlet::host::AdminSocketOptions options;
         options.path = path;
@@ -722,14 +762,14 @@ int main(int argc, char** argv) {
         int first = -1;
         std::string error;
         require(workerlet::host::open_admin_listener(options, &first, &error),
-                "cannot create initial Admin listener");
-        close(first); // crash residue: pathname remains, no live listener
+                "cannot create initial Admin listener: " + error);
+        workerlet::test_fs::close_fd(first); // crash residue: pathname remains, no live listener
 
         int replacement = -1;
         const bool recovered = workerlet::host::open_admin_listener(options, &replacement, &error);
         if (!recovered) {
-            (void)unlink(path.c_str());
-            (void)rmdir(directory.c_str());
+            (void)workerlet::test_fs::unlink_path(path);
+            workerlet::test_fs::remove_tree_best_effort(directory);
         }
         require(recovered, "Host-owned stale Admin socket was not recovered: " + error);
 
@@ -739,31 +779,30 @@ int main(int argc, char** argv) {
         require(!workerlet::host::open_admin_listener(options, &competing, &error),
                 "active Admin listener was replaced as stale");
         require(competing == -1, "failed Admin listener unexpectedly returned an fd");
-        struct stat metadata = {};
-        require(lstat(path.c_str(), &metadata) == 0 && S_ISSOCK(metadata.st_mode),
+        require(workerlet::test_fs::is_socket_nofollow(path),
                 "active Admin listener pathname was removed");
-        const int client = socket(AF_UNIX, SOCK_STREAM, 0);
-        require(client >= 0, "cannot create active-listener probe");
-        struct sockaddr_un address = {};
-        address.sun_family = AF_UNIX;
-        std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-        require(connect(client, reinterpret_cast<const struct sockaddr*>(&address),
-                        sizeof(address)) == 0,
-                "preserved Admin listener no longer accepts connections");
-        close(client);
-        close(replacement);
-        require(unlink(path.c_str()) == 0 && rmdir(directory.c_str()) == 0,
-                "cannot clean stale Admin socket fixture");
+        const int client = workerlet::test_fs::connect_af_unix_client(path, 2000);
+        require(client >= 0, "preserved Admin listener no longer accepts connections");
+        workerlet::test_fs::close_fd(client);
+        workerlet::test_fs::close_fd(replacement);
+        require(workerlet::test_fs::unlink_path(path), "cannot unlink stale Admin socket fixture");
+        workerlet::test_fs::remove_tree_best_effort(directory);
         std::cout << "PASS" << std::endl;
         return 0;
     }
 
     if (mode == "host_admin_socket_path_fail_closed") {
-        std::string directory = "/tmp/workerlet-admin-path-XXXXXX";
-        require(mkdtemp(directory.data()) != nullptr, "cannot create Admin path fixture");
+        const std::string directory = workerlet::test_fs::create_secure_temp_dir("wl-admp");
+        require(!directory.empty(), "cannot create Admin path fixture");
         const std::string path = directory + "/admin.sock";
+#if defined(_WIN32)
+        require(workerlet::test_fs::grant_win32_well_known_sid_on_path(
+                    directory, WinAuthenticatedUserSid, FILE_GENERIC_READ | FILE_GENERIC_WRITE),
+                "cannot make Admin parent intentionally insecure");
+#else
         require(chmod(directory.c_str(), 0777) == 0,
                 "cannot make Admin parent intentionally insecure");
+#endif
         workerlet::host::AdminSocketOptions options;
         options.path = path;
         options.mode = 0600;
@@ -772,26 +811,29 @@ int main(int argc, char** argv) {
         const bool insecure_opened =
             workerlet::host::open_admin_listener(options, &listener, &error);
         if (listener >= 0) {
-            close(listener);
+            workerlet::test_fs::close_fd(listener);
         }
-        (void)unlink(path.c_str());
+        (void)workerlet::test_fs::unlink_path(path);
+#if defined(_WIN32)
+        require(workerlet::test_fs::apply_win32_owner_only_dacl_on_path(directory),
+                "cannot restore Admin parent fixture DACL");
+#else
         require(chmod(directory.c_str(), 0700) == 0, "cannot restore Admin parent fixture mode");
+#endif
         if (insecure_opened) {
-            (void)rmdir(directory.c_str());
+            workerlet::test_fs::remove_tree_best_effort(directory);
         }
-        require(!insecure_opened, "Admin listener accepted a group/world-writable parent");
+        require(!insecure_opened, "Admin listener accepted an insecure parent directory");
 
-        const int regular = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        require(regular >= 0, "cannot create Admin collision fixture");
-        require(close(regular) == 0, "cannot close collision fixture");
+        require(workerlet::test_fs::write_file_owner_only(path, "collision"),
+                "cannot create Admin collision fixture");
         listener = -1;
         require(!workerlet::host::open_admin_listener(options, &listener, &error),
                 "Admin listener replaced a non-socket pathname");
-        struct stat metadata = {};
-        require(lstat(path.c_str(), &metadata) == 0 && S_ISREG(metadata.st_mode),
+        require(workerlet::test_fs::is_regular_file_nofollow(path),
                 "Admin listener removed or changed a collision file");
-        require(unlink(path.c_str()) == 0 && rmdir(directory.c_str()) == 0,
-                "cannot clean Admin collision fixture");
+        require(workerlet::test_fs::unlink_path(path), "cannot remove Admin collision fixture");
+        workerlet::test_fs::remove_tree_best_effort(directory);
         std::cout << "PASS" << std::endl;
         return 0;
     }

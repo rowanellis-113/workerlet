@@ -81,46 +81,55 @@ function sample(system) {
     command: ['/test/test-host-generation-pool', '/test/workerlet-core', '--portable'],
     properties: [{ name: 'TIMEOUT', value: 40 }],
   });
-  if (system === 'Linux')
-    tests.push({
-      name: 'websocket_managed_local_owner',
-      command: [
-        process.execPath,
-        'test_websocket_managed_local_owner.mjs',
-        '--host',
-        '/test/workerlet',
-        '--worker',
-        '/test/workerlet-core',
-        '--mode',
-        'managed',
-      ],
-      properties: [{ name: 'TIMEOUT', value: 45 }],
-    });
-  for (const mode of system === 'Linux'
-    ? ['single-worker', 'static-pool', 'managed']
-    : ['single-worker', 'static-pool']) {
-    for (const [family, script, defaults] of [
-      ['host_ws_upgrade_gates', 'test_host_ws_upgrade.mjs', true],
-      ['workerd_ws_fixtures', 'test_workerd_ws_fixtures.mjs', true],
-      ['websocket_outbound', 'test_websocket_outbound.mjs', false],
-      ['websocket_frame_boundaries', 'test_websocket_frame_boundaries.mjs', false],
-      ['websocket_throw_wire', 'test_websocket_throw_wire.mjs', false],
-      ['websocket_owner_lifecycle', 'test_websocket_owner_lifecycle.mjs', false],
-      ['websocket_async_callbacks', 'test_websocket_async_callbacks.mjs', false],
-      ['websocket_async_budget', 'test_websocket_async_callbacks.mjs', false],
-      ['websocket_cross_context', 'test_websocket_cross_context.mjs', false],
-      ['websocket_fetch_resources', 'test_websocket_fetch_resources.mjs', false],
-      ['websocket_fetch_upgrade', 'test_websocket_fetch_upgrade.mjs', false],
-      ['websocket_fetch_upgrade_lifetime', 'test_websocket_fetch_upgrade_lifetime.mjs', false],
-      ['websocket_fetch_proxy', 'test_websocket_fetch_proxy.mjs', false],
-      ['websocket_fetch_boundaries', 'test_websocket_fetch_boundaries.mjs', false],
-      ['websocket_fetch_transitions', 'test_websocket_fetch_transitions.mjs', false],
-      ['websocket_crypto', 'test_websocket_crypto.mjs', false],
-      ['websocket_budget', 'test_websocket_budget.mjs', false],
-      ['host_session_tracking', 'test_host_session_tracking.mjs', false],
-      ['websocket_interop', 'test_websocket_interop.mjs', false],
-      ['workerd_fanout', 'test_workerd_fanout.mjs', false],
-    ])
+  tests.push({
+    name: 'websocket_managed_local_owner',
+    command: [
+      process.execPath,
+      'test_websocket_managed_local_owner.mjs',
+      '--host',
+      '/test/workerlet',
+      '--worker',
+      '/test/workerlet-core',
+      '--mode',
+      'managed',
+    ],
+    properties: [{ name: 'TIMEOUT', value: 45 }],
+  });
+  const coreManagedFamilies = new Set([
+    'host_ws_upgrade_gates',
+    'websocket_outbound',
+    'websocket_frame_boundaries',
+    'websocket_throw_wire',
+    'websocket_budget',
+    'host_session_tracking',
+  ]);
+  for (const [family, script, defaults] of [
+    ['host_ws_upgrade_gates', 'test_host_ws_upgrade.mjs', true],
+    ['workerd_ws_fixtures', 'test_workerd_ws_fixtures.mjs', true],
+    ['websocket_outbound', 'test_websocket_outbound.mjs', false],
+    ['websocket_frame_boundaries', 'test_websocket_frame_boundaries.mjs', false],
+    ['websocket_throw_wire', 'test_websocket_throw_wire.mjs', false],
+    ['websocket_owner_lifecycle', 'test_websocket_owner_lifecycle.mjs', false],
+    ['websocket_async_callbacks', 'test_websocket_async_callbacks.mjs', false],
+    ['websocket_async_budget', 'test_websocket_async_callbacks.mjs', false],
+    ['websocket_cross_context', 'test_websocket_cross_context.mjs', false],
+    ['websocket_fetch_resources', 'test_websocket_fetch_resources.mjs', false],
+    ['websocket_fetch_upgrade', 'test_websocket_fetch_upgrade.mjs', false],
+    ['websocket_fetch_upgrade_lifetime', 'test_websocket_fetch_upgrade_lifetime.mjs', false],
+    ['websocket_fetch_proxy', 'test_websocket_fetch_proxy.mjs', false],
+    ['websocket_fetch_boundaries', 'test_websocket_fetch_boundaries.mjs', false],
+    ['websocket_fetch_transitions', 'test_websocket_fetch_transitions.mjs', false],
+    ['websocket_crypto', 'test_websocket_crypto.mjs', false],
+    ['websocket_budget', 'test_websocket_budget.mjs', false],
+    ['host_session_tracking', 'test_host_session_tracking.mjs', false],
+    ['websocket_interop', 'test_websocket_interop.mjs', false],
+    ['workerd_fanout', 'test_workerd_fanout.mjs', false],
+  ]) {
+    const familyModes =
+      system === 'Linux' || coreManagedFamilies.has(family)
+        ? ['single-worker', 'static-pool', 'managed']
+        : ['single-worker', 'static-pool'];
+    for (const mode of familyModes)
       tests.push({
         name: defaults && mode === 'single-worker' ? family : `${family}_${mode}`,
         command: [
@@ -225,7 +234,7 @@ function sample(system) {
       properties: [{ name: 'TIMEOUT', value: 45 }],
     });
   }
-  for (const mode of ['single-worker', 'static-pool'])
+  for (const mode of ['single-worker', 'static-pool', 'managed'])
     for (const scenario of [
       'idle',
       'parent-eof',
@@ -239,7 +248,7 @@ function sample(system) {
       'stdio-fd',
       'malformed-fd',
       'file-fd',
-      ...(system === 'Windows' ? [] : ['signal']),
+      ...(system === 'Windows' ? (mode === 'managed' ? ['ctrl-break'] : []) : ['signal']),
     ])
       tests.push({
         name: `host_parent_stop_${mode}_${scenario}`,
@@ -378,7 +387,7 @@ for (const system of ['Linux', 'Windows', 'Darwin']) {
     const inventory = sample(system),
       original = structuredClone(inventory);
     const result = validatePlatformMatrix(inventory, system, process.execPath);
-    assert.equal(result.required.length, system === 'Linux' ? 132 : 111);
+    assert.equal(result.required.length, system === 'Linux' ? 145 : 131);
     assert.deepEqual(inventory, original);
   });
   test(`${system}: removing a required candidate fails`, () => {
@@ -391,9 +400,7 @@ for (const system of ['Linux', 'Windows', 'Darwin']) {
       /missing required test websocket_interop_static-pool/,
     );
   });
-  for (const mode of system === 'Linux'
-    ? ['single-worker', 'static-pool', 'managed']
-    : ['single-worker', 'static-pool']) {
+  for (const mode of ['single-worker', 'static-pool', 'managed']) {
     test(`${system}: throw wire regression ${mode} cannot disappear`, () => {
       const inventory = sample(system),
         name = `websocket_throw_wire_${mode}`;
@@ -1039,7 +1046,7 @@ for (const system of ['Linux', 'Windows', 'Darwin'])
 for (const system of ['Windows', 'Darwin'])
   test(`${system}: Linux-only managed entry fails`, () => {
     const inventory = sample(system);
-    inventory.tests.push({ name: 'websocket_budget_managed' });
+    inventory.tests.push({ name: 'workerd_ws_fixtures_managed' });
     assert.throws(
       () => validatePlatformMatrix(inventory, system, process.execPath),
       /Linux-only managed scenario/,
@@ -1141,7 +1148,7 @@ for (const [name, mutate, pattern] of [
   });
 
 for (const system of ['Linux', 'Windows', 'Darwin']) {
-  for (const mode of ['single-worker', 'static-pool'])
+  for (const mode of ['single-worker', 'static-pool', 'managed'])
     for (const scenario of [
       'idle',
       'parent-eof',
@@ -1155,7 +1162,7 @@ for (const system of ['Linux', 'Windows', 'Darwin']) {
       'stdio-fd',
       'malformed-fd',
       'file-fd',
-      ...(system === 'Windows' ? [] : ['signal']),
+      ...(system === 'Windows' ? (mode === 'managed' ? ['ctrl-break'] : []) : ['signal']),
     ])
       test(`${system}: parent stop ${mode}/${scenario} cannot disappear`, () => {
         const inventory = sample(system);
@@ -1350,7 +1357,7 @@ test('real CTest inventory preserves active runner files and nested registration
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     assert.equal(
       JSON.parse(result.stdout).required.length,
-      132,
+      145,
       'nested registrations remain visible',
     );
     for (const [name, content] of markers) {
@@ -1451,22 +1458,21 @@ for (const [label, mutate, pattern] of [
     mutate(inventory.tests.find((entry) => entry.name === 'websocket_managed_local_owner'));
     assert.throws(() => validatePlatformMatrix(inventory, 'Linux', process.execPath), pattern);
   });
-test('managed local owner cannot disappear from the Linux required inventory', () => {
-  const inventory = sample('Linux');
-  inventory.tests = inventory.tests.filter(
-    (entry) => entry.name !== 'websocket_managed_local_owner',
-  );
-  assert.throws(
-    () => validatePlatformMatrix(inventory, 'Linux', process.execPath),
-    /missing required managed local owner test/,
-  );
-});
-for (const system of ['Windows', 'Darwin'])
-  test(system + ' rejects Linux managed local owner registration', () => {
+for (const system of ['Linux', 'Windows', 'Darwin'])
+  test(`${system}: managed local owner cannot disappear from required inventory`, () => {
     const inventory = sample(system);
-    inventory.tests.push(
-      sample('Linux').tests.find((entry) => entry.name === 'websocket_managed_local_owner'),
+    inventory.tests = inventory.tests.filter(
+      (entry) => entry.name !== 'websocket_managed_local_owner',
     );
+    assert.throws(
+      () => validatePlatformMatrix(inventory, system, process.execPath),
+      /missing required managed local owner test/,
+    );
+  });
+for (const system of ['Windows', 'Darwin'])
+  test(system + ' rejects Linux-only ASan managed resource registration', () => {
+    const inventory = sample(system);
+    inventory.tests.push({ name: 'websocket_managed_asan_resources_reclamation-idle' });
     assert.throws(
       () => validatePlatformMatrix(inventory, system, process.execPath),
       /Linux-only managed scenario registered/,

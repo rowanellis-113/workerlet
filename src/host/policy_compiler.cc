@@ -1239,6 +1239,96 @@ PolicyCompileResult compile_policy(const HostPolicy& host, const AppRequest& app
     return result;
 }
 
+RuntimePolicy::RuntimePolicy(const RuntimePolicy& other)
+    : module_names(other.module_names), module_pointers(other.module_pointers),
+      rule_resources(other.rule_resources), rules(other.rules),
+      egress_targets(other.egress_targets),
+      egress_rule_target_indices(other.egress_rule_target_indices),
+      egress_rules(other.egress_rules), env_values(other.env_values),
+      env_entries(other.env_entries), capability(other.capability), egress(other.egress),
+      has_egress(other.has_egress) {
+    rebind_pointers();
+}
+
+RuntimePolicy& RuntimePolicy::operator=(const RuntimePolicy& other) {
+    if (this != &other) {
+        module_names = other.module_names;
+        module_pointers = other.module_pointers;
+        rule_resources = other.rule_resources;
+        rules = other.rules;
+        egress_targets = other.egress_targets;
+        egress_rule_target_indices = other.egress_rule_target_indices;
+        egress_rules = other.egress_rules;
+        env_values = other.env_values;
+        env_entries = other.env_entries;
+        capability = other.capability;
+        egress = other.egress;
+        has_egress = other.has_egress;
+        rebind_pointers();
+    }
+    return *this;
+}
+
+RuntimePolicy::RuntimePolicy(RuntimePolicy&& other) noexcept
+    : module_names(std::move(other.module_names)),
+      module_pointers(std::move(other.module_pointers)),
+      rule_resources(std::move(other.rule_resources)), rules(std::move(other.rules)),
+      egress_targets(std::move(other.egress_targets)),
+      egress_rule_target_indices(std::move(other.egress_rule_target_indices)),
+      egress_rules(std::move(other.egress_rules)), env_values(std::move(other.env_values)),
+      env_entries(std::move(other.env_entries)), capability(other.capability), egress(other.egress),
+      has_egress(other.has_egress) {
+    rebind_pointers();
+}
+
+RuntimePolicy& RuntimePolicy::operator=(RuntimePolicy&& other) noexcept {
+    if (this != &other) {
+        module_names = std::move(other.module_names);
+        module_pointers = std::move(other.module_pointers);
+        rule_resources = std::move(other.rule_resources);
+        rules = std::move(other.rules);
+        egress_targets = std::move(other.egress_targets);
+        egress_rule_target_indices = std::move(other.egress_rule_target_indices);
+        egress_rules = std::move(other.egress_rules);
+        env_values = std::move(other.env_values);
+        env_entries = std::move(other.env_entries);
+        capability = other.capability;
+        egress = other.egress;
+        has_egress = other.has_egress;
+        rebind_pointers();
+    }
+    return *this;
+}
+
+void RuntimePolicy::rebind_pointers() {
+    module_pointers.clear();
+    module_pointers.reserve(module_names.size());
+    for (const std::string& module : module_names) {
+        module_pointers.push_back(module.c_str());
+    }
+    for (std::size_t i = 0; i < rules.size() && i < rule_resources.size(); ++i) {
+        rules[i].resource = rule_resources[i].c_str();
+    }
+    for (std::size_t i = 0; i < egress_rules.size() && i < egress_rule_target_indices.size(); ++i) {
+        const std::size_t target_idx = egress_rule_target_indices[i];
+        egress_rules[i].target =
+            target_idx < egress_targets.size() ? egress_targets[target_idx].c_str() : nullptr;
+    }
+    for (std::size_t i = 0; i < env_entries.size() && i < env_values.size(); ++i) {
+        env_entries[i].name = env_values[i].first.c_str();
+        env_entries[i].value = env_values[i].second.c_str();
+    }
+    egress.rules = egress_rules.empty() ? nullptr : egress_rules.data();
+    egress.rule_count = static_cast<std::uint32_t>(egress_rules.size());
+    capability.allowed_modules = module_pointers.empty() ? nullptr : module_pointers.data();
+    capability.allowed_module_count = static_cast<std::uint32_t>(module_names.size());
+    capability.rules = rules.empty() ? nullptr : rules.data();
+    capability.rule_count = static_cast<std::uint32_t>(rules.size());
+    capability.env_entries = env_entries.empty() ? nullptr : env_entries.data();
+    capability.env_entry_count = static_cast<std::uint32_t>(env_entries.size());
+    capability.net_policy = has_egress ? &egress : nullptr;
+}
+
 void RuntimePolicy::apply(workerlet_worker_config* config) const {
     config->capability_policy = &capability;
     // A null egress policy keeps the Runtime's deny-all default for empty
@@ -1394,6 +1484,7 @@ bool build_runtime_policy(const EffectiveConfig& effective,
     // the ABI assigns index + 1: a host, expanded to several port rules,
     // must not repeat one explicit id (the Runtime rejects duplicates).
     out->egress_targets.clear();
+    out->egress_rule_target_indices.clear();
     out->egress_rules.clear();
     out->has_egress = !effective.fetch.empty();
     std::size_t egress_rule_count = 0;
@@ -1401,6 +1492,7 @@ bool build_runtime_policy(const EffectiveConfig& effective,
         egress_rule_count += target.ports.empty() ? 1 : target.ports.size();
     }
     out->egress_targets.reserve(effective.fetch.size());
+    out->egress_rule_target_indices.reserve(egress_rule_count);
     out->egress_rules.reserve(egress_rule_count);
     for (const FetchTarget& target : effective.fetch) {
         out->egress_targets.push_back(target.host);
@@ -1415,6 +1507,7 @@ bool build_runtime_policy(const EffectiveConfig& effective,
             rule.port_start = 0; // any port
             rule.port_end = 0;
             rule.rule_id = 0;
+            out->egress_rule_target_indices.push_back(index);
             out->egress_rules.push_back(rule);
         } else {
             for (const std::uint16_t port : target.ports) {
@@ -1425,6 +1518,7 @@ bool build_runtime_policy(const EffectiveConfig& effective,
                 rule.port_start = port;
                 rule.port_end = port;
                 rule.rule_id = 0;
+                out->egress_rule_target_indices.push_back(index);
                 out->egress_rules.push_back(rule);
             }
         }

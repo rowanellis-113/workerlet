@@ -384,6 +384,10 @@ add_library(workerlet_runtime STATIC
     src/runtime/audit.cc
     src/runtime/build_info.cc
     src/runtime/client.cc
+    src/runtime/client_channels.cc
+    src/runtime/client_inspector.cc
+    src/runtime/client_internal.h
+    src/runtime/client_spawn.cc
     src/runtime/cpu_topology.cc
     src/runtime/memory_metrics.cc
     src/runtime/sandboxed_compile.cc

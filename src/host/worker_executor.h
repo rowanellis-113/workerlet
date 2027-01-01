@@ -60,7 +60,8 @@
 #include <vector>
 
 namespace workerlet::host {
-class WebSocketDialer;
+class OutboundChannelDispatcher;
+class OutboundChannelEndpoint;
 class ServiceChannelBudget;
 
 constexpr auto kReadyTimeout = std::chrono::seconds(10);
@@ -498,6 +499,7 @@ class WorkerExecutor {
     // consumed by the adopter (the startup service). Skips the handshake.
     bool adopt(workerlet_worker* worker, std::string* error);
     void set_channel_budget(std::shared_ptr<ServiceChannelBudget> budget);
+    void set_outbound_dispatcher(std::shared_ptr<OutboundChannelDispatcher> dispatcher);
 
     // Queues the Runtime shutdown frame at most once (idempotent across
     // request_stop, SIGTERM, start-failure and the destructor): a duplicate
@@ -721,7 +723,9 @@ class WorkerExecutor {
     std::set<std::uint32_t> live_channel_ids_;
     std::set<std::uint32_t> outbound_channel_ids_;
     std::set<std::uint64_t> outbound_dial_ids_;
-    std::unique_ptr<WebSocketDialer> outbound_;
+    std::shared_ptr<OutboundChannelDispatcher> outbound_dispatcher_;
+    std::shared_ptr<OutboundChannelDispatcher> owned_outbound_dispatcher_;
+    std::unique_ptr<OutboundChannelEndpoint> outbound_;
     std::set<std::uint32_t> quarantined_channel_ids_;
     std::atomic<std::uint64_t> channels_{0};
     std::atomic<std::uint64_t> retained_contexts_{0};

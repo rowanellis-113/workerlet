@@ -2014,11 +2014,9 @@ if(TARGET workerlet-core AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_response_content_length_shortcircuit.mjs" --host
                 $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core>)
         endif()
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            workerlet_register_test(host_lifecycle_seeded TIMEOUT 120 LABELS
-                "host;managed;lifecycle;seeded" COMMAND "${WORKERLET_HOST_TEST_NODE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_lifecycle_seeded.mjs" --host
-                $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --seeds 4)
-        endif()
+        workerlet_register_test(host_lifecycle_seeded TIMEOUT 120 LABELS
+            "host;managed;lifecycle;seeded" COMMAND "${WORKERLET_HOST_TEST_NODE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_lifecycle_seeded.mjs" --host
+            $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core> --seeds 4)
     endif()
 endif()

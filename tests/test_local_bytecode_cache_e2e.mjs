@@ -6,6 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import net from 'node:net';
+import {
+  denyWriteDirWin32,
+  listChildPids,
+  prepareShortRunRoot,
+  secureOwnerOnlyDir,
+  unixAdminRequest,
+  waitForReadyLine,
+} from './helpers/managed_process_tree.mjs';
 
 const args = new Map();
 for (let i = 2; i < process.argv.length; i += 2) {
@@ -434,22 +442,33 @@ if (process.platform === 'linux') {
     const response = await runHostCase([], 2, false, { sandbox });
     assert.deepEqual(response, raw, 'compiler failure must preserve the source response');
   }
+}
 
-  // Managed Host (--mode managed is Linux-only): verify bundle.cache.qjsb sidecar creation
-  // (with untouched bundle.bin), clean crash-recovery reload from sidecar, and graceful
-  // raw-source fallback when tampered.
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-lbc-managed-'));
+// Managed Host (Linux, macOS, Windows): verify bundle.cache.qjsb sidecar creation
+// (with untouched bundle.bin), clean crash-recovery reload from sidecar, and graceful
+// raw-source fallback when tampered.
+{
+  const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wl-lbc-')));
+  let externalRunRoot = null;
   try {
     const appsRoot = path.join(tmpRoot, 'apps');
     const appDir = path.join(appsRoot, 'cacheapp');
     const verDir = path.join(appDir, 'v1');
     const stateRoot = path.join(tmpRoot, 'state');
     const secretsRoot = path.join(tmpRoot, 'secrets');
-    const runRoot = path.join(tmpRoot, 'run');
-    const adminSock = path.join(runRoot, 'admin.sock');
-    for (const d of [tmpRoot, appsRoot, appDir, verDir, stateRoot, secretsRoot, runRoot]) {
-      if (!fs.existsSync(d)) fs.mkdirSync(d, { mode: 0o700 });
-      fs.chmodSync(d, 0o700);
+    const shortRun = prepareShortRunRoot(tmpRoot, 'wl-lbc-');
+    externalRunRoot = shortRun.externalRunRoot;
+    const adminSock = shortRun.socketPath;
+    for (const d of [
+      tmpRoot,
+      appsRoot,
+      appDir,
+      verDir,
+      stateRoot,
+      secretsRoot,
+      path.join(secretsRoot, 'cacheapp'),
+    ]) {
+      secureOwnerOnlyDir(d);
     }
     fs.writeFileSync(path.join(verDir, 'index.mjs'), APP_SOURCE, 'utf8');
     fs.writeFileSync(
@@ -515,72 +534,52 @@ if (process.platform === 'linux') {
       const stderrRef = { text: '' };
       const proc = spawn(
         hostBin,
-        ['--mode', 'managed', '--host-config', hostConfig, '--worker', workerBin],
-        { stdio: ['ignore', 'pipe', 'pipe'] },
+        [
+          '--mode',
+          'managed',
+          '--host-config',
+          hostConfig,
+          '--worker',
+          workerBin,
+          '--ready-fd',
+          '3',
+          '--stop-fd',
+          '4',
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] },
       );
+      proc.stdio[4].on('error', () => {});
       proc.stdout.on('data', (d) => {
         stderrRef.text += d.toString('utf8');
       });
       proc.stderr.on('data', (d) => {
         stderrRef.text += d.toString('utf8');
       });
-      const deadline = Date.now() + 15000;
-      while (Date.now() < deadline) {
-        if (fs.existsSync(adminSock)) return { proc, stderrRef };
-        if (proc.exitCode !== null) {
-          throw new Error(`managed host exited (${proc.exitCode}): ${stderrRef.text}`);
-        }
-        await new Promise((r) => setTimeout(r, 30));
+      const deadline = Date.now() + 20000;
+      const readyLine = await waitForReadyLine(proc, deadline, () => stderrRef.text);
+      assert.equal(readyLine, '1', `unexpected managed ready signal: ${readyLine}`);
+      return { proc, stderrRef };
+    };
+
+    const stopManaged = async (proc) => {
+      const closed = new Promise((resolve) => {
+        if (proc.exitCode !== null || proc.signalCode !== null) resolve();
+        else proc.once('close', resolve);
+      });
+      if (proc.exitCode === null && proc.signalCode === null) {
+        proc.stdio[4].end(Buffer.from([1]));
       }
-      proc.kill('SIGKILL');
-      throw new Error(`managed host admin socket timeout: ${stderrRef.text}`);
+      await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 15000))]);
+      if (proc.exitCode === null && proc.signalCode === null) {
+        proc.kill('SIGKILL');
+        await closed;
+      }
     };
 
     const adminReq = (method, reqPath, bodyObj = null) =>
-      new Promise((resolve, reject) => {
-        const payload = bodyObj === null ? null : JSON.stringify(bodyObj);
-        const req = http.request(
-          {
-            socketPath: adminSock,
-            path: reqPath,
-            method,
-            headers:
-              payload === null
-                ? { 'content-length': 0 }
-                : {
-                    'content-type': 'application/json',
-                    'content-length': Buffer.byteLength(payload),
-                  },
-          },
-          (res) => {
-            const chunks = [];
-            res.on('data', (c) => chunks.push(c));
-            res.on('end', () => {
-              const text = Buffer.concat(chunks).toString('utf8');
-              resolve({ status: res.statusCode, body: text ? JSON.parse(text) : null });
-            });
-          },
-        );
-        req.on('error', reject);
-        if (payload !== null) req.write(payload);
-        req.end();
-      });
+      unixAdminRequest(adminSock, reqPath, bodyObj === null ? undefined : bodyObj, method);
 
-    const listWorkerPids = (hostPid) => {
-      if (process.platform !== 'linux') return [];
-      try {
-        const out = execFileSync('pgrep', ['-P', String(hostPid)], {
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'ignore'],
-        }).trim();
-        return out
-          .split(/\s+/)
-          .map((s) => Number(s))
-          .filter((n) => Number.isFinite(n) && n > 0);
-      } catch {
-        return [];
-      }
-    };
+    const listWorkerPids = (hostPid) => listChildPids(hostPid);
 
     const readProcMaps = (pid) => {
       try {
@@ -728,8 +727,7 @@ if (process.platform === 'linux') {
           fs.writeFileSync(bundleBinPath, savedBundle);
         }
       } finally {
-        proc.kill('SIGTERM');
-        await new Promise((r) => proc.once('exit', r));
+        await stopManaged(proc);
       }
     }
 
@@ -765,8 +763,7 @@ if (process.platform === 'linux') {
           );
         }
       } finally {
-        proc.kill('SIGTERM');
-        await new Promise((r) => proc.once('exit', r));
+        await stopManaged(proc);
       }
     }
 
@@ -803,8 +800,7 @@ if (process.platform === 'linux') {
           );
         }
       } finally {
-        proc.kill('SIGTERM');
-        await new Promise((r) => proc.once('exit', r));
+        await stopManaged(proc);
       }
     }
 
@@ -812,12 +808,12 @@ if (process.platform === 'linux') {
     //     cannot overwrite, Host rejects forged WLBCAC02 HMAC and falls back
     //     cleanly to verified bundle.bin raw source (no sealed memfd map).
     if (
-      process.platform === 'linux' &&
-      typeof process.getuid === 'function' &&
-      process.getuid() !== 0
+      process.platform === 'win32' ||
+      (typeof process.getuid === 'function' && process.getuid() !== 0)
     ) {
       forgeSidecar();
-      fs.chmodSync(genDir, 0o500);
+      if (process.platform === 'win32') denyWriteDirWin32(genDir);
+      else fs.chmodSync(genDir, 0o500);
       try {
         const { proc, stderrRef } = await startManaged();
         try {
@@ -831,25 +827,26 @@ if (process.platform === 'linux') {
             raw,
             'read-only forged sidecar must fall back cleanly to raw source',
           );
-          assert.equal(
-            workerHasSealedMemfdMap(proc.pid),
-            false,
-            'forged unrebuildable sidecar must fall back to raw source (no sealed memfd map)',
-          );
+          if (process.platform === 'linux') {
+            assert.equal(
+              workerHasSealedMemfdMap(proc.pid),
+              false,
+              'forged unrebuildable sidecar must fall back to raw source (no sealed memfd map)',
+            );
+          }
         } finally {
-          proc.kill('SIGTERM');
-          await new Promise((r) => proc.once('exit', r));
+          await stopManaged(proc);
         }
       } finally {
-        fs.chmodSync(genDir, 0o700);
+        secureOwnerOnlyDir(genDir);
       }
     }
 
     // 4. Scale-to-zero (minReady: 0) releases the generation's sealed memfd FD
     //    when idle and recreates it cleanly on next cold scale-up (D8-BUG-1).
-    if (process.platform === 'linux') {
+    {
       const szVersionDir = path.join(appsRoot, 'cacheapp', 'v2');
-      fs.mkdirSync(szVersionDir, { recursive: true });
+      secureOwnerOnlyDir(szVersionDir);
       fs.writeFileSync(
         path.join(szVersionDir, 'workerlet.json'),
         JSON.stringify({
@@ -892,16 +889,21 @@ if (process.platform === 'linux') {
           stderrRef,
         );
         assert.deepEqual(firstResp, raw, 'scale-to-zero active response must match raw');
-        assert.equal(
-          workerHasSealedMemfdMap(proc.pid),
-          true,
-          'scale-to-zero active worker must map sealed memfd:workerlet-source',
-        );
+        if (process.platform === 'linux') {
+          assert.equal(
+            workerHasSealedMemfdMap(proc.pid),
+            true,
+            'scale-to-zero active worker must map sealed memfd:workerlet-source',
+          );
+        }
 
         // Wait for idle eviction back to 0 workers and verify Host holds 0 sealed memfds.
         const idleDeadline = Date.now() + 10000;
         while (Date.now() < idleDeadline) {
-          if (listWorkerPids(proc.pid).length === 0 && hostSealedMemfdCount(proc.pid) === 0) {
+          if (
+            listWorkerPids(proc.pid).length === 0 &&
+            (process.platform !== 'linux' || hostSealedMemfdCount(proc.pid) === 0)
+          ) {
             break;
           }
           await new Promise((r) => setTimeout(r, 100));
@@ -911,11 +913,13 @@ if (process.platform === 'linux') {
           0,
           'minReady=0 app should idle-evict back to 0 workers',
         );
-        assert.equal(
-          hostSealedMemfdCount(proc.pid),
-          0,
-          'idle minReady=0 generation must release sealed memfd (0 persistent Host FDs)',
-        );
+        if (process.platform === 'linux') {
+          assert.equal(
+            hostSealedMemfdCount(proc.pid),
+            0,
+            'idle minReady=0 generation must release sealed memfd (0 persistent Host FDs)',
+          );
+        }
 
         // Scale back up from 0 -> recreates sealed memfd cleanly.
         const secondResp = await waitForJson(
@@ -924,11 +928,13 @@ if (process.platform === 'linux') {
           stderrRef,
         );
         assert.deepEqual(secondResp, raw, 'scale-up from zero response must match raw');
-        assert.equal(
-          workerHasSealedMemfdMap(proc.pid),
-          true,
-          'scaled-up worker must map fresh sealed memfd:workerlet-source',
-        );
+        if (process.platform === 'linux') {
+          assert.equal(
+            workerHasSealedMemfdMap(proc.pid),
+            true,
+            'scaled-up worker must map fresh sealed memfd:workerlet-source',
+          );
+        }
 
         // Live tamper of bundle.cache.qjsb (with recomputed SHA-256) while Host
         // is running -> after idle eviction, next scale-up rejects the forged
@@ -936,7 +942,10 @@ if (process.platform === 'linux') {
         // verified bundle.bin raw source (works identically under root or non-root).
         const idleDeadline2 = Date.now() + 10000;
         while (Date.now() < idleDeadline2) {
-          if (listWorkerPids(proc.pid).length === 0 && hostSealedMemfdCount(proc.pid) === 0) {
+          if (
+            listWorkerPids(proc.pid).length === 0 &&
+            (process.platform !== 'linux' || hostSealedMemfdCount(proc.pid) === 0)
+          ) {
             break;
           }
           await new Promise((r) => setTimeout(r, 100));
@@ -964,23 +973,24 @@ if (process.platform === 'linux') {
           raw,
           'live-forged sidecar on scale-up must fall back cleanly to verified bundle.bin',
         );
-        assert.equal(
-          workerHasSealedMemfdMap(proc.pid),
-          false,
-          'live-forged sidecar must NOT load via sealed memfd bytecode path',
-        );
+        if (process.platform === 'linux') {
+          assert.equal(
+            workerHasSealedMemfdMap(proc.pid),
+            false,
+            'live-forged sidecar must NOT load via sealed memfd bytecode path',
+          );
+        }
       } finally {
-        proc.kill('SIGTERM');
-        await new Promise((r) => proc.once('exit', r));
+        await stopManaged(proc);
       }
     }
 
     // 5. NEW-P1-1: shared-generation v3 (identical >= 4 KiB content to v1) must
     //    adopt the committed generation's canonical sourceName from artifact.json
     //    and preserve bundle.cache.qjsb inode across shared deploy + idempotent redeploy.
-    if (process.platform === 'linux') {
+    {
       const v3Dir = path.join(appsRoot, 'cacheapp', 'v3');
-      fs.mkdirSync(v3Dir, { recursive: true });
+      secureOwnerOnlyDir(v3Dir);
       fs.writeFileSync(path.join(v3Dir, 'index.mjs'), APP_SOURCE, 'utf8');
       fs.writeFileSync(
         path.join(v3Dir, 'workerlet.json'),
@@ -1035,11 +1045,13 @@ if (process.platform === 'linux') {
           stderrRef,
         );
         assert.deepEqual(sharedResp, raw, 'shared-generation v3 response must match raw');
-        assert.equal(
-          workerHasSealedMemfdMap(proc.pid),
-          true,
-          'shared-generation v3 worker must map sealed memfd:workerlet-source',
-        );
+        if (process.platform === 'linux') {
+          assert.equal(
+            workerHasSealedMemfdMap(proc.pid),
+            true,
+            'shared-generation v3 worker must map sealed memfd:workerlet-source',
+          );
+        }
 
         // Idempotent redeploy of v3 must also preserve bundle.cache.qjsb inode & canonical name.
         await waitDeployActive('v3');
@@ -1058,11 +1070,11 @@ if (process.platform === 'linux') {
           'sidecar stored sourceName must remain canonical v1 across shared + idempotent deploys',
         );
       } finally {
-        proc.kill('SIGTERM');
-        await new Promise((r) => proc.once('exit', r));
+        await stopManaged(proc);
       }
     }
   } finally {
+    if (externalRunRoot) fs.rmSync(externalRunRoot, { recursive: true, force: true });
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 }

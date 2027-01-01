@@ -297,7 +297,8 @@ void AdminService::accept_loop() {
             active_fd_ = fd;
         }
         std::string ignored;
-        (void)serve_accepted_admin_http_connection(fd, options_.http, backend_, &ignored);
+        (void)serve_accepted_admin_http_connection(fd, options_.http, backend_, &ignored,
+                                                   stop_pipe_[0]);
         {
             // Clear the active fd under the same lock request_stop uses,
             // THEN close: a concurrent stop either sees the live fd (and

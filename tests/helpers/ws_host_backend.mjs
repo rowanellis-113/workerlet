@@ -2,14 +2,22 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import http from 'node:http';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import {
+  getFreeTcpPort,
+  prepareShortRunRoot,
+  secureOwnerOnlyDir,
+  unixAdminRequest,
+  waitForReadyLine,
+  waitForUnixAdminReady,
+} from './managed_process_tree.mjs';
 
 const parentControls = new WeakMap();
 const stopRequests = new WeakMap();
 const childClosures = new WeakMap();
+const childCleanupDirs = new WeakMap();
 
 // Preserve the scenario failure when cleanup also fails. Both errors remain
 // inspectable, and a cleanup failure still fails an otherwise healthy scenario.
@@ -34,85 +42,18 @@ export async function withCleanup(operation, cleanup) {
 }
 
 async function admin(socketPath, target, body, method = body ? 'POST' : 'GET') {
-  return new Promise((resolve, reject) => {
-    const fail = (error) => {
-      const failure = new Error(`admin ${method} ${target}: ${error.message}`, { cause: error });
-      if (error.code !== undefined) failure.code = error.code;
-      failure.adminRequest = { method, target };
-      reject(failure);
-    };
-    const request = http.request(
-      {
-        socketPath,
-        path: target,
-        method,
-        headers: body ? { 'content-type': 'application/json' } : {},
-      },
-      (response) => {
-        const chunks = [];
-        response.on('data', (c) => chunks.push(c));
-        response.once('error', fail);
-        response.on('end', () => {
-          try {
-            const text = Buffer.concat(chunks).toString();
-            resolve({
-              status: response.statusCode,
-              text,
-              ...(target === '/metrics' ? {} : { json: JSON.parse(text) }),
-            });
-          } catch (error) {
-            fail(error);
-          }
-        });
-      },
-    );
-    request.on('error', fail);
-    request.end(body ? JSON.stringify(body) : undefined);
-    request.setTimeout(5000, () => request.destroy(new Error(`admin request deadline: ${target}`)));
-  });
+  const response = await unixAdminRequest(socketPath, target, body, method);
+  return {
+    status: response.status,
+    text: response.text,
+    ...(target === '/metrics' ? {} : { json: response.json }),
+  };
 }
 // bind() publishes the pathname before listen() accepts connections. Probe
 // only this startup condition under the original absolute deadline; deployment
 // and operation requests below remain one-shot, including ECONNREFUSED.
 async function waitForAdminListener(child, socketPath, deadline, stderr) {
-  for (;;) {
-    assert.ok(
-      Date.now() < deadline && child.exitCode === null && child.signalCode === null,
-      `admin startup: ${stderr()}`,
-    );
-    try {
-      await new Promise((resolve, reject) => {
-        const socket = net.createConnection({ path: socketPath });
-        let settled = false;
-        const finish = (error) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          child.removeListener('exit', exited);
-          child.removeListener('error', failed);
-          socket.destroy();
-          if (error) reject(error);
-          else resolve();
-        };
-        const exited = () => finish(new Error(`admin startup: host exited: ${stderr()}`));
-        const failed = (error) =>
-          finish(new Error('admin startup: host spawn failed', { cause: error }));
-        const timer = setTimeout(
-          () => finish(new Error('admin listener startup deadline')),
-          Math.max(1, deadline - Date.now()),
-        );
-        socket.once('connect', () => finish());
-        socket.once('error', finish);
-        child.once('exit', exited);
-        child.once('error', failed);
-        if (child.exitCode !== null || child.signalCode !== null) exited();
-      });
-      return;
-    } catch (error) {
-      if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error;
-      await delay(Math.min(25, Math.max(0, deadline - Date.now())));
-    }
-  }
+  await waitForUnixAdminReady(child, socketPath, deadline, stderr);
 }
 function processStart(pid) {
   const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
@@ -218,6 +159,11 @@ export async function startWorkerlet(
     return Object.keys(out).length ? out : undefined;
   };
   const v2Recovery = buildV2Recovery();
+  const isDiagnosticFakeHost =
+    worker === 'unused-worker' || path.basename(host).startsWith('fake-');
+  const useManagedPipeControl =
+    mode === 'managed' && !isDiagnosticFakeHost && process.platform !== 'linux';
+  let externalRunRoot = null;
   let args;
   if (mode !== 'managed') {
     const localDir = fs.mkdtempSync(path.join(dir, 'local-'));
@@ -295,17 +241,38 @@ export async function startWorkerlet(
       '3',
     ];
   } else {
-    // Let the actual Host own the kernel-selected endpoint for its entire
-    // lifetime. bind(0)/close in this driver leaves a real TOCTOU window.
-    port = 0;
-    const applicationsRoot = path.join(dir, 'apps'),
-      stateRoot = path.join(dir, 'state'),
-      runRoot = path.join(dir, 'run'),
-      secrets = path.join(dir, 'secrets');
-    for (const root of [applicationsRoot, stateRoot, runRoot, path.join(secrets, 'orders')])
-      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    // On Linux and diagnostic fake hosts, keep port 0 so Linux discovers the
+    // kernel-bound port from /proc/<pid>/net/tcp and fake diagnostic hosts emit
+    // workerlet-ready-v1 on fd 3. On macOS and Windows with real workerlet,
+    // bind an ephemeral loopback port and use --ready-fd 3 --stop-fd 4.
+    port = useManagedPipeControl ? await getFreeTcpPort() : 0;
+    const realDir = isDiagnosticFakeHost ? dir : fs.realpathSync(dir);
+    const applicationsRoot = path.join(realDir, 'apps'),
+      stateRoot = path.join(realDir, 'state'),
+      secrets = path.join(realDir, 'secrets');
+    if (isDiagnosticFakeHost) {
+      socketPath = path.join(realDir, 'run', 'admin.sock');
+      secureOwnerOnlyDir(path.dirname(socketPath));
+    } else {
+      const shortRun = prepareShortRunRoot(realDir, 'wl-ws-');
+      externalRunRoot = shortRun.externalRunRoot;
+      socketPath = shortRun.socketPath;
+    }
+    for (const root of [
+      realDir,
+      applicationsRoot,
+      path.join(applicationsRoot, 'orders'),
+      stateRoot,
+      secrets,
+      path.join(secrets, 'orders'),
+    ]) {
+      secureOwnerOnlyDir(root);
+    }
+    if (options.bindingsRoot) {
+      secureOwnerOnlyDir(options.bindingsRoot);
+    }
     const version = path.join(applicationsRoot, 'orders', 'v1');
-    fs.mkdirSync(version, { recursive: true, mode: 0o700 });
+    secureOwnerOnlyDir(version);
     fs.copyFileSync(bundle, path.join(version, 'bundle.mjs'));
     fs.writeFileSync(
       path.join(version, 'workerlet.json'),
@@ -320,8 +287,7 @@ export async function startWorkerlet(
           : {}),
       }),
     );
-    socketPath = path.join(runRoot, 'admin.sock');
-    const config = path.join(dir, 'host.json');
+    const config = path.join(realDir, 'host.json');
     fs.writeFileSync(
       config,
       JSON.stringify({
@@ -330,7 +296,7 @@ export async function startWorkerlet(
           applications: applicationsRoot,
           state: stateRoot,
           secrets: path.join(secrets, '{application}'),
-          ...(options.bindingsRoot ? { bindings: options.bindingsRoot } : {}),
+          ...(options.bindingsRoot ? { bindings: fs.realpathSync(options.bindingsRoot) } : {}),
         },
         admin: { unix: socketPath },
         permissions: {
@@ -361,13 +327,14 @@ export async function startWorkerlet(
       }),
     );
     args = ['--mode', 'managed', '--host-config', config, '--worker', worker];
+    if (useManagedPipeControl) args.push('--ready-fd', '3', '--stop-fd', '4');
   }
   if (mode !== 'managed') args.push('--stop-fd', '4');
+  const usesStopFd = mode !== 'managed' || useManagedPipeControl;
   const child = spawn(host, args, {
-    stdio:
-      mode === 'managed'
-        ? ['ignore', 'pipe', 'pipe', 'pipe']
-        : ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
+    stdio: usesStopFd
+      ? ['ignore', 'pipe', 'pipe', 'pipe', 'pipe']
+      : ['ignore', 'pipe', 'pipe', 'pipe'],
     env:
       mode !== 'managed'
         ? {
@@ -378,7 +345,8 @@ export async function startWorkerlet(
         : { ...process.env, ...options.env },
   });
   childClosures.set(child, new Promise((resolve) => child.once('close', resolve)));
-  if (mode !== 'managed') {
+  if (externalRunRoot) childCleanupDirs.set(child, externalRunRoot);
+  if (usesStopFd) {
     const control = { stream: child.stdio[4], error: null };
     control.stream.on('error', (error) => {
       control.error = error;
@@ -392,6 +360,10 @@ export async function startWorkerlet(
     if (mode === 'managed') {
       const deadline = Date.now() + 20000;
       const start = process.platform === 'linux' ? processStart(child.pid) : null;
+      if (useManagedPipeControl) {
+        const readySignal = await waitForReadyLine(child, deadline, () => stderr);
+        assert.equal(readySignal, '1', `unexpected managed ready signal: ${readySignal}`);
+      }
       await waitForAdminListener(child, socketPath, deadline, () => stderr);
       const deploy = await admin(socketPath, '/v1/deploy', { app: 'orders', version: 'v1' });
       assert.equal(deploy.status, 202, JSON.stringify(deploy.json));
@@ -406,7 +378,9 @@ export async function startWorkerlet(
         assert.ok(Date.now() < deadline, `deploy deadline: ${stderr}`);
         await delay(25);
       }
-      port = await managedListenerPort(child, start, deadline, () => stderr);
+      if (!useManagedPipeControl) {
+        port = await managedListenerPort(child, start, deadline, () => stderr);
+      }
     } else {
       const line = await new Promise((resolve, reject) => {
         let buffer = '';
@@ -502,6 +476,15 @@ async function stopOnce(child) {
   ]);
   clearTimeout(timer);
   await exited;
+  const externalRunRoot = childCleanupDirs.get(child);
+  if (externalRunRoot) {
+    childCleanupDirs.delete(child);
+    try {
+      fs.rmSync(externalRunRoot, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of short run directory.
+    }
+  }
   if (control?.error && child.exitCode !== 0)
     throw new Error('parent stop control failed', { cause: control.error });
   return { code: child.exitCode, signal: child.signalCode, forced };

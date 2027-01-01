@@ -86,19 +86,35 @@ std::string http_error_body(const char* message) {
 }
 
 // Waits up to timeout_ms for the fd to become writable or readable.
-// Returns 1 on ready, 0 on timeout, -1 on error (EINTR retried).
-int wait_fd(int fd, short events, std::uint32_t timeout_ms) {
-    workerlet_pollfd descriptor = {};
-    descriptor.fd = fd;
-    descriptor.events = events;
+// Returns 1 on ready, 0 on timeout, -1 on error (or peer hangup during
+// POLLOUT), -2 if stop_fd became readable (EINTR retried).
+int wait_fd(int fd, short events, std::uint32_t timeout_ms, int stop_fd = -1) {
+    workerlet_pollfd descriptors[2] = {};
+    descriptors[0].fd = fd;
+    descriptors[0].events = events;
+    std::size_t count = 1;
+    if (stop_fd >= 0) {
+        descriptors[1].fd = stop_fd;
+        descriptors[1].events = POLLIN;
+        count = 2;
+    }
     // poll() takes a signed int timeout while the public Admin options use
     // uint32_t. Saturate rather than wrapping large, valid option values into
     // a negative timeout (which poll interprets as "wait forever").
     const int poll_timeout = poll_timeout_ms(timeout_ms);
     for (;;) {
-        const int result = workerlet::win32::workerlet_poll(&descriptor, 1, poll_timeout);
-        if (result >= 0) {
-            return result;
+        const int result = workerlet::win32::workerlet_poll(descriptors, count, poll_timeout);
+        if (result == 0) {
+            return 0;
+        }
+        if (result > 0) {
+            if (count == 2 && (descriptors[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+                return -2;
+            }
+            if ((events & POLLOUT) != 0 && (descriptors[0].revents & (POLLERR | POLLNVAL)) != 0) {
+                return -1;
+            }
+            return 1;
         }
         if (errno != EINTR) {
             return -1;
@@ -110,7 +126,8 @@ int wait_fd(int fd, short events, std::uint32_t timeout_ms) {
 // is sent or the connection fails (static redacted error). The deadline is
 // computed once for the whole response, so partial writes cannot stretch
 // the budget.
-bool write_all_bounded(int fd, const std::string& bytes, std::uint32_t timeout_ms) {
+bool write_all_bounded(int fd, const std::string& bytes, std::uint32_t timeout_ms,
+                       int stop_fd = -1) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     std::size_t offset = 0;
     while (offset < bytes.size()) {
@@ -121,8 +138,8 @@ bool write_all_bounded(int fd, const std::string& bytes, std::uint32_t timeout_m
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
         if (wait_fd(fd, POLLOUT,
-                    static_cast<std::uint32_t>(std::max<std::int64_t>(1, remaining.count()))) <=
-            0) {
+                    static_cast<std::uint32_t>(std::max<std::int64_t>(1, remaining.count())),
+                    stop_fd) <= 0) {
             return false;
         }
 #if defined(MSG_NOSIGNAL)
@@ -147,16 +164,33 @@ bool write_all_bounded(int fd, const std::string& bytes, std::uint32_t timeout_m
         }
         offset += static_cast<std::size_t>(count);
     }
+#if defined(_WIN32)
+    // Winsock AF_UNIX accepts a single small send() into AFD even after the
+    // peer closed before reading, and immediately surfaces the closed-peer
+    // failure as POLLERR (whereas a half-closed shutdown(SD_SEND) peer or a
+    // peer that read the response before closing reports POLLHUP without
+    // POLLERR).
+    if (!bytes.empty()) {
+        workerlet_pollfd check = {};
+        check.fd = fd;
+        check.events = POLLOUT;
+        if (workerlet::win32::workerlet_poll(&check, 1, 0) > 0 &&
+            (check.revents & (POLLERR | POLLNVAL)) != 0) {
+            return false;
+        }
+    }
+#endif
     return true;
 }
 
 // Reads until readable data arrives or the absolute deadline expires.
 // Returns the number of bytes read (>0), 0 on EOF, -1 on timeout, -2 on
-// error. The deadline is computed ONCE per phase by the caller: EINTR,
-// short reads and a continuous slow drip of bytes all consume the same
+// error or stop_fd wake. The deadline is computed ONCE per phase by the caller:
+// EINTR, short reads and a continuous slow drip of bytes all consume the same
 // budget, so a Slowloris cannot reset the deadline byte by byte.
 ssize_t read_until_deadline(int fd, char* buffer, std::size_t capacity,
-                            const std::chrono::steady_clock::time_point& deadline) {
+                            const std::chrono::steady_clock::time_point& deadline,
+                            int stop_fd = -1) {
     for (;;) {
         const auto now = std::chrono::steady_clock::now();
         if (now >= deadline) {
@@ -165,12 +199,13 @@ ssize_t read_until_deadline(int fd, char* buffer, std::size_t capacity,
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
         const int ready = wait_fd(
-            fd, POLLIN, static_cast<std::uint32_t>(std::max<std::int64_t>(1, remaining.count())));
+            fd, POLLIN, static_cast<std::uint32_t>(std::max<std::int64_t>(1, remaining.count())),
+            stop_fd);
         if (ready == 0) {
             return -1; // deadline
         }
         if (ready < 0) {
-            return -2; // poll error
+            return -2; // poll error or stop wake
         }
         const ssize_t count = workerlet::win32::read_fd(fd, buffer, capacity);
         if (count < 0 && errno == EINTR) {
@@ -186,16 +221,16 @@ ssize_t read_until_deadline(int fd, char* buffer, std::size_t capacity,
 // Sends the static 403 for an unauthorized peer that may have sent
 // nothing at all. The accepted fd stays caller-owned; the wrapper that
 // accepted it is responsible for closing.
-void reject_unauthorized(int fd, const AdminHttpOptions& options) {
+void reject_unauthorized(int fd, const AdminHttpOptions& options, int stop_fd = -1) {
     const std::string response =
         http_response_text(403, "Forbidden", "application/json", http_error_body("forbidden"));
-    (void)write_all_bounded(fd, response, options.write_timeout_ms);
+    (void)write_all_bounded(fd, response, options.write_timeout_ms, stop_fd);
 }
 
 } // namespace
 
 bool serve_accepted_admin_http_connection(int fd, const AdminHttpOptions& options,
-                                          AdminBackend* backend, std::string* error) {
+                                          AdminBackend* backend, std::string* error, int stop_fd) {
     // The accepted connection is served; the caller owns its lifecycle
     // around this call.
     if (!prepare_no_sigpipe(fd)) {
@@ -222,7 +257,7 @@ bool serve_accepted_admin_http_connection(int fd, const AdminHttpOptions& option
             options.api.log->log(LogLane::kControl,
                                  {.event = log_events::kAdminAuth, .result = "forbidden"});
         }
-        reject_unauthorized(fd, options);
+        reject_unauthorized(fd, options, stop_fd);
         if (error != nullptr) {
             error->clear();
         }
@@ -246,7 +281,7 @@ bool serve_accepted_admin_http_connection(int fd, const AdminHttpOptions& option
     const auto respond_and_close = [&](unsigned status, const char* reason, const char* message) {
         const std::string response =
             http_response_text(status, reason, "application/json", http_error_body(message));
-        (void)write_all_bounded(fd, response, options.write_timeout_ms);
+        (void)write_all_bounded(fd, response, options.write_timeout_ms, stop_fd);
         if (error != nullptr) {
             error->clear();
         }
@@ -312,8 +347,8 @@ bool serve_accepted_admin_http_connection(int fd, const AdminHttpOptions& option
                                                       "request header too large");
         }
         const auto writable = pending.prepare(std::min<std::size_t>(4096, room));
-        const ssize_t count =
-            read_until_deadline(fd, static_cast<char*>(writable.data()), writable.size(), deadline);
+        const ssize_t count = read_until_deadline(fd, static_cast<char*>(writable.data()),
+                                                  writable.size(), deadline, stop_fd);
         if (count == -1) {
             return respond_and_close(408, "Request Timeout", "request timeout");
         }
@@ -352,7 +387,7 @@ bool serve_accepted_admin_http_connection(int fd, const AdminHttpOptions& option
                                         : std::string_view(reason_sv.data(), reason_sv.size());
     const std::string response_text =
         http_response_text(response.status, reason, response.content_type, response.body);
-    const bool written = write_all_bounded(fd, response_text, options.write_timeout_ms);
+    const bool written = write_all_bounded(fd, response_text, options.write_timeout_ms, stop_fd);
     if (!written) {
         if (error != nullptr) {
             *error = "cannot write admin response";
@@ -397,6 +432,17 @@ bool serve_one_admin_http_connection(int listener_fd, const AdminHttpOptions& op
         return false;
     }
     const bool served = serve_accepted_admin_http_connection(fd, options, backend, error);
+#if defined(_WIN32)
+    if (served) {
+        // Half-close write side before closing so Winsock AF_UNIX flushes the
+        // buffered HTTP response to the peer instead of aborting on unread
+        // client bytes.
+        const SOCKET sock = static_cast<SOCKET>(_get_osfhandle(fd));
+        if (sock != INVALID_SOCKET) {
+            (void)shutdown(sock, SD_SEND);
+        }
+    }
+#endif
     // The wrapper owns the accepted fd: close it exactly once, whether
     // the connection was served or rejected early.
     close(fd);

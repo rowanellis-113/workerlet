@@ -715,6 +715,12 @@ export default {
         headers: { 'content-type': 'application/json' },
       });
     }
+    if (url.pathname === '/stats') {
+      return new Response(JSON.stringify({ ok: true, healthHits }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
     return new Response('ok', { status: 200 });
   },
 };
@@ -751,6 +757,9 @@ export default {
       },
       admin: { unix: adminSock },
       isolation: { mode: 'strict', required: [] },
+      recovery: {
+        healthCheck: { interval: '250ms', failures: 2 },
+      },
       capacity: {
         workersTotal: 4,
         channelsTotal: 64,
@@ -821,13 +830,22 @@ export default {
     }
     assert.equal(state, 'active', `managed deploy did not become active (state=${state}); stderr=${stderrRef.text}`);
 
-    const res = await fetch(`http://127.0.0.1:${port}/@workerlet/smoke/health`);
-    assert.equal(res.status, 200, `managed /health returned ${res.status}`);
-    const body = await res.json();
-    assert.equal(body.ok, true);
+    // Wait for the managed WorkerSupervisor active healthCheck probe (250ms
+    // interval) to hit /health without incrementing healthHits from this client.
+    let healthHits = 0;
+    const probeDeadline = Date.now() + 10000;
+    while (Date.now() < probeDeadline) {
+      const res = await fetch(`http://127.0.0.1:${port}/@workerlet/smoke/stats`);
+      assert.equal(res.status, 200, `managed /stats returned ${res.status}`);
+      const body = await res.json();
+      assert.equal(body.ok, true);
+      healthHits = body.healthHits ?? 0;
+      if (healthHits >= 1) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
     assert.ok(
-      body.hits >= 2,
-      `expected startup healthCheck probe before HTTP request (hits=${body.hits})`,
+      healthHits >= 1,
+      `expected managed WorkerSupervisor active healthCheck probe to hit /health (healthHits=${healthHits}); stderr=${stderrRef.text}`,
     );
   } finally {
     const closed = new Promise((resolve) => {

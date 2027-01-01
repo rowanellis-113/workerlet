@@ -874,6 +874,9 @@ bool WorkerRuntime::fs_path(JSContext* ctx, int argc, JSValueConst* argv, std::s
     {
         std::string normalized;
         if (!normalize_windows_fs_path(*path, &normalized)) {
+            g_worker->emit_audit(WORKERLET_AUDIT_STAGE_OPERATION, WORKERLET_AUDIT_DENY,
+                                 g_worker->active_request_id(), 0, "workerlet:fs", "read", "path",
+                                 "<invalid>");
             JS_ThrowRangeError(ctx, "invalid filesystem path");
             return false;
         }

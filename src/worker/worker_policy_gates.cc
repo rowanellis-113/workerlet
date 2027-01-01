@@ -95,13 +95,10 @@ bool normalize_windows_fs_path(const std::string& input, std::string* normalized
         const std::size_t end = input.find_first_of("/\\", start);
         const std::size_t component_end = end == std::string::npos ? input.size() : end;
         const std::string component = input.substr(start, component_end - start);
-        if (component.empty() || component == ".") {
-            // Repeated separators normalize away.
-        } else if (component == "..") {
-            if (components.empty()) {
-                return false;
-            }
-            components.pop_back();
+        if (component.empty()) {
+            // Repeated or trailing separators normalize away for drive roots.
+        } else if (component == "." || component == "..") {
+            return false;
         } else {
             components.push_back(component);
         }

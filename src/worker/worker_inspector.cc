@@ -1328,7 +1328,9 @@ struct WorkerInspector::Impl {
 
 WorkerInspector::WorkerInspector(WorkerRuntime* owner)
     : owner_(owner), impl_(), enabled_(false), shutdown_prepared_(false),
-      in_interrupt_ipc_poll_(false), user_terminate_requested_(false), paused_count_(0) {}
+      in_interrupt_ipc_poll_(false), user_terminate_requested_(false), paused_count_(0) {
+    (void)owner_;
+}
 
 WorkerInspector::~WorkerInspector() { teardown_sessions(); }
 
@@ -1507,7 +1509,9 @@ struct WorkerInspector::Impl {};
 
 WorkerInspector::WorkerInspector(WorkerRuntime* owner)
     : owner_(owner), impl_(), enabled_(false), shutdown_prepared_(false),
-      in_interrupt_ipc_poll_(false), user_terminate_requested_(false), paused_count_(0) {}
+      in_interrupt_ipc_poll_(false), user_terminate_requested_(false), paused_count_(0) {
+    (void)owner_;
+}
 
 WorkerInspector::~WorkerInspector() = default;
 

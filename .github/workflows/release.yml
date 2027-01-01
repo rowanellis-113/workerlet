@@ -215,9 +215,9 @@ jobs:
               cmake --build build-musl --target package
               cp /opt/openssl35/share/workerlet-provider-openssl.json build-musl/workerlet-provider-openssl.json
               cp /opt/openssl35/share/workerlet-provider-cares.json build-musl/workerlet-provider-cares.json
-              echo "== native package and SDK smoke"
+              echo "== native package, SDK, and core runtime/sandbox smoke"
               ctest --test-dir build-musl --no-tests=error --output-on-failure \
-                -R "^(package_platform_naming|release_package_architecture_controls|release_package_provider_controls|worker_package_contents|worker_package_metadata_controls|worker_package_smoke)$"
+                -R "^(package_platform_naming|release_package_architecture_controls|release_package_provider_controls|worker_package_contents|worker_package_metadata_controls|worker_package_smoke|quickjs_turbo_integration|test262_es2022_es2025_gate|worker_sandbox_enforcement|embedded_worker_strict_sandbox|worker_nodejs_compat_contract)$"
             ' 2>&1 | tee /tmp/musl-build.log; then
             tail -8 /tmp/musl-build.log | while IFS= read -r line; do
               echo "::error::${line}"
@@ -347,9 +347,9 @@ jobs:
               cmake --build build-manylinux --target package
               cp /opt/openssl35/share/workerlet-provider-openssl.json build-manylinux/workerlet-provider-openssl.json
               cp /opt/openssl35/share/workerlet-provider-cares.json build-manylinux/workerlet-provider-cares.json
-              echo "== native package and SDK smoke"
+              echo "== native package, SDK, and core runtime/sandbox smoke"
               ctest --test-dir build-manylinux --no-tests=error --output-on-failure \
-                -R "^(package_platform_naming|release_package_architecture_controls|release_package_provider_controls|worker_package_contents|worker_package_metadata_controls|worker_package_smoke)$"
+                -R "^(package_platform_naming|release_package_architecture_controls|release_package_provider_controls|worker_package_contents|worker_package_metadata_controls|worker_package_smoke|quickjs_turbo_integration|test262_es2022_es2025_gate|worker_sandbox_enforcement|embedded_worker_strict_sandbox|worker_nodejs_compat_contract)$"
             ' 2>&1 | tee /tmp/manylinux-build.log; then
             tail -12 /tmp/manylinux-build.log | while IFS= read -r line; do
               echo "::error::${line}"
@@ -547,7 +547,7 @@ jobs:
             exit 1
           fi
           ctest --test-dir build --no-tests=error --output-on-failure \
-            -R '^(package_platform_naming|release_package_architecture_controls|release_package_provider_controls|worker_package_contents|worker_package_metadata_controls|worker_package_smoke)$'
+            -R '^(package_platform_naming|release_package_architecture_controls|release_package_provider_controls|worker_package_contents|worker_package_metadata_controls|worker_package_smoke|quickjs_turbo_integration|test262_es2022_es2025_gate|worker_sandbox_enforcement|embedded_worker_strict_sandbox|worker_nodejs_compat_contract)$'
           ls -la build/workerlet-*
 
       - name: Build locked OpenSSL 3.5.10 and c-ares 1.34.9 for Windows Release
@@ -674,7 +674,7 @@ jobs:
           cmake --build build --target package
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir build --no-tests=error --output-on-failure `
-            -R '^(package_platform_naming|release_package_architecture_controls|release_package_provider_controls|worker_package_contents|worker_package_metadata_controls|worker_package_smoke)$'
+            -R '^(package_platform_naming|release_package_architecture_controls|release_package_provider_controls|worker_package_contents|worker_package_metadata_controls|worker_package_smoke|quickjs_turbo_integration|test262_es2022_es2025_gate|worker_sandbox_enforcement|embedded_worker_strict_sandbox|worker_nodejs_compat_contract)$'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem build/workerlet-*
 

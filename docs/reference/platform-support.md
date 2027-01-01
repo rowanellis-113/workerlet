@@ -1,7 +1,7 @@
 # Platform Support Overview
 
 Linux, macOS and Windows support embedded workers, the local Host and
-the managed Host in workerlet 0.7.3. All three support strict mode.
+the managed Host in workerlet 0.7.4. All three support strict mode.
 The OS determines which controls enforce it and how memory is measured.
 
 [Deploy a version](../guides/deploy-managed.md) · [Install a package](../guides/install-packages.md)

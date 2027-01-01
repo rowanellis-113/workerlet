@@ -985,6 +985,73 @@ export const rules = [
       return [rsLocked, rsChunk, wsLocked, chunks.join(''), byobOk, dupErr, fakeErr, symIgnored];
     },
   },
+  {
+    id: 'STR-03',
+    family: 'Streams',
+    name: 'MessagePort.postMessage transfers branded streams and structuredClone transfers MessagePort atomically',
+    standard: 'https://streams.spec.whatwg.org/#transferable-streams',
+    expected: [true, 'via-port', true, 'port-write', 'via-cloned-port', 'DataCloneError', false],
+    async observe() {
+      const ch = new MessageChannel();
+      const rs = new ReadableStream({
+        start(c) {
+          c.enqueue('via-port');
+          c.close();
+        },
+      });
+      const chunks = [];
+      const ws = new WritableStream({
+        write(v) {
+          chunks.push(v);
+        },
+      });
+      const received = new Promise((resolve) => {
+        ch.port2.onmessage = (ev) => resolve(ev.data);
+      });
+      ch.port1.postMessage({ rs, ws }, [rs, ws]);
+      const rsLocked = rs.locked;
+      const wsLocked = ws.locked;
+      const payload = await received;
+      const gotChunk = (await payload.rs.getReader().read()).value;
+      const writer = payload.ws.getWriter();
+      await writer.write('port-write');
+      await writer.close();
+      ch.port1.close();
+      ch.port2.close();
+
+      const ch2 = new MessageChannel();
+      const clonedPort = structuredClone(ch2.port2, { transfer: [ch2.port2] });
+      const portMsg = new Promise((resolve) => {
+        clonedPort.onmessage = (ev) => resolve(ev.data);
+      });
+      ch2.port1.postMessage('via-cloned-port');
+      const gotPortMsg = await portMsg;
+      ch2.port1.close();
+      clonedPort.close();
+
+      // Atomic validation: invalid second transfer target must leave first stream unlocked.
+      const untouched = new ReadableStream({
+        start(c) {
+          c.close();
+        },
+      });
+      const ch3 = new MessageChannel();
+      const atomicErr = caught(() => ch3.port1.postMessage({ untouched }, [untouched, ch3.port1]));
+      const untouchedLocked = untouched.locked;
+      ch3.port1.close();
+      ch3.port2.close();
+
+      return [
+        rsLocked,
+        gotChunk,
+        wsLocked,
+        chunks.join(''),
+        gotPortMsg,
+        atomicErr,
+        untouchedLocked,
+      ];
+    },
+  },
 ];
 
 export function pathsFor(rule) {

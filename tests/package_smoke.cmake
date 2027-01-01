@@ -589,7 +589,7 @@ const proc = spawn(
     '--app-dir',
     appDir,
     '--strict-sandbox',
-    'off',
+    'on',
     '--listen',
     `127.0.0.1:${httpPort}`,
   ],
@@ -651,6 +651,231 @@ try {
     if(NOT tls_probe_result EQUAL 0)
         message(FATAL_ERROR "packaged Host OS TLS trust store smoke failed "
             "(exit=${tls_probe_result}):\n${tls_probe_out}\n${tls_probe_err}")
+    endif()
+    file(WRITE "${WORKERLET_WORK_DIR}/smoke_managed_probe.mjs" [==[
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const args = new Map();
+for (let i = 2; i < process.argv.length; i += 2) {
+  args.set(process.argv[i], process.argv[i + 1]);
+}
+let hostBin = args.get('--host');
+const workerBin = args.get('--worker');
+const helperPath = args.get('--helper');
+assert.ok(hostBin && workerBin && helperPath, 'missing --host/--worker/--helper');
+if (process.platform === 'win32' && !hostBin.endsWith('.exe') && fs.existsSync(`${hostBin}.exe`)) {
+  hostBin = `${hostBin}.exe`;
+}
+
+const {
+  getFreeTcpPort,
+  prepareShortRunRoot,
+  secureOwnerOnlyDir,
+  unixAdminRequest,
+  waitForReadyLine,
+} = await import(pathToFileURL(helperPath).href);
+
+const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wl-pkg-m-')));
+let externalRunRoot = null;
+try {
+  const appsRoot = path.join(tmpRoot, 'apps');
+  const appDir = path.join(appsRoot, 'smoke');
+  const verDir = path.join(appDir, 'v1');
+  const stateRoot = path.join(tmpRoot, 'state');
+  const secretsRoot = path.join(tmpRoot, 'secrets');
+  const shortRun = prepareShortRunRoot(tmpRoot, 'wl-pm-');
+  externalRunRoot = shortRun.externalRunRoot;
+  const adminSock = shortRun.socketPath;
+  for (const d of [
+    tmpRoot,
+    appsRoot,
+    appDir,
+    verDir,
+    stateRoot,
+    secretsRoot,
+    path.join(secretsRoot, 'smoke'),
+  ]) {
+    secureOwnerOnlyDir(d);
+  }
+  fs.writeFileSync(
+    path.join(verDir, 'index.mjs'),
+    `let healthHits = 0;
+export default {
+  fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === '/health') {
+      healthHits += 1;
+      return new Response(JSON.stringify({ ok: true, hits: healthHits }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response('ok', { status: 200 });
+  },
+};
+`,
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(verDir, 'workerlet.json'),
+    JSON.stringify({
+      apiVersion: 'workerlet/app-v4',
+      entry: 'index.mjs',
+      healthCheck: { path: '/health', timeout: '5s' },
+      pool: {
+        minReady: 1,
+        maxWorkers: 2,
+        idleTimeout: '60s',
+        queueRequests: 16,
+        queueTimeout: '5s',
+      },
+      request: { timeout: '10s', maxInflight: 16 },
+    }),
+    'utf8',
+  );
+  const port = await getFreeTcpPort();
+  const hostConfig = path.join(tmpRoot, 'host.json');
+  fs.writeFileSync(
+    hostConfig,
+    JSON.stringify({
+      apiVersion: 'workerlet/host-v3',
+      paths: {
+        applications: appsRoot,
+        state: stateRoot,
+        secrets: path.join(secretsRoot, '{application}'),
+      },
+      admin: { unix: adminSock },
+      isolation: { mode: 'strict', required: [] },
+      capacity: {
+        workersTotal: 4,
+        channelsTotal: 64,
+        maxChannelMessageSize: '1MiB',
+        channelIdleTimeout: '30s',
+      },
+      maximums: {
+        pool: {
+          minReady: 2,
+          maxWorkers: 2,
+          idleTimeout: '10m',
+          queueRequests: 16,
+          queueTimeout: '10s',
+        },
+        request: { timeout: '10s', maxInflight: 16 },
+      },
+      listeners: [
+        {
+          name: 'public',
+          tcp: `127.0.0.1:${port}`,
+          publicOrigin: `http://127.0.0.1:${port}`,
+          routing: { mode: 'path' },
+          limits: { channels: 32, streamIdleTimeout: '30s', writeTimeout: '10s' },
+        },
+      ],
+    }),
+    'utf8',
+  );
+
+  const stderrRef = { text: '' };
+  const proc = spawn(
+    hostBin,
+    [
+      '--mode',
+      'managed',
+      '--host-config',
+      hostConfig,
+      '--worker',
+      workerBin,
+      '--ready-fd',
+      '3',
+      '--stop-fd',
+      '4',
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] },
+  );
+  proc.stdio[4].on('error', () => {});
+  proc.stdout.on('data', (d) => {
+    stderrRef.text += d.toString('utf8');
+  });
+  proc.stderr.on('data', (d) => {
+    stderrRef.text += d.toString('utf8');
+  });
+  try {
+    const readyLine = await waitForReadyLine(proc, Date.now() + 20000, () => stderrRef.text);
+    assert.equal(readyLine, '1', `unexpected managed ready signal: ${readyLine}`);
+
+    const dep = await unixAdminRequest(adminSock, '/v1/deploy', { app: 'smoke', version: 'v1' }, 'POST');
+    assert.equal(dep.status, 202, `managed deploy failed: ${JSON.stringify(dep)}; stderr=${stderrRef.text}`);
+    const opDeadline = Date.now() + 20000;
+    let state = '';
+    while (Date.now() < opDeadline) {
+      const st = await unixAdminRequest(adminSock, `/v1/operations/${dep.body.operationId}`, undefined, 'GET');
+      state = st.body?.state ?? '';
+      if (state === 'active') break;
+      assert.notEqual(state, 'failed', `managed deploy failed: ${JSON.stringify(st.body)}; stderr=${stderrRef.text}`);
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.equal(state, 'active', `managed deploy did not become active (state=${state}); stderr=${stderrRef.text}`);
+
+    const res = await fetch(`http://127.0.0.1:${port}/@workerlet/smoke/health`);
+    assert.equal(res.status, 200, `managed /health returned ${res.status}`);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.ok(
+      body.hits >= 2,
+      `expected startup healthCheck probe before HTTP request (hits=${body.hits})`,
+    );
+  } finally {
+    const closed = new Promise((resolve) => {
+      if (proc.exitCode !== null || proc.signalCode !== null) resolve();
+      else proc.once('close', resolve);
+    });
+    if (proc.exitCode === null && proc.signalCode === null) {
+      proc.stdio[4].end(Buffer.from([1]));
+    }
+    await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 15000))]);
+    if (proc.exitCode === null && proc.signalCode === null) {
+      proc.kill('SIGKILL');
+      await closed;
+    }
+  }
+} finally {
+  const removeRetry = async (target) => {
+    for (let attempt = 1; attempt <= 20; ++attempt) {
+      try {
+        fs.rmSync(target, { recursive: true, force: true });
+        return;
+      } catch (err) {
+        const transient =
+          err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'ENOTEMPTY';
+        if (!transient || attempt === 20) throw err;
+        await new Promise((r) => setTimeout(r, 25 * attempt));
+      }
+    }
+  };
+  await removeRetry(tmpRoot);
+  if (externalRunRoot) {
+    await removeRetry(externalRunRoot);
+  }
+}
+]==])
+    execute_process(
+        COMMAND ${WORKERLET_SMOKE_RUNTIME_ENV} "${WORKERLET_NODE_EXECUTABLE}"
+            "${WORKERLET_WORK_DIR}/smoke_managed_probe.mjs"
+            --host "${WORKERLET_PACKAGE_ROOT}/bin/workerlet"
+            --worker "${WORKERLET_SMOKE_WORKER}"
+            --helper "${WORKERLET_SOURCE_DIR}/tests/helpers/managed_process_tree.mjs"
+        RESULT_VARIABLE managed_probe_result
+        OUTPUT_VARIABLE managed_probe_out
+        ERROR_VARIABLE managed_probe_err
+        TIMEOUT 120)
+    if(NOT managed_probe_result EQUAL 0)
+        message(FATAL_ERROR "packaged Host --mode managed strict-sandbox healthCheck smoke failed "
+            "(exit=${managed_probe_result}):\n${managed_probe_out}\n${managed_probe_err}")
     endif()
 else()
     message(STATUS "package smoke: no workerlet in this build; host step "

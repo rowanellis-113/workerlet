@@ -9,7 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
+#include "common/host_thread.h"
 
 namespace workerlet::host {
 
@@ -53,7 +53,7 @@ class QuarantineDispatcher {
     std::deque<std::weak_ptr<QuarantineRequest>> pending_;
     bool stopping_ = false;
     std::once_flag stop_once_;
-    std::thread thread_;
+    workerlet::HostThread thread_;
 };
 } // namespace workerlet::host
 #endif

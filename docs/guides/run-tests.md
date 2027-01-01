@@ -96,7 +96,7 @@ last samples separately to see what remained after the response closed.
 
 ## Node.js compatibility
 
-Use the [v0.7.3 checkout](build-from-source.md#build-v073) with `BUILD_TESTING=ON`. The
+Use the [v0.7.4 checkout](build-from-source.md#build-v074) with `BUILD_TESTING=ON`. The
 commands below assume `build-release` and the repository's locked npm
 dependencies. Use Node.js 24.14.0 to match CI.
 

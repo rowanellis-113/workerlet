@@ -43,7 +43,7 @@
 #include <set>
 #include <string>
 #include <string_view>
-#include <thread>
+#include "common/host_thread.h"
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -1075,7 +1075,7 @@ class ManagedListenerImpl : public std::enable_shared_from_this<ManagedListenerI
     bool stop_posted_ = false;
     bool io_stopped_ = false;
     std::vector<std::function<void()>> stop_callbacks_;
-    std::thread io_thread_;
+    workerlet::HostThread io_thread_;
     std::once_flag wait_once_;
 };
 
@@ -1769,7 +1769,7 @@ bool ManagedListenerImpl::start(std::string* error) {
         });
 
     io_running_.store(true, std::memory_order_release);
-    io_thread_ = std::thread([self = shared_from_this()] { self->io_loop(); });
+    io_thread_ = workerlet::HostThread([self = shared_from_this()] { self->io_loop(); });
     return true;
 }
 

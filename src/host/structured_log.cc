@@ -14,7 +14,7 @@ using workerlet::json_escape;
 
 StructuredLog::StructuredLog(Sink sink, std::size_t app_capacity, std::size_t control_capacity)
     : sink_(std::move(sink)), app_capacity_(app_capacity), control_capacity_(control_capacity) {
-    writer_ = std::thread([this] { writer_run(); });
+    writer_ = workerlet::HostThread([this] { writer_run(); });
 }
 
 StructuredLog::~StructuredLog() { flush(); }

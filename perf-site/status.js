@@ -431,7 +431,7 @@ window.WORKERLET_SITE_STATUS = {
       "workerlet:utils",
       "workerlet:uuid"
     ],
-    "version": "0.7.3"
+    "version": "0.7.4"
   },
   "schema": 1,
   "stable": {

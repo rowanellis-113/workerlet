@@ -30,7 +30,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
-#include <thread>
+#include "common/host_thread.h"
 #include <utility>
 
 namespace workerlet::host {
@@ -466,7 +466,7 @@ class InspectorServiceImpl : public std::enable_shared_from_this<InspectorServic
             }
         }
         do_accept();
-        io_thread_ = std::thread([this]() { ioc_.run(); });
+        io_thread_ = workerlet::HostThread([this]() { ioc_.run(); });
         return true;
     }
 
@@ -1306,7 +1306,7 @@ class InspectorServiceImpl : public std::enable_shared_from_this<InspectorServic
     net::io_context ioc_;
     tcp::acceptor acceptor_;
     net::steady_timer accept_retry_timer_;
-    std::thread io_thread_;
+    workerlet::HostThread io_thread_;
     std::atomic<bool> stopped_{false};
     std::atomic<std::uint16_t> bound_port_{0};
     bool ready_fd_written_ = false;

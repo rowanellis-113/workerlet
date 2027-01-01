@@ -52,7 +52,7 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <thread>
+#include "common/host_thread.h"
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -954,7 +954,7 @@ class WorkerExecutor {
     std::string log_application_id_;
     std::string log_generation_digest_;
     std::optional<std::chrono::steady_clock::time_point> shutdown_deadline_;
-    std::thread worker_thread_;
+    workerlet::HostThread worker_thread_;
 };
 
 } // namespace workerlet::host

@@ -244,15 +244,20 @@ checks request isolation and resource limits alongside the upstream groups.
 | Mutable defaults | Some listeners and defaults persisted across requests. | [Request-scoped state](../design/runtime/nodejs-compat.md#state-shared-across-requests) includes console counters, process listeners and handler subscriptions. | `events`, `console`, `process`, `diagnostics_channel`, `util` and `perf_hooks` |
 | `process.version` and Web globals | `URLPattern` wrapper omitted `Symbol.toStringTag`. | `process.version` remains `'v22.14.0'` (`process.versions.node === '22.14.0'`) alongside the v24.14.0 test selection. `nodejs_compat` adapts `URLSearchParams`, `URL.prototype`, `URLPattern` (preserving `[Symbol.toStringTag]: 'URLPattern'`), `console`, `Event` and `SubtleCrypto.prototype.decrypt`. | `PROTO-ISO-01`, `url` and `worker_nodejs_compat_contract` |
 
-**Web stream transfer also changes with the flag off.** In the published
-SDK, transferring a readable stream with `structuredClone()` raises
-`DataCloneError`. v0.7.3 supports readable, writable and transform
-streams under the [Streams transfer rules](https://streams.spec.whatwg.org/#rs-transfer)
-(`STR-02` in `tools/check-public-api.mjs`, `43/43` standards and `47/47` design
-checks). `MessagePort.prototype.postMessage` continues to reject stream transfer
-with `DataCloneError`.
-The worker suite checks invalid brands, duplicate endpoints and transfer
-of both ends of a transform. See [stream ownership](../design/runtime/web-platform-core.md#transfer-a-stream).
+**Web stream transfer also changes with the flag off.** In v0.7.2,
+transferring a readable stream with `structuredClone()` raised
+`DataCloneError`. v0.7.3 added `structuredClone()` transfer for readable,
+writable and transform streams under the
+[Streams transfer rules](https://streams.spec.whatwg.org/#rs-transfer)
+(`STR-02` in `tools/check-public-api.mjs`). v0.7.4 unifies
+`MessagePort.prototype.postMessage` and `structuredClone()` on one four-phase
+atomic transfer engine so `MessagePort.prototype.postMessage` transfers
+`ReadableStream`, `WritableStream` and `TransformStream`, and
+`structuredClone()` transfers `MessagePort` (`STR-03` in
+`tools/check-public-api.mjs`, `44/44` standards and `48/48` design checks).
+The worker suite checks invalid brands, duplicate endpoints, atomic rollback,
+immutable `ArrayBuffer` rejection and transfer of both ends of a transform.
+See [stream ownership](../design/runtime/web-platform-core.md#transfer-a-stream).
 
 ## Qualifying public API changes
 
@@ -386,6 +391,26 @@ measure delivery, memory and descriptor cleanup separately.
 [Run the Host checks](../guides/run-tests.md#managed-host) ·
 [Platform requirements](platform-support.md) ·
 [Published build evidence](release-status.md#verify-the-published-build)
+
+### v0.7.4 robustness, sandbox, and stream-transfer contracts
+
+Per [AGENTS.md](../../AGENTS.md) #11, the table below records every observable
+public contract change or defect repair introduced between published `v0.7.3`
+and `v0.7.4`. C ABI v8, FetchRPC v4, Binding RPC v2, and the
+`workerlet/host-v3` / `app-v4` / `binding-v2` schemas remain unchanged.
+
+| ID | Affected contract & design/standard reference | Prior `v0.7.3` behavior | `v0.7.4` candidate behavior | Permanent assertion |
+| --- | --- | --- | --- | --- |
+| `R-01` | Binding request duplicate-ID rejection ([Binding RPC v2](../design/bindings/rpc-v2.md)) | `compile_effective_bindings()` ran `std::binary_search` on an unsorted `std::vector`, causing Debug STL abort or missed duplicate IDs when requests arrived out of order. | Uses `std::unordered_set` for exact O(1) duplicate detection regardless of declaration order. | `host_binding_compile` (unordered duplicate ID regression) |
+| `R-02` | `queueMicrotask` CPU-timeout & `Runtime.terminateExecution` hard-unwind (`WORKERLET-D001`, [HTML Microtasks](https://html.spec.whatwg.org/multipage/webappapis.html#microtask-queuing)) | `js_microtask_job` called `JS_GetException()` before checking `JS_IsHardUnwindActive()`, clearing the one-shot unwind flag and letting microtask loops escape CPU termination. | Returns `JS_EXCEPTION` immediately when `JS_IsHardUnwindActive()` is set before reading the exception. | `worker_p1_platform_contract` & `worker_nodejs_compat_contract` (`queueMicrotask` hard-unwind test) |
+| `R-04` | Windows managed `healthCheck` probes & loopback IPC socketpair ([Host configuration](host-configuration.md)) | `worker_supervisor.cc` gated active `healthCheck` polling behind `#if !defined(_WIN32)` and Win32 loopback `socketpair` leaked handles on `_open_osfhandle` failure without peer verification. | Runs active `healthCheck` probes on Windows and unifies `win32::create_socket_pair` with `SO_EXCLUSIVEADDRUSE`, peer-port verification, and fail-closed handle cleanup. | `host_managed_executable_active_health_recycles_unhealthy`, `worker_package_smoke` (managed `healthCheck`), & `runtime_win32_compat` |
+| `R-05` | Pure Web `console` isolation & unified User Timing timeline ([WHATWG Console](https://console.spec.whatwg.org/), [W3C User Timing L3](https://w3c.github.io/user-timing/)) | Pure Web workers stored `consoleCounts`/`consoleTimers`/`consoleGroupDepth` globally across requests, and loading `node:perf_hooks` split `performance.mark()` storage from Web `performance`. | Scopes pure Web `console` counters/timers/group depth (with bounded nesting) per request and shares one per-request User Timing store across Web and `node:perf_hooks`. | `body_bytes_formdata_and_console`, `scheduler_abort_and_user_timing`, & `worker_nodejs_compat_contract` |
+| `R-08` | Packaged Host outbound `wss://` OS trust store without `SSL_CERT_FILE` ([WebSocket semantics](protocol/websocket-semantics.md)) | Static release OpenSSL builds used non-system `--openssldir` with no OS root-store fallback, causing outbound `wss://` verification to fail when `SSL_CERT_FILE` was unset. | Falls back to OS trust stores (Windows CryptoAPI `ROOT`, macOS `/etc/ssl/cert.pem` + Security.framework, Linux CA bundle paths), uses neutral `--openssldir`, and rejects build-root/runner path leaks in packages. | `host_outbound_channel_dispatcher` & `worker_package_smoke` (`smoke_tls_probe.mjs` + `package_leak_scan.py`) |
+| `R-09` | `WebSocket 101` + `nodejs_compat` generation ownership ([WebSocket semantics](protocol/websocket-semantics.md#close-and-lifetime), [Node.js compatibility](../design/runtime/nodejs-compat.md)) | Per-frame WS tokens changed `generation` and cleared `process.env`, silently invalidating timers, `Immediate`, `AsyncResource`, and env lookups after frame 1. | Resolves connection `origin_generation` for WS tokens and defers `clear_request_env` until connection teardown. | `worker_nodejs_compat_contract` (WS 101 + `nodejs_compat` multi-frame regression) |
+| `R-10` | Windows trusted Ed25519 key TOCTOU & DACL verification ([Host configuration](host-configuration.md)) | Windows `fstat_identity()` used `_fstat64` (`st_ino == 0`, 1s timestamps, no `ChangeTime`, no post-read DACL check), failing open on same-second or weak-ACL tampering. | Uses `GetFileInformationByHandle` (64-bit `FileIndex` + 100ns timestamps), `FileBasicInfo.ChangeTime`, and post-read non-owner write DACL verification. | `host_artifact_safe_read` & `host_trusted_key_store` (Windows tamper/ACL cases) |
+| `R-11` | Windows UTF-16 process spawn, console drain, `.tmp` fail-closed, & RO source section ([Embedding API](embedding-api.md), [Managed Host](../guides/deploy-managed.md)) | ANSI `CreateProcessA` failed on Unicode/`>260`-char paths, `CTRL_CLOSE_EVENT` returned before drain, `.tmp` check errors were ignored, and `map_borrowed_source` accepted writable sections. | Migrated spawn/CLI paths to UTF-16 `CreateProcessW`/`CreateProcessAsUserW`, synchronized `CTRL_CLOSE_EVENT` drain, failed closed on `.tmp` checks, and rejected `FILE_MAP_WRITE` on borrowed source sections. | `embedded_worker_strict_sandbox` (Unicode owner-only self-spawn & writable section rejection), `host_managed_recovery_*`, & `host_parent_stop_local` |
+| `R-12` | Public C++ SDK `workerlet::Error` / `Worker::cancel_request` & `--` CLI terminator ([Embedding API](embedding-api.md)) | `workerlet::Error` dropped `workerlet_last_error()` detail, `workerlet::Worker` lacked request-level cancellation, and `workerlet_is_worker_cli` scanned past `--`. | Appends non-empty `workerlet_last_error()` detail to `workerlet::Error`, adds `Worker::cancel_request(uint64_t)`, and stops CLI flag scanning at `--`. | `cpp_runtime_wrapper_contract` |
+| `STR-02` / `STR-03` | Unified `structuredClone()` & `MessagePort.prototype.postMessage()` transfer ([WHATWG Streams](https://streams.spec.whatwg.org/#transferable-streams), [HTML StructuredSerializeWithTransfer](https://html.spec.whatwg.org/multipage/structured-data.html#structuredserializewithtransfer)) | `MessagePort.prototype.postMessage` rejected stream transfer with `DataCloneError` and `structuredClone()` rejected `MessagePort` transfer; immutable `ArrayBuffer` checks were split. | Both APIs share one four-phase atomic transfer engine (`js/structured-clone.js`) supporting `ReadableStream`, `WritableStream`, `TransformStream`, and `MessagePort` transfer plus immutable `ArrayBuffer` rejection. | `STR-02` & `STR-03` in `tools/check-public-api.mjs` (`44/44` standards, `48/48` design) & `worker_p1_platform_contract` |
 
 ## 3. Capability Tracking Matrix
 

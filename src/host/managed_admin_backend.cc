@@ -35,7 +35,7 @@ AsyncAdminBackend::AsyncAdminBackend(AdminBackend* inner, const AsyncAdminBacken
     : inner_(inner),
       max_pending_(options.max_pending_operations == 0 ? 1 : options.max_pending_operations),
       external_stop_(options.external_stop) {
-    worker_ = std::thread(&AsyncAdminBackend::worker_loop, this);
+    worker_ = workerlet::HostThread(&AsyncAdminBackend::worker_loop, this);
 }
 
 AsyncAdminBackend::~AsyncAdminBackend() {

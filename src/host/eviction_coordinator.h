@@ -15,7 +15,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
-#include <thread>
+#include "common/host_thread.h"
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -118,7 +118,7 @@ class GlobalEvictionCoordinator {
     std::atomic<bool> monitor_active_{false};
     bool monitor_running_ = false;
     bool monitor_stop_ = false;
-    std::thread monitor_thread_;
+    workerlet::HostThread monitor_thread_;
 };
 
 } // namespace workerlet::host

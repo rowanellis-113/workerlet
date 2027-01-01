@@ -56,7 +56,7 @@
 #include <random>
 #include <string>
 #include <string_view>
-#include <thread>
+#include "common/host_thread.h"
 #include <vector>
 
 namespace workerlet::host {
@@ -584,10 +584,10 @@ class GenerationPool : public std::enable_shared_from_this<GenerationPool> {
     std::uint64_t stable_since_ms_ = 0;         // continuous-READY base
     std::uint32_t ready_workers_locked() const; // caller holds mutex_
     struct ReplacementWorker {
-        std::thread thread;
+        workerlet::HostThread thread;
         std::shared_ptr<std::atomic<bool>> finished;
     };
-    std::thread pump_thread_;
+    workerlet::HostThread pump_thread_;
     std::vector<ReplacementWorker> replacement_threads_;
     std::vector<workerlet::WorkerExitStatus> final_exit_statuses_;
     bool count_forced_drain_ = true;

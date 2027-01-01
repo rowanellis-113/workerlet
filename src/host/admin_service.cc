@@ -188,7 +188,7 @@ bool AdminService::start(std::string* error) {
         return false;
     }
     try {
-        thread_ = std::thread(&AdminService::accept_loop, this);
+        thread_ = workerlet::HostThread(&AdminService::accept_loop, this);
     } catch (...) {
         close(listener_);
         listener_ = -1;

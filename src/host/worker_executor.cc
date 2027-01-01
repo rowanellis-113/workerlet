@@ -217,7 +217,7 @@ bool WorkerExecutor::start(const WorkerFactory& factory, std::string* error) {
 
     // The worker thread takes exclusive ownership of every further Runtime
     // API call (READY arrives through next_event).
-    worker_thread_ = std::thread([this] { worker_thread_main(); });
+    worker_thread_ = workerlet::HostThread([this] { worker_thread_main(); });
     if (!wait_for_ready()) {
         // The worker thread owns the destroy: its exit path is the reaper,
         // and the bounded terminate backstop forces the blocking destroy to
@@ -282,7 +282,7 @@ bool WorkerExecutor::adopt(workerlet_worker* worker, std::string* error) {
         started_at_ms_.store(now_ms, std::memory_order_release);
         last_active_at_ms_.store(now_ms, std::memory_order_release);
     }
-    worker_thread_ = std::thread([this] { worker_thread_main(); });
+    worker_thread_ = workerlet::HostThread([this] { worker_thread_main(); });
     return true;
 }
 

@@ -143,10 +143,38 @@ export function auditReleasePackageDoc(doc) {
   );
   const macSslStep = stepByName('Build OpenSSL 3.5.10 for macOS Release');
   const macCaresStep = stepByName('Build c-ares 1.34.9 for macOS Release');
+  const macBuildStep = stepByName('Configure and build macOS Release/LTO');
   const winProvStep = stepByName(
     'Build locked OpenSSL 3.5.10 and c-ares 1.34.9 for Windows Release',
   );
   const winBuildStep = stepByName('Configure and build Windows Release');
+
+  const requiredNativeGateTests = [
+    'package_platform_naming',
+    'release_package_architecture_controls',
+    'release_package_provider_controls',
+    'worker_package_contents',
+    'worker_package_metadata_controls',
+    'worker_package_smoke',
+    'quickjs_turbo_integration',
+    'test262_es2022_es2025_gate',
+    'worker_sandbox_enforcement',
+    'embedded_worker_strict_sandbox',
+    'worker_nodejs_compat_contract',
+  ];
+  for (const [label, step] of [
+    ['Alpine musl', muslStep],
+    ['manylinux_2_28', gnuStep],
+    ['macOS Release', macBuildStep],
+    ['Windows Release', winBuildStep],
+  ]) {
+    for (const testName of requiredNativeGateTests) {
+      assert.ok(
+        step.run.includes(testName),
+        `${label} must execute native release verification test: ${testName}`,
+      );
+    }
+  }
 
   for (const [label, step] of [
     ['Alpine musl', muslStep],

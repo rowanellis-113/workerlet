@@ -1,11 +1,11 @@
 # Run workerlet benchmarks
 
 Run these commands from the repository root on Linux. For a short
-throughput test, select v0.7.3 explicitly. The runner verifies the
+throughput test, select v0.7.4 explicitly. The runner verifies the
 download in `bench/.cache/` and looks for reference runtimes locally.
 
 ```sh
-python3 bench/bench.py --release v0.7.3
+python3 bench/bench.py --release v0.7.4
 ```
 
 Without `--release`, the runner looks for a local build or installation
@@ -16,7 +16,7 @@ and startup cover seven stacks. Density compares copies of one app on
 workerlet and workerd.
 
 ```sh
-python3 bench/bench.py --release v0.7.3 --bootstrap-all --lanes all
+python3 bench/bench.py --release v0.7.4 --bootstrap-all --lanes all
 ```
 
 The default quick profile tests the 10K bundle at 512 MiB with 20
@@ -39,7 +39,7 @@ Append `--lanes all --full` for all workloads and rounds.
 
 ```sh
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:v0.7.3
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.4
 ```
 
 Each command produces a local observation. See the [published results](../docs/reference/benchmarks.md)

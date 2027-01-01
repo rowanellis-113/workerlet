@@ -1,6 +1,6 @@
 # workerlet documentation
 
-[Install v0.7.3](guides/install-packages.md) · [Build from source](guides/build-from-source.md#build-v073) · [Run one app](guides/run-application.md) · [Deploy multiple versions](guides/deploy-managed.md)
+[Install v0.7.4](guides/install-packages.md) · [Build from source](guides/build-from-source.md#build-v074) · [Run one app](guides/run-application.md) · [Deploy multiple versions](guides/deploy-managed.md)
 
 ## Choose your starting point
 

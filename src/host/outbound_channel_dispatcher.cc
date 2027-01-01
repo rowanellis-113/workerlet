@@ -56,7 +56,7 @@
 #include <optional>
 #include <set>
 #include <string_view>
-#include <thread>
+#include "common/host_thread.h"
 #include <utility>
 #include <vector>
 
@@ -482,7 +482,7 @@ struct OutboundChannelDispatcher::Impl {
     std::unique_ptr<asio::io_context> io;
     std::unique_ptr<WorkGuard> work_guard;
     std::shared_ptr<SharedTlsContext> tls_context;
-    std::vector<std::thread> threads;
+    std::vector<workerlet::HostThread> threads;
     std::map<std::uint8_t, OutboundKindHandler> kind_handlers;
     std::vector<std::weak_ptr<OutboundChannelEndpoint::State>> endpoints;
 
@@ -1453,7 +1453,7 @@ std::unique_ptr<OutboundChannelEndpoint> OutboundChannelDispatcher::open_worker_
 void OutboundChannelDispatcher::stop_and_join() {
     std::vector<std::shared_ptr<OutboundChannelEndpoint::State>> live_endpoints;
     std::unique_ptr<Impl::WorkGuard> guard;
-    std::vector<std::thread> threads;
+    std::vector<workerlet::HostThread> threads;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->stopped = true;
@@ -1471,7 +1471,7 @@ void OutboundChannelDispatcher::stop_and_join() {
         ep->request_stop();
     }
     guard.reset();
-    for (std::thread& thread : threads) {
+    for (workerlet::HostThread& thread : threads) {
         if (thread.joinable()) {
             thread.join();
         }

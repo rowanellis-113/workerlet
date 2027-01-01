@@ -160,7 +160,7 @@ bool ParentStopMonitor::start(std::function<void()> request_stop, std::string* e
     }
 #endif
     try {
-        thread_ = std::thread(
+        thread_ = workerlet::HostThread(
             [this, callback = std::move(request_stop)]() mutable { watch(std::move(callback)); });
     } catch (const std::system_error& exception) {
 #if !defined(_WIN32)

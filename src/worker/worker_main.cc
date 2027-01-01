@@ -719,15 +719,43 @@ int workerlet_is_worker_cli(int argc, char** argv) {
 
 int workerlet_worker_cli_main(int argc, char** argv) {
 #if defined(_WIN32)
-    (void)argc;
-    (void)argv;
     std::vector<std::string> utf8_storage;
     std::vector<char*> utf8_argv;
     if (!workerlet::win32::parse_wide_command_line_utf8(&utf8_storage, &utf8_argv)) {
         std::fputs("workerlet-core: invalid UTF-16 command line\n", stderr);
         return 2;
     }
-    return workerlet_worker_main(static_cast<int>(utf8_storage.size()), utf8_argv.data(), nullptr);
+    // Only substitute the process's UTF-16 command line when the caller
+    // forwarded an unmodified main(argc, argv). Embedded callers that
+    // synthesize or append flags (e.g., --source-fd probes) pass a modified
+    // argv whose count or pure-ASCII arguments differ from GetCommandLineW().
+    bool matches_process_cmdline =
+        (argc == static_cast<int>(utf8_storage.size()) && (argc == 0 || argv != nullptr));
+    if (matches_process_cmdline) {
+        for (int i = 0; i < argc; ++i) {
+            if (argv[i] == nullptr) {
+                matches_process_cmdline = false;
+                break;
+            }
+            const std::string& wide_arg = utf8_storage[static_cast<size_t>(i)];
+            bool pure_ascii = true;
+            for (size_t j = 0; j < wide_arg.size(); ++j) {
+                if (static_cast<unsigned char>(wide_arg[j]) >= 0x80u) {
+                    pure_ascii = false;
+                    break;
+                }
+            }
+            if (pure_ascii && wide_arg != argv[i]) {
+                matches_process_cmdline = false;
+                break;
+            }
+        }
+    }
+    if (matches_process_cmdline) {
+        return workerlet_worker_main(static_cast<int>(utf8_storage.size()), utf8_argv.data(),
+                                     nullptr);
+    }
+    return workerlet_worker_main(argc, argv, nullptr);
 #else
     return workerlet_worker_main(argc, argv, nullptr);
 #endif

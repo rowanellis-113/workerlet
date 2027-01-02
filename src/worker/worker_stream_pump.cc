@@ -905,6 +905,9 @@ bool WorkerRuntime::decode_single_shot_body(JSContext* ctx, JSValueConst body_va
         return true;
     }
     *body_bytes_out = JS_GetUint8Array(ctx, body_size_out, body_value);
+    if (*body_bytes_out == NULL && JS_HasException(ctx)) {
+        return false;
+    }
     return true;
 }
 
@@ -1201,9 +1204,7 @@ bool WorkerRuntime::complete_response_fast_impl(JSContext* ctx, uint64_t id, JSV
                     size_t chunk_len = 0;
                     uint8_t* ptr = JS_GetUint8Array(ctx, &chunk_len, drain.chunks[i]);
                     if (ptr == NULL) {
-                        if (JS_HasException(ctx)) {
-                            JS_FreeValue(ctx, JS_GetException(ctx));
-                        }
+                        workerlet::qjs::js_clear_catchable_exception(ctx);
                         all_u8 = false;
                         break;
                     }
@@ -1397,8 +1398,7 @@ void WorkerRuntime::invoke_bridge_void(JSContext* ctx, JSValueConst fn, int argc
                                        JSValueConst* argv) {
     JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, argc, argv);
     if (JS_IsException(r)) {
-        JSValue exc = JS_GetException(ctx);
-        JS_FreeValue(ctx, exc);
+        workerlet::qjs::js_clear_catchable_exception(ctx);
     } else {
         JS_FreeValue(ctx, r);
     }
@@ -1424,7 +1424,10 @@ void WorkerRuntime::finish_fast_or_slow_response(JSContext* ctx, JSValueConst id
     }
     uint64_t id = 0;
     if (JS_ToBigUint64(ctx, &id, id_val) != 0 || id == 0) {
-        JS_FreeValue(ctx, JS_GetException(ctx));
+        if (JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
+            return;
+        }
+        workerlet::qjs::js_clear_catchable_exception(ctx);
         return;
     }
     if (check_thenable) {
@@ -1435,6 +1438,9 @@ void WorkerRuntime::finish_fast_or_slow_response(JSContext* ctx, JSValueConst id
         }
         JSValue then_val = JS_GetProperty(ctx, response_val, g_worker->atom_then_);
         if (JS_IsException(then_val)) {
+            if (JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
+                return;
+            }
             call_fail_fast_request(ctx, id_val, JS_GetException(ctx));
             return;
         }
@@ -1455,6 +1461,9 @@ void WorkerRuntime::finish_fast_or_slow_response(JSContext* ctx, JSValueConst id
     bool settled = false;
     if (!complete_response_fast_impl(ctx, id, id_val, response_val, JS_UNDEFINED, &handled,
                                      &settled)) {
+        if (JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
+            return;
+        }
         call_fail_fast_request(ctx, id_val, JS_GetException(ctx));
         return;
     }
@@ -1473,12 +1482,18 @@ JSValue WorkerRuntime::dispatch_fulfilled_response_job(JSContext* ctx, int argc,
     if (argc >= 2) {
         finish_fast_or_slow_response(ctx, argv[0], argv[1], false);
     }
+    if (JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
+        return JS_EXCEPTION;
+    }
     return JS_UNDEFINED;
 }
 
 JSValue WorkerRuntime::js_fast_req_on_resolve(JSContext* ctx, JSValueConst, int argc,
                                               JSValueConst* argv, int, JSValue* func_data) {
     finish_fast_or_slow_response(ctx, func_data[0], argc > 0 ? argv[0] : JS_UNDEFINED, false);
+    if (JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
+        return JS_EXCEPTION;
+    }
     return JS_UNDEFINED;
 }
 
@@ -1667,6 +1682,9 @@ JSValue WorkerRuntime::dispatch_request_job(JSContext* ctx, int argc, JSValueCon
     }
     finish_fast_or_slow_response(ctx, id_val, result, true);
     JS_FreeValue(ctx, result);
+    if (JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
+        return JS_EXCEPTION;
+    }
     return JS_UNDEFINED;
 }
 

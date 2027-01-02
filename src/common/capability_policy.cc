@@ -164,7 +164,8 @@ bool normalize_path(const std::string& input, std::string* normalized) {
         } else {
 #if defined(_WIN32)
             if (component.back() == '.' || component.back() == ' ' ||
-                component.find(':') != std::string::npos) {
+                component.find(':') != std::string::npos ||
+                component.find('\\') != std::string::npos) {
                 return false;
             }
 #endif
@@ -185,7 +186,7 @@ bool normalize_path(const std::string& input, std::string* normalized) {
     if (normalized->size() > root.size() && normalized->back() == '/') {
         normalized->pop_back();
     }
-    return true;
+    return workerlet::is_valid_policy_fs_path(*normalized);
 }
 
 bool valid_env_pattern(const std::string& resource) {
@@ -232,7 +233,147 @@ bool fixed_value(const std::string& resource, const char* const* values, size_t 
     return contains_string(values, count, resource);
 }
 
-bool normalize_rule_resource(workerlet_permission_name permission, const char* input,
+#if defined(_WIN32)
+// Expands the longest existing non-reparse ancestor prefix of a canonical
+// Windows drive path (C:/...) via GetFinalPathNameByHandleW so 8.3 short-name
+// ancestor segments (e.g. FIRSTL~1 under %TEMP%) normalize to long names for
+// both ALLOW and DENY rules without following symlinks or junctions.
+std::string expand_win32_rule_long_prefix(const std::string& canonical_path) {
+    if (canonical_path.size() <= 3 || canonical_path[1] != ':' || canonical_path[2] != '/') {
+        return canonical_path;
+    }
+    std::vector<std::string> components;
+    std::size_t pos = 3;
+    while (pos < canonical_path.size()) {
+        const std::size_t slash = canonical_path.find('/', pos);
+        const std::size_t end = slash == std::string::npos ? canonical_path.size() : slash;
+        if (end > pos) {
+            components.push_back(canonical_path.substr(pos, end - pos));
+        }
+        if (slash == std::string::npos) {
+            break;
+        }
+        pos = slash + 1;
+    }
+    if (components.empty()) {
+        return canonical_path;
+    }
+    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    std::wstring probe = L"\\\\?\\";
+    probe.push_back(static_cast<wchar_t>(canonical_path[0]));
+    probe += L":\\";
+
+    HANDLE best_handle = INVALID_HANDLE_VALUE;
+    std::size_t best_count = 0;
+    for (std::size_t i = 0; i < components.size(); ++i) {
+        std::wstring comp_w;
+        if (!workerlet::win32::utf8_to_wide(components[i], &comp_w) || comp_w.empty()) {
+            break;
+        }
+        if (i > 0) {
+            probe.push_back(L'\\');
+        }
+        probe += comp_w;
+        HANDLE h = CreateFileW(probe.c_str(), FILE_READ_ATTRIBUTES, share, NULL, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            break;
+        }
+        FILE_ATTRIBUTE_TAG_INFO tag = {};
+        const bool is_reparse =
+            !GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag)) ||
+            (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        if (is_reparse) {
+            CloseHandle(h);
+            break;
+        }
+        if (best_handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(best_handle);
+        }
+        best_handle = h;
+        best_count = i + 1;
+    }
+    if (best_handle == INVALID_HANDLE_VALUE) {
+        return canonical_path;
+    }
+    const DWORD needed =
+        GetFinalPathNameByHandleW(best_handle, NULL, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    std::string expanded;
+    if (needed > 0) {
+        std::wstring final_w(needed, L'\0');
+        const DWORD actual = GetFinalPathNameByHandleW(best_handle, &final_w[0], needed,
+                                                       FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (actual > 0 && actual < needed) {
+            final_w.resize(actual);
+            if (final_w.compare(0, 4, L"\\\\?\\") == 0) {
+                final_w.erase(0, 4);
+            }
+            for (std::size_t i = 0; i < final_w.size(); ++i) {
+                if (final_w[i] == L'\\') {
+                    final_w[i] = L'/';
+                }
+            }
+            if (final_w.size() >= 3 && final_w[1] == L':' && final_w[2] == L'/') {
+                if (final_w[0] >= L'a' && final_w[0] <= L'z') {
+                    final_w[0] = static_cast<wchar_t>(final_w[0] - L'a' + L'A');
+                }
+                while (final_w.size() > 3 && final_w[final_w.size() - 1] == L'/') {
+                    final_w.pop_back();
+                }
+                std::string prefix_utf8;
+                if (workerlet::win32::wide_to_utf8(final_w, &prefix_utf8) && !prefix_utf8.empty()) {
+                    expanded = prefix_utf8;
+                    for (std::size_t i = best_count; i < components.size(); ++i) {
+                        if (!expanded.empty() && expanded[expanded.size() - 1] != '/') {
+                            expanded.push_back('/');
+                        }
+                        expanded += components[i];
+                    }
+                }
+            }
+        }
+    }
+    CloseHandle(best_handle);
+    if (!expanded.empty() && workerlet::is_valid_policy_fs_path(expanded)) {
+        return expanded;
+    }
+    return canonical_path;
+}
+#endif
+
+#if defined(__APPLE__)
+// Case-insensitive macOS system root symlink canonicalizer for DENY rules and
+// DENY matching so "/TMP/..." / "/Var/..." / "/ETC/..." align with
+// "/private/{tmp,var,etc}..." on case-insensitive APFS without broadening ALLOW.
+std::string canonicalize_darwin_system_symlink_path_ci(const std::string& path) {
+    static const char* const kPrefixes[] = {"/tmp", "/var", "/etc"};
+    for (size_t i = 0; i < sizeof(kPrefixes) / sizeof(kPrefixes[0]); ++i) {
+        const char* prefix = kPrefixes[i];
+        const size_t len = std::strlen(prefix);
+        if (path.size() < len) {
+            continue;
+        }
+        if (path.size() > len && path[len] != '/') {
+            continue;
+        }
+        bool match = true;
+        for (size_t j = 0; j < len; ++j) {
+            if (std::tolower(static_cast<unsigned char>(path[j])) !=
+                static_cast<unsigned char>(prefix[j])) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return std::string("/private") + prefix + path.substr(len);
+        }
+    }
+    return path;
+}
+#endif
+
+bool normalize_rule_resource(workerlet_permission_action action,
+                             workerlet_permission_name permission, const char* input,
                              std::string* resource) {
     if (!resource) {
         return false;
@@ -252,11 +393,20 @@ bool normalize_rule_resource(workerlet_permission_name permission, const char* i
     case WORKERLET_PERMISSION_READ:
     case WORKERLET_PERMISSION_WRITE:
     case WORKERLET_PERMISSION_FFI: {
-        std::string normalized("");
-        if (!normalize_path(value, &normalized) || normalized != value) {
+        if (!workerlet::is_valid_policy_fs_path(value)) {
             return false;
         }
-        *resource = normalized;
+#if defined(_WIN32)
+        (void)action;
+        *resource = expand_win32_rule_long_prefix(value);
+#elif defined(__APPLE__)
+        *resource = (action == WORKERLET_PERMISSION_DENY)
+                        ? canonicalize_darwin_system_symlink_path_ci(value)
+                        : workerlet::canonicalize_darwin_system_symlink_path(value);
+#else
+        (void)action;
+        *resource = workerlet::canonicalize_darwin_system_symlink_path(value);
+#endif
         return true;
     }
     case WORKERLET_PERMISSION_ENV:
@@ -330,7 +480,11 @@ bool normalize_query_resource(workerlet_permission_name permission, const std::s
     }
     if (permission == WORKERLET_PERMISSION_READ || permission == WORKERLET_PERMISSION_WRITE ||
         permission == WORKERLET_PERMISSION_FFI) {
-        return normalize_path(input, resource);
+        if (!normalize_path(input, resource)) {
+            return false;
+        }
+        *resource = workerlet::canonicalize_darwin_system_symlink_path(*resource);
+        return true;
     }
     if (permission == WORKERLET_PERMISSION_ENV) {
         if (!valid_env_name(input)) {
@@ -366,28 +520,40 @@ bool path_matches(const std::string& resource, const std::string& scope) {
 #if defined(_WIN32) || defined(__APPLE__)
 // Denies cover case aliases even on a case-sensitive volume. Never broaden a grant.
 bool matches_denied_path(const std::string& resource, const std::string& scope) {
+#if defined(__APPLE__)
+    const std::string norm_resource = canonicalize_darwin_system_symlink_path_ci(resource);
+    const std::string norm_scope = canonicalize_darwin_system_symlink_path_ci(scope);
+    const std::string& cmp_resource = norm_resource;
+    const std::string& cmp_scope = norm_scope;
+#else
+    const std::string& cmp_resource = resource;
+    const std::string& cmp_scope = scope;
+#endif
+    if (path_matches(cmp_resource, cmp_scope)) {
+        return true;
+    }
     size_t end = 0;
-    const size_t depth = std::count(scope.begin(), scope.end(), '/');
+    const size_t depth = static_cast<size_t>(std::count(cmp_scope.begin(), cmp_scope.end(), '/'));
     for (size_t i = 0; i < depth; ++i) {
-        end = resource.find('/', end);
+        end = cmp_resource.find('/', end);
         if (end == std::string::npos) {
             return false;
         }
         ++end;
     }
-    const std::string prefix = resource.substr(0, resource.find('/', end));
+    const std::string prefix = cmp_resource.substr(0, cmp_resource.find('/', end));
 #if defined(_WIN32)
     std::wstring a;
     std::wstring b;
-    if (!workerlet::win32::utf8_to_wide(prefix, &a) || !workerlet::win32::utf8_to_wide(scope, &b) ||
-        a.empty() || b.empty()) {
+    if (!workerlet::win32::utf8_to_wide(prefix, &a) ||
+        !workerlet::win32::utf8_to_wide(cmp_scope, &b) || a.empty() || b.empty()) {
         return true;
     }
     const int comparison = CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE);
     return comparison == 0 || comparison == CSTR_EQUAL;
 #else
     CFStringRef a = CFStringCreateWithCString(nullptr, prefix.c_str(), kCFStringEncodingUTF8);
-    CFStringRef b = CFStringCreateWithCString(nullptr, scope.c_str(), kCFStringEncodingUTF8);
+    CFStringRef b = CFStringCreateWithCString(nullptr, cmp_scope.c_str(), kCFStringEncodingUTF8);
     const bool match = !a || !b ||
                        CFStringCompare(a, b, kCFCompareCaseInsensitive | kCFCompareNonliteral) ==
                            kCFCompareEqualTo;
@@ -400,17 +566,60 @@ bool matches_denied_path(const std::string& resource, const std::string& scope) 
 }
 #endif
 
+#if defined(_WIN32)
+// Fail-closed case-insensitive prefix matcher for Windows ALLOW rules when
+// verifying a kernel-resolved GetFinalPathNameByHandleW path.
+bool win32_path_matches_ci(const std::string& resource, const std::string& scope) {
+    if (path_matches(resource, scope)) {
+        return true;
+    }
+    if (scope == "/") {
+        return !resource.empty() && resource[0] == '/';
+    }
+    if (scope.size() == 3 && scope[1] == ':' && scope[2] == '/') {
+        return resource.size() >= 3 && resource[1] == ':' && resource[2] == '/' &&
+               std::toupper(static_cast<unsigned char>(resource[0])) ==
+                   std::toupper(static_cast<unsigned char>(scope[0]));
+    }
+    size_t end = 0;
+    const size_t depth = static_cast<size_t>(std::count(scope.begin(), scope.end(), '/'));
+    for (size_t i = 0; i < depth; ++i) {
+        end = resource.find('/', end);
+        if (end == std::string::npos) {
+            return false;
+        }
+        ++end;
+    }
+    const std::string prefix = resource.substr(0, resource.find('/', end));
+    std::wstring a;
+    std::wstring b;
+    if (!workerlet::win32::utf8_to_wide(prefix, &a) || !workerlet::win32::utf8_to_wide(scope, &b) ||
+        a.empty() || b.empty()) {
+        return false;
+    }
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+#endif
+
 bool rule_matches(const workerlet::CapabilityPolicy::Rule& rule, const std::string& resource) {
     switch (rule.permission) {
     case WORKERLET_PERMISSION_READ:
     case WORKERLET_PERMISSION_WRITE:
     case WORKERLET_PERMISSION_FFI:
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32)
+        if (rule.action == WORKERLET_PERMISSION_DENY) {
+            return path_matches(resource, rule.resource) ||
+                   matches_denied_path(resource, rule.resource);
+        }
+        return win32_path_matches_ci(resource, rule.resource);
+#elif defined(__APPLE__)
         if (rule.action == WORKERLET_PERMISSION_DENY && !path_matches(resource, rule.resource)) {
             return matches_denied_path(resource, rule.resource);
         }
-#endif
         return path_matches(resource, rule.resource);
+#else
+        return path_matches(resource, rule.resource);
+#endif
     case WORKERLET_PERMISSION_ENV:
         return rule.resource == "*" ||
                (rule.resource[rule.resource.size() - 1] == '*'
@@ -525,7 +734,8 @@ bool CapabilityPolicy::configure(const workerlet_capability_policy* policy, std:
         rule.action = static_cast<workerlet_permission_action>(action_value);
         rule.permission = static_cast<workerlet_permission_name>(permission_value);
         rule.rule_id = source.rule_id;
-        if (!normalize_rule_resource(rule.permission, source.resource, &rule.resource)) {
+        if (!normalize_rule_resource(rule.action, rule.permission, source.resource,
+                                     &rule.resource)) {
             set_error(error, "invalid permission rule resource");
             return false;
         }
@@ -618,6 +828,51 @@ PermissionDecision CapabilityPolicy::evaluate(workerlet_permission_name permissi
         return PermissionDecision(WORKERLET_PERMISSION_STATE_GRANTED, allow->rule_id, resource);
     }
     return PermissionDecision(WORKERLET_PERMISSION_STATE_DENIED, 0, resource);
+}
+
+PermissionDecision CapabilityPolicy::evaluate_final_path(workerlet_permission_name permission,
+                                                         const std::string& input) const {
+#if !defined(_WIN32)
+    return evaluate(permission, input);
+#else
+    if (permission != WORKERLET_PERMISSION_READ && permission != WORKERLET_PERMISSION_WRITE &&
+        permission != WORKERLET_PERMISSION_FFI) {
+        return evaluate(permission, input);
+    }
+    if (!enabled_) {
+        return PermissionDecision();
+    }
+    std::string resource("");
+    if (!normalize_query_resource(permission, input, &resource)) {
+        return PermissionDecision();
+    }
+    const Rule* allow = NULL;
+    const Rule* deny = NULL;
+    for (std::vector<Rule>::const_iterator it = rules_.begin(); it != rules_.end(); ++it) {
+        if (it->permission != permission) {
+            continue;
+        }
+        if (it->action == WORKERLET_PERMISSION_DENY) {
+            if (path_matches(resource, it->resource) ||
+                matches_denied_path(resource, it->resource)) {
+                if (!deny || it->resource.size() > deny->resource.size()) {
+                    deny = &*it;
+                }
+            }
+        } else if (win32_path_matches_ci(resource, it->resource)) {
+            if (!allow || it->resource.size() > allow->resource.size()) {
+                allow = &*it;
+            }
+        }
+    }
+    if (deny) {
+        return PermissionDecision(WORKERLET_PERMISSION_STATE_DENIED, deny->rule_id, resource);
+    }
+    if (allow) {
+        return PermissionDecision(WORKERLET_PERMISSION_STATE_GRANTED, allow->rule_id, resource);
+    }
+    return PermissionDecision(WORKERLET_PERMISSION_STATE_DENIED, 0, resource);
+#endif
 }
 
 PermissionDecision CapabilityPolicy::query(workerlet_permission_name permission,
@@ -787,6 +1042,89 @@ const char* permission_state_name(workerlet_permission_state state) {
 }
 
 const char* capability_manifest_hash() { return WORKERLET_CAPABILITY_MANIFEST_SHA256; }
+
+bool is_valid_policy_fs_path(const std::string& path) {
+    if (path.empty() || path.size() > 4096) {
+        return false;
+    }
+    for (size_t i = 0; i < path.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(path[i]);
+        if (ch < 0x20 || ch == 0x7f) {
+            return false;
+        }
+    }
+    size_t start = 0;
+#if defined(_WIN32)
+    if (path[0] == '/') {
+        if (path.find('\\') != std::string::npos || path.find(':') != std::string::npos) {
+            return false;
+        }
+        if (path.size() == 1) {
+            return true;
+        }
+        start = 1;
+    } else if (path.size() >= 3 && path[0] >= 'A' && path[0] <= 'Z' && path[1] == ':' &&
+               path[2] == '/') {
+        if (path.find('\\') != std::string::npos || path.find(':', 2) != std::string::npos) {
+            return false;
+        }
+        if (path.size() == 3) {
+            return true;
+        }
+        start = 3;
+    } else {
+        return false;
+    }
+#else
+    if (path[0] != '/') {
+        return false;
+    }
+    if (path.size() == 1) {
+        return true;
+    }
+    start = 1;
+#endif
+    if (path[path.size() - 1] == '/') {
+        return false;
+    }
+    while (start < path.size()) {
+        const size_t slash = path.find('/', start);
+        const size_t end = (slash == std::string::npos) ? path.size() : slash;
+        const size_t len = end - start;
+        if (len == 0 || (len == 1 && path[start] == '.') ||
+            (len == 2 && path[start] == '.' && path[start + 1] == '.')) {
+            return false;
+        }
+#if defined(_WIN32)
+        const char tail = path[end - 1];
+        if (tail == '.' || tail == ' ') {
+            return false;
+        }
+#endif
+        if (slash == std::string::npos) {
+            break;
+        }
+        start = slash + 1;
+    }
+    return true;
+}
+
+std::string canonicalize_darwin_system_symlink_path(const std::string& path) {
+#if defined(__APPLE__)
+    static const char* const kPrefixes[] = {"/tmp", "/var", "/etc"};
+    for (size_t i = 0; i < sizeof(kPrefixes) / sizeof(kPrefixes[0]); ++i) {
+        const char* prefix = kPrefixes[i];
+        const size_t len = std::strlen(prefix);
+        if (path.size() == len && path == prefix) {
+            return std::string("/private") + path;
+        }
+        if (path.size() > len && path.compare(0, len, prefix) == 0 && path[len] == '/') {
+            return std::string("/private") + path;
+        }
+    }
+#endif
+    return path;
+}
 
 // --- Binding v1 policy set (§3.1-§3.3) ----------------------------------
 
@@ -1137,9 +1475,7 @@ bool BindingPolicySet::configure(const std::vector<WorkerBindingDescriptor>& bin
         resources.reserve(descriptor.fs_read.size() + descriptor.fs_write.size());
         rules.reserve(descriptor.fs_read.size() + descriptor.fs_write.size());
         for (size_t index = 0; index < descriptor.fs_read.size(); ++index) {
-            std::string normalized;
-            if (!normalize_path(descriptor.fs_read[index], &normalized) ||
-                normalized != descriptor.fs_read[index]) {
+            if (!is_valid_policy_fs_path(descriptor.fs_read[index])) {
                 if (error) {
                     *error = "invalid binding permission rules";
                 }
@@ -1155,9 +1491,7 @@ bool BindingPolicySet::configure(const std::vector<WorkerBindingDescriptor>& bin
             rules.push_back(rule);
         }
         for (size_t index = 0; index < descriptor.fs_write.size(); ++index) {
-            std::string normalized;
-            if (!normalize_path(descriptor.fs_write[index], &normalized) ||
-                normalized != descriptor.fs_write[index]) {
+            if (!is_valid_policy_fs_path(descriptor.fs_write[index])) {
                 if (error) {
                     *error = "invalid binding permission rules";
                 }

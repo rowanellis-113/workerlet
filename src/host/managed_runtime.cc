@@ -67,8 +67,8 @@ namespace {
 std::atomic<bool> g_stop{false};
 
 #if defined(_WIN32)
-HANDLE g_win32_stop_event = nullptr;
-HANDLE g_win32_shutdown_done_event = nullptr;
+std::atomic<HANDLE> g_win32_stop_event{nullptr};
+std::atomic<HANDLE> g_win32_shutdown_done_event{nullptr};
 
 BOOL WINAPI win32_console_ctrl_handler(DWORD ctrl_type) {
     if (ctrl_type != CTRL_C_EVENT && ctrl_type != CTRL_BREAK_EVENT &&
@@ -76,14 +76,17 @@ BOOL WINAPI win32_console_ctrl_handler(DWORD ctrl_type) {
         return FALSE;
     }
     g_stop.store(true);
-    if (g_win32_stop_event != nullptr) {
-        SetEvent(g_win32_stop_event);
+    const HANDLE stop_event = g_win32_stop_event.load(std::memory_order_acquire);
+    if (stop_event != nullptr) {
+        SetEvent(stop_event);
     }
     // Windows terminates the process as soon as HandlerRoutine returns TRUE on
     // CTRL_CLOSE_EVENT / CTRL_SHUTDOWN_EVENT; wait briefly for graceful drain.
-    if ((ctrl_type == CTRL_CLOSE_EVENT || ctrl_type == CTRL_SHUTDOWN_EVENT) &&
-        g_win32_shutdown_done_event != nullptr) {
-        (void)WaitForSingleObject(g_win32_shutdown_done_event, 4500);
+    if (ctrl_type == CTRL_CLOSE_EVENT || ctrl_type == CTRL_SHUTDOWN_EVENT) {
+        const HANDLE done_event = g_win32_shutdown_done_event.load(std::memory_order_acquire);
+        if (done_event != nullptr) {
+            (void)WaitForSingleObject(done_event, 4500);
+        }
     }
     return TRUE;
 }
@@ -189,11 +192,11 @@ int run_managed(const ManagedRuntimeOptions& runtime_options) {
         }
         fail("cannot create Windows stop event");
     }
-    g_win32_stop_event = stop_event;
-    g_win32_shutdown_done_event = shutdown_done_event;
+    g_win32_stop_event.store(stop_event, std::memory_order_release);
+    g_win32_shutdown_done_event.store(shutdown_done_event, std::memory_order_release);
     if (!SetConsoleCtrlHandler(win32_console_ctrl_handler, TRUE)) {
-        g_win32_stop_event = nullptr;
-        g_win32_shutdown_done_event = nullptr;
+        g_win32_stop_event.store(nullptr, std::memory_order_release);
+        g_win32_shutdown_done_event.store(nullptr, std::memory_order_release);
         CloseHandle(stop_event);
         CloseHandle(shutdown_done_event);
         fail("cannot install Windows console control handler");
@@ -204,8 +207,8 @@ int run_managed(const ManagedRuntimeOptions& runtime_options) {
         ~Win32EventGuard() {
             SetEvent(done);
             (void)SetConsoleCtrlHandler(win32_console_ctrl_handler, FALSE);
-            g_win32_stop_event = nullptr;
-            g_win32_shutdown_done_event = nullptr;
+            g_win32_stop_event.store(nullptr, std::memory_order_release);
+            g_win32_shutdown_done_event.store(nullptr, std::memory_order_release);
             CloseHandle(stop);
             CloseHandle(done);
         }

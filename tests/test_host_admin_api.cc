@@ -16,6 +16,14 @@
 
 #include "host/managed_fs.h"
 #include "host/managed_host.h"
+#if defined(_WIN32)
+#include "common/sandbox_win32_token.h"
+#include "host/managed_listener.h"
+#include "host/routing_snapshot.h"
+#include <aclapi.h>
+#include <afunix.h>
+#include <sddl.h>
+#endif
 
 #include <cerrno>
 #include <cstdint>
@@ -209,6 +217,26 @@ int main(int argc, char** argv) {
 #if defined(_WIN32)
     require(workerlet::win32::ensure_winsock(), "cannot initialize Winsock");
     workerlet::win32::set_binary_file_defaults();
+    if (argc == 3 && std::strcmp(argv[1], "--win32-restricted-connect") == 0) {
+        const SOCKET sock = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (sock == INVALID_SOCKET) {
+            return 2;
+        }
+        struct sockaddr_un addr = {};
+        addr.sun_family = AF_UNIX;
+        std::strncpy(addr.sun_path, argv[2], sizeof(addr.sun_path) - 1);
+        if (connect(sock, reinterpret_cast<const struct sockaddr*>(&addr), sizeof(addr)) != 0) {
+            closesocket(sock);
+            return 3;
+        }
+        const DWORD rcv_timeout = 3000;
+        (void)setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcv_timeout),
+                         sizeof(rcv_timeout));
+        char buf[16];
+        (void)recv(sock, buf, sizeof(buf), 0);
+        closesocket(sock);
+        return 0;
+    }
 #endif
     require(argc == 2, "expected one Admin API test mode");
     const std::string mode = argv[1];
@@ -232,6 +260,107 @@ int main(int argc, char** argv) {
                 "cannot query current Windows user SID");
         require(!peer.user_sid.empty() && peer.user_sid == expected_sid,
                 "Admin peer SID did not match current process user SID");
+
+        // WL-WM-P0-2 + WL-TC-P1-4: a same-user Restricted Token / Low-IL child
+        // process shares TokenUser SID with the Host, yet must be rejected by
+        // query_admin_peer_credentials() even when the socket is reachable.
+        const std::string restricted_dir =
+            workerlet::test_fs::create_sandbox_accessible_gate_dir("wl-adm-rt");
+        require(!restricted_dir.empty(), "cannot create restricted peer fixture dir");
+
+        const std::string restricted_sock_path = restricted_dir + "\\admin.sock";
+        const SOCKET srv = socket(AF_UNIX, SOCK_STREAM, 0);
+        require(srv != INVALID_SOCKET, "cannot create restricted peer AF_UNIX listener");
+        struct sockaddr_un srv_addr = {};
+        srv_addr.sun_family = AF_UNIX;
+        std::strncpy(srv_addr.sun_path, restricted_sock_path.c_str(),
+                     sizeof(srv_addr.sun_path) - 1);
+        require(bind(srv, reinterpret_cast<const struct sockaddr*>(&srv_addr), sizeof(srv_addr)) ==
+                    0,
+                "cannot bind restricted peer AF_UNIX listener");
+        require(listen(srv, 4) == 0, "cannot listen on restricted peer AF_UNIX listener");
+        u_long nonblock = 1;
+        require(ioctlsocket(srv, FIONBIO, &nonblock) == 0,
+                "cannot set restricted peer AF_UNIX listener nonblocking");
+
+        std::wstring self_exe(32768, L'\0');
+        const DWORD exe_len =
+            GetModuleFileNameW(nullptr, self_exe.data(), static_cast<DWORD>(self_exe.size()));
+        require(exe_len > 0 && exe_len < self_exe.size(), "cannot locate test executable path");
+        self_exe.resize(exe_len);
+        std::wstring wide_sock_arg;
+        require(workerlet::win32::utf8_to_wide(restricted_sock_path, &wide_sock_arg),
+                "cannot widen restricted socket path");
+        std::wstring cmdline =
+            L"\"" + self_exe + L"\" --win32-restricted-connect \"" + wide_sock_arg + L"\"";
+        std::vector<wchar_t> cmdline_buf(cmdline.begin(), cmdline.end());
+        cmdline_buf.push_back(L'\0');
+
+        workerlet::win32_sandbox::StrictTokenOptions token_opts;
+        token_opts.keep_current_user = true;
+        HANDLE restricted_token = nullptr;
+        std::string token_err;
+        require(workerlet::win32_sandbox::create_strict_primary_token(token_opts, &restricted_token,
+                                                                      &token_err),
+                "cannot create Restricted Token for Admin peer test: " + token_err);
+
+        STARTUPINFOW si = {};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi = {};
+        const BOOL spawned =
+            CreateProcessAsUserW(restricted_token, self_exe.c_str(), cmdline_buf.data(), nullptr,
+                                 nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi);
+        const DWORD spawn_err = spawned ? 0 : GetLastError();
+        CloseHandle(restricted_token);
+        require(spawned != FALSE, "cannot spawn Restricted Token helper process (win32=" +
+                                      std::to_string(static_cast<unsigned long>(spawn_err)) + ")");
+
+        SOCKET accepted = INVALID_SOCKET;
+        int last_accept_err = 0;
+        for (int attempt = 0; attempt < 250; ++attempt) {
+            accepted = accept(srv, nullptr, nullptr);
+            if (accepted != INVALID_SOCKET) {
+                break;
+            }
+            last_accept_err = WSAGetLastError();
+            if (WaitForSingleObject(pi.hProcess, 20) == WAIT_OBJECT_0) {
+                accepted = accept(srv, nullptr, nullptr);
+                if (accepted == INVALID_SOCKET) {
+                    last_accept_err = WSAGetLastError();
+                }
+                break;
+            }
+        }
+        if (accepted == INVALID_SOCKET) {
+            DWORD child_exit = 0;
+            (void)GetExitCodeProcess(pi.hProcess, &child_exit);
+            if (child_exit == STILL_ACTIVE) {
+                TerminateProcess(pi.hProcess, 99);
+                (void)WaitForSingleObject(pi.hProcess, 2000);
+            }
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            closesocket(srv);
+            (void)workerlet::test_fs::unlink_path(restricted_sock_path);
+            workerlet::test_fs::remove_tree_best_effort(restricted_dir);
+            fail("Restricted Token child did not connect to Low-IL AF_UNIX socket (child_exit=" +
+                 std::to_string(static_cast<unsigned long>(child_exit)) +
+                 ", accept_wsa=" + std::to_string(last_accept_err) + ")");
+        }
+        const int accepted_fd = workerlet::win32::wrap_socket_osfhandle(accepted);
+        require(accepted_fd >= 0, "cannot wrap accepted Restricted Token socket");
+        workerlet::host::AdminPeerCredentials restricted_peer;
+        std::string restricted_error;
+        const bool accepted_creds = workerlet::host::query_admin_peer_credentials(
+            accepted_fd, &restricted_peer, &restricted_error);
+        workerlet::test_fs::close_fd(accepted_fd);
+        (void)WaitForSingleObject(pi.hProcess, 5000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        closesocket(srv);
+        (void)workerlet::test_fs::unlink_path(restricted_sock_path);
+        workerlet::test_fs::remove_tree_best_effort(restricted_dir);
+        require(!accepted_creds, "Admin API accepted a same-user Restricted Token / Low-IL peer");
 #else
         require(peer.uid == static_cast<std::uint64_t>(geteuid()) &&
                     peer.gid == static_cast<std::uint64_t>(getegid()),
@@ -287,6 +416,65 @@ int main(int argc, char** argv) {
         workerlet::test_fs::close_fd(listener);
         require(workerlet::test_fs::unlink_path(path), "cannot remove Admin listener fixture");
         workerlet::test_fs::remove_tree_best_effort(directory);
+#if defined(_WIN32)
+        // WL-WM-P0-1: Windows listening sockets must set SO_EXCLUSIVEADDRUSE
+        // (never SO_REUSEADDR) so duplicate binds and local unprivileged port
+        // hijacking fail closed.
+        {
+            auto routing = std::make_shared<workerlet::host::RoutingTable>();
+            workerlet::host::ManagedListenerOptions first_opts;
+            first_opts.config.name = "excl-test-1";
+            first_opts.config.tcp = "127.0.0.1:0";
+            first_opts.config.public_scheme = "http";
+            first_opts.config.public_authority = "127.0.0.1:0";
+            first_opts.config.public_origin_auto = true;
+            first_opts.config.routing.mode = "single";
+            first_opts.config.routing.single_app = "orders";
+            first_opts.routing = routing;
+            workerlet::host::ManagedListener first_listener(std::move(first_opts));
+            std::string listen_err;
+            require(first_listener.start(&listen_err),
+                    "cannot start ManagedListener for SO_EXCLUSIVEADDRUSE check: " + listen_err);
+            const std::uint16_t port = first_listener.bound_port();
+            require(port > 0, "ManagedListener bound port was zero");
+
+            // 1. Competing ManagedListener on the exact same port must fail.
+            workerlet::host::ManagedListenerOptions dup_opts;
+            dup_opts.config.name = "excl-test-2";
+            dup_opts.config.tcp = "127.0.0.1:" + std::to_string(port);
+            dup_opts.config.public_scheme = "http";
+            dup_opts.config.public_authority = dup_opts.config.tcp;
+            dup_opts.config.routing.mode = "single";
+            dup_opts.config.routing.single_app = "orders";
+            dup_opts.routing = routing;
+            workerlet::host::ManagedListener dup_listener(std::move(dup_opts));
+            std::string dup_err;
+            require(!dup_listener.start(&dup_err),
+                    "duplicate ManagedListener unexpectedly bound the same Windows port");
+
+            // 2. Raw local socket requesting SO_REUSEADDR must also be blocked.
+            const SOCKET hijacker = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            require(hijacker != INVALID_SOCKET, "cannot create hijacker probe socket");
+            const BOOL reuse = TRUE;
+            (void)setsockopt(hijacker, SOL_SOCKET, SO_REUSEADDR,
+                             reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+            struct sockaddr_in sin = {};
+            sin.sin_family = AF_INET;
+            sin.sin_port = htons(port);
+            sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            const int hijack_rc =
+                bind(hijacker, reinterpret_cast<const struct sockaddr*>(&sin), sizeof(sin));
+            const int hijack_err = hijack_rc != 0 ? WSAGetLastError() : 0;
+            closesocket(hijacker);
+            require(hijack_rc != 0 && (hijack_err == WSAEACCES || hijack_err == WSAEADDRINUSE),
+                    "SO_REUSEADDR hijacker bound a ManagedListener port (rc=" +
+                        std::to_string(hijack_rc) + ", wsa=" + std::to_string(hijack_err) + ")");
+
+            first_listener.request_stop();
+            std::string stop_err;
+            (void)first_listener.wait(&stop_err);
+        }
+#endif
         std::cout << "PASS" << std::endl;
         return 0;
     }
@@ -316,6 +504,18 @@ int main(int argc, char** argv) {
                 "unauthorized Admin peer reached a coordinator callback");
 
 #if defined(_WIN32)
+        // WL-WM-P0-2: empty Windows SIDs must fail closed (never fall through to
+        // POSIX uid == uid comparison where 0 == 0).
+        {
+            workerlet::host::AdminAuthorization empty_auth;
+            workerlet::host::AdminPeerCredentials empty_peer;
+            require(!workerlet::host::admin_peer_authorized(empty_auth, empty_peer),
+                    "empty Windows Admin authorization and peer SID failed open");
+            require(!workerlet::host::admin_peer_authorized(empty_auth, peer),
+                    "empty Windows Admin allowed SID failed open");
+            require(!workerlet::host::admin_peer_authorized(options.authorization, empty_peer),
+                    "empty Windows Admin peer SID failed open");
+        }
         options.authorization.allowed_user_sid = peer.user_sid;
         require(workerlet::host::admin_peer_authorized(options.authorization, peer),
                 "configured Admin user SID did not authorize its peer");

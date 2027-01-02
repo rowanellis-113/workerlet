@@ -188,7 +188,7 @@ bool AdminService::start(std::string* error) {
         return false;
     }
     try {
-        thread_ = std::thread(&AdminService::accept_loop, this);
+        thread_ = workerlet::HostThread(&AdminService::accept_loop, this);
     } catch (...) {
         close(listener_);
         listener_ = -1;
@@ -297,8 +297,11 @@ void AdminService::accept_loop() {
             active_fd_ = fd;
         }
         std::string ignored;
-        (void)serve_accepted_admin_http_connection(fd, options_.http, backend_, &ignored,
-                                                   stop_pipe_[0]);
+        const bool served = serve_accepted_admin_http_connection(fd, options_.http, backend_,
+                                                                 &ignored, stop_pipe_[0]);
+        if (served) {
+            finish_admin_http_connection_close(fd, stop_pipe_[0]);
+        }
         {
             // Clear the active fd under the same lock request_stop uses,
             // THEN close: a concurrent stop either sees the live fd (and

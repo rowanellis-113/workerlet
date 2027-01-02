@@ -253,11 +253,7 @@ function matrix(platform = 'linux') {
     schema: 'workerlet-workerd-ws-reference-v1',
     binary_sha256: lock.binary_sha256,
   };
-  const candidates = (
-    platform === 'win32'
-      ? ['single-worker', 'static-pool']
-      : ['single-worker', 'static-pool', 'managed']
-  ).map((mode) => ({
+  const candidates = ['single-worker', 'static-pool', 'managed'].map((mode) => ({
     ...structuredClone(common),
     mode,
     reference_parity: false,
@@ -1719,7 +1715,6 @@ function archiveMatrix(platform = 'linux') {
     files['fanout-' + mode] = report;
   }
   for (const report of [outbound.reference, ...outbound.candidates]) {
-    if (platform === 'win32' && report.mode === 'managed') continue;
     const repeated = report.cases.find((c) => c.name === 'ws://localhost/badkey:echo');
     report.cases.push(...Array.from({ length: 140 }, () => structuredClone(repeated)));
     if (report.mode !== 'workerd') {
@@ -1962,8 +1957,7 @@ function archiveMatrix(platform = 'linux') {
     'websocket_frame_boundaries_static-pool',
     'websocket_frame_boundaries_managed',
   ];
-  const selectedNames =
-    platform === 'win32' ? names.filter((name) => !name.endsWith('_managed')) : names;
+  const selectedNames = names;
   const result = {
     files,
     expected: m.expected,
@@ -2046,7 +2040,7 @@ test('native asset locks bind the same source profile and distinct official exec
   assert.equal(referencePlatform(linux), 'linux');
   assert.equal(referencePlatform(windows), 'win32');
   assert.deepEqual(referenceBackendModes(linux), ['single-worker', 'static-pool', 'managed']);
-  assert.deepEqual(referenceBackendModes(windows), ['single-worker', 'static-pool']);
+  assert.deepEqual(referenceBackendModes(windows), ['single-worker', 'static-pool', 'managed']);
   assert.equal(
     windows.binary_sha256,
     'c8799724c4221af61dde76ed071aa5996b25c9bd5d247da94c166718cabe612a',
@@ -2098,178 +2092,44 @@ for (const [name, mutate] of [
     assert.throws(() => verifyArchive(m));
   });
 
-test('Windows requires 134 exact CTests and both supported backend reports', () => {
+test('Windows requires all 171 exact CTests and all three supported backend reports', () => {
   const m = archiveMatrix('win32');
-  const expectedNames = [
-    'workerd_ws_fixtures',
-    'workerd_ws_fixtures_static-pool',
-    'workerd_ws_reference',
-    'native_message_port_order_single-worker',
-    'native_message_port_order_static-pool',
-    'websocket_outbound_reference',
-    'websocket_outbound_single-worker',
-    'websocket_outbound_static-pool',
-    'workerd_ws_gate_controls',
-    'workerd_ws_gate_archive_controls',
-    'workerd_ws_gate_extension_controls',
-    'workerd_ws_gate_support_controls',
-    'workerd_ws_mutation_controls',
-    'workerd_throw_contract_controls',
-    'workerd_handler_error_contract_controls',
-    'workerd_owner_contract_controls',
-    'websocket_owner_lifecycle_reference',
-    'websocket_owner_lifecycle_single-worker',
-    'websocket_owner_lifecycle_static-pool',
-    'workerd_async_callback_contract_controls',
-    'websocket_async_callbacks_reference',
-    'websocket_async_callbacks_single-worker',
-    'websocket_async_callbacks_static-pool',
-    'websocket_async_budget_single-worker',
-    'websocket_async_budget_static-pool',
-    'workerd_reader_intrinsic_contract_controls',
-    'websocket_reader_intrinsics_reference',
-    'websocket_reader_intrinsics_single-worker',
-    'websocket_reader_intrinsics_static-pool',
-    'workerd_native_reader_lifecycle_contract_controls',
-    'websocket_native_reader_lifecycle_reference',
-    'workerd_reader_scope_contract_controls',
-    'websocket_reader_scope_reference',
-    'websocket_reader_scope_single-worker',
-    'websocket_reader_scope_static-pool',
-    'workerd_standard_reader_contract_controls',
-    'websocket_standard_readers_shapes_reference',
-    'websocket_standard_readers_ownership_reference',
-    'websocket_standard_readers_transfers_reference',
-    'websocket_native_reader_lifecycle_single-worker',
-    'websocket_native_reader_lifecycle_static-pool',
-    'websocket_standard_readers_shapes_single-worker',
-    'websocket_standard_readers_ownership_single-worker',
-    'websocket_standard_readers_transfers_single-worker',
-    'websocket_standard_readers_shapes_static-pool',
-    'websocket_standard_readers_ownership_static-pool',
-    'websocket_standard_readers_transfers_static-pool',
-    'workerd_cross_context_contract_controls',
-    'websocket_cross_context_reference',
-    'websocket_cross_context_single-worker',
-    'websocket_cross_context_static-pool',
-    'workerd_fetch_resource_contract_controls',
-    'websocket_fetch_resources_reference',
-    'websocket_fetch_resources_single-worker',
-    'websocket_fetch_resources_static-pool',
-    'workerd_ordinary_fetch_contract_controls',
-    'websocket_ordinary_fetch_core_reference',
-    'websocket_ordinary_fetch_core_single-worker',
-    'websocket_ordinary_fetch_core_static-pool',
-    'websocket_ordinary_fetch_pipelines_reference',
-    'websocket_ordinary_fetch_pipelines_single-worker',
-    'websocket_ordinary_fetch_pipelines_static-pool',
-    'websocket_ordinary_fetch_gated_reference',
-    'websocket_ordinary_fetch_gated_single-worker',
-    'websocket_ordinary_fetch_gated_static-pool',
-    'websocket_ordinary_fetch_views_reference',
-    'websocket_ordinary_fetch_views_single-worker',
-    'websocket_ordinary_fetch_views_static-pool',
-    'websocket_ordinary_fetch_bodies_reference',
-    'websocket_ordinary_fetch_bodies_single-worker',
-    'websocket_ordinary_fetch_bodies_static-pool',
-
-    'http_gzip_parser',
-    'workerd_http_codec_contract_controls',
-    'websocket_http_codec_decode_reference',
-    'websocket_http_codec_decode_single-worker',
-    'websocket_http_codec_decode_static-pool',
-    'websocket_http_codec_metadata_reference',
-    'websocket_http_codec_metadata_single-worker',
-    'websocket_http_codec_metadata_static-pool',
-    'workerd_fetch_upgrade_contract_controls',
-    'websocket_fetch_upgrade_reference',
-    'websocket_fetch_upgrade_single-worker',
-    'websocket_fetch_upgrade_static-pool',
-    'workerd_fetch_upgrade_lifetime_contract_controls',
-    'websocket_fetch_upgrade_lifetime_reference',
-    'websocket_fetch_upgrade_lifetime_single-worker',
-    'websocket_fetch_upgrade_lifetime_static-pool',
-    'workerd_fetch_proxy_contract_controls',
-    'websocket_fetch_proxy_reference',
-    'websocket_fetch_proxy_single-worker',
-    'websocket_fetch_proxy_static-pool',
-    'workerd_fetch_boundary_contract_controls',
-    'websocket_fetch_boundaries_reference',
-    'websocket_fetch_boundaries_single-worker',
-    'websocket_fetch_boundaries_static-pool',
-    'workerd_fetch_transition_contract_controls',
-    'websocket_fetch_transitions_reference',
-    'websocket_fetch_transitions_single-worker',
-    'websocket_fetch_transitions_static-pool',
-    'workerd_fetch_byob_contract_controls',
-    'websocket_fetch_byob_readers_reference',
-    'websocket_fetch_byob_readers_single-worker',
-    'websocket_fetch_byob_readers_static-pool',
-    'websocket_fetch_byob_constructors_reference',
-    'websocket_fetch_byob_constructors_single-worker',
-    'websocket_fetch_byob_constructors_static-pool',
-    'websocket_fetch_byob_reflect-standard_reference',
-    'websocket_fetch_byob_reflect-standard_single-worker',
-    'websocket_fetch_byob_reflect-standard_static-pool',
-    'websocket_fetch_byob_views-brands_reference',
-    'websocket_fetch_byob_views-brands_single-worker',
-    'websocket_fetch_byob_views-brands_static-pool',
-    'websocket_fetch_byob_bodies_reference',
-    'websocket_fetch_byob_bodies_single-worker',
-    'websocket_fetch_byob_bodies_static-pool',
-    'websocket_fetch_byob_standard-edges_reference',
-    'websocket_fetch_byob_standard-edges_single-worker',
-    'websocket_fetch_byob_standard-edges_static-pool',
-    'websocket_fetch_byob_standard-close_reference',
-    'websocket_fetch_byob_standard-close_single-worker',
-    'websocket_fetch_byob_standard-close_static-pool',
-    'workerd_crypto_contract_controls',
-    'websocket_crypto_reference',
-    'websocket_crypto_single-worker',
-    'websocket_crypto_static-pool',
-    'websocket_interop_reference',
-    'websocket_interop_single-worker',
-    'websocket_interop_static-pool',
-    'workerd_fanout_reference',
-    'workerd_fanout_single-worker',
-    'workerd_fanout_static-pool',
-    'websocket_frame_boundaries_reference',
-    'websocket_frame_boundaries_single-worker',
-    'websocket_frame_boundaries_static-pool',
-  ];
-  assert.deepEqual(requiredTestsFor(m.expected.lock).sort(), expectedNames.sort());
+  assert.deepEqual(
+    requiredTestsFor(m.expected.lock).sort(),
+    requiredTestsFor(matrix().expected.lock).sort(),
+  );
   const report = verifyArchive(m);
-  assert.equal(report.tests.length, 134);
-  assert.deepEqual(report.modes, ['single-worker', 'static-pool']);
+  assert.equal(report.tests.length, 171);
+  assert.deepEqual(report.modes, ['single-worker', 'static-pool', 'managed']);
   for (const field of ['interop', 'fanout', 'frames', 'owners', 'crossContext', 'fetchResources'])
-    assert.equal(report[field].backends, 3);
+    assert.equal(report[field].backends, 4);
   assert.equal(report.owners.casesPerBackend, 17);
   assert.deepEqual(report.asyncCallbacks, {
     complete: true,
     casesPerBackend: 24,
-    backends: 3,
+    backends: 4,
     budgetCasesPerBackend: 5,
-    budgetBackends: 2,
+    budgetBackends: 3,
   });
-  assert.deepEqual(report.readerIntrinsics, { complete: true, casesPerBackend: 40, backends: 2 });
+  assert.deepEqual(report.readerIntrinsics, { complete: true, casesPerBackend: 40, backends: 3 });
   assert.deepEqual(report.nativeReaderLifecycle, {
     complete: true,
     casesPerBackend: 100,
-    backends: 2,
+    backends: 3,
   });
-  assert.deepEqual(report.readerScope, { complete: true, casesPerBackend: 160, backends: 2 });
+  assert.deepEqual(report.readerScope, { complete: true, casesPerBackend: 160, backends: 3 });
   assert.deepEqual(report.standardReaders, {
     complete: true,
     casesPerBackend: 230,
     shardsPerBackend: 3,
-    backends: 2,
+    backends: 3,
   });
-  assert.deepEqual(report.crossContext, { complete: true, casesPerBackend: 26, backends: 3 });
-  assert.deepEqual(report.fetchResources, { complete: true, casesPerBackend: 32, backends: 3 });
+  assert.deepEqual(report.crossContext, { complete: true, casesPerBackend: 26, backends: 4 });
+  assert.deepEqual(report.fetchResources, { complete: true, casesPerBackend: 32, backends: 4 });
   assert.deepEqual(report.ordinaryFetch, {
     complete: true,
     casesPerBackend: 106,
-    backends: 3,
+    backends: 4,
     shards: [
       { shard: 'core', cases: 30 },
       { shard: 'pipelines', cases: 14 },
@@ -2281,28 +2141,28 @@ test('Windows requires 134 exact CTests and both supported backend reports', () 
   assert.deepEqual(report.httpCodec, {
     complete: true,
     casesPerBackend: 65,
-    backends: 3,
+    backends: 4,
     shards: [
       { shard: 'decode', cases: 34 },
       { shard: 'metadata', cases: 31 },
     ],
   });
-  assert.deepEqual(report.fetchUpgrade, { complete: true, casesPerBackend: 13, backends: 2 });
+  assert.deepEqual(report.fetchUpgrade, { complete: true, casesPerBackend: 13, backends: 3 });
   assert.deepEqual(report.fetchUpgradeLifetime, {
     complete: true,
     casesPerBackend: 19,
-    backends: 2,
+    backends: 3,
   });
-  assert.deepEqual(report.fetchProxy, { complete: true, casesPerBackend: 22, backends: 2 });
-  assert.deepEqual(report.fetchBoundaries, { complete: true, casesPerBackend: 22, backends: 2 });
-  assert.deepEqual(report.fetchTransitions, { complete: true, casesPerBackend: 46, backends: 2 });
+  assert.deepEqual(report.fetchProxy, { complete: true, casesPerBackend: 22, backends: 3 });
+  assert.deepEqual(report.fetchBoundaries, { complete: true, casesPerBackend: 22, backends: 3 });
+  assert.deepEqual(report.fetchTransitions, { complete: true, casesPerBackend: 46, backends: 3 });
   assert.deepEqual(report.fetchBYOB, {
     complete: true,
     casesPerBackend: 487,
-    backends: 2,
+    backends: 3,
     shardsPerBackend: 7,
   });
-  assert.deepEqual(report.crypto, { complete: true, casesPerBackend: 42, backends: 2 });
+  assert.deepEqual(report.crypto, { complete: true, casesPerBackend: 42, backends: 3 });
   assert.equal(
     requiredTestsFor(matrix().expected.lock).length,
     171,
@@ -2578,16 +2438,18 @@ for (const name of [
   'cross-context-static-pool',
 ])
   test(`Windows rejects missing actual backend report ${name}`, () => {
-    const m = archiveMatrix('win32');
-    delete m.files[name];
-    assert.throws(() => verifyArchive(m));
+    for (const candidate of [name, name.replace('static-pool', 'managed')]) {
+      const m = archiveMatrix('win32');
+      delete m.files[candidate];
+      assert.throws(() => verifyArchive(m));
+    }
   });
 
-test('Windows rejects an invented managed backend in the required test inventory', () => {
+test('Windows rejects an invented backend in the required test inventory', () => {
   const m = archiveMatrix('win32');
   m.junit = m.junit.replace(
     '</testsuite>',
-    '<testcase name="workerd_ws_fixtures_managed"/></testsuite>',
+    '<testcase name="workerd_ws_fixtures_invented"/></testsuite>',
   );
   assert.throws(() => verifyArchive(m), /required platform CTests actually executed/);
 });

@@ -54,7 +54,7 @@ export class QuotaExceededError extends DOMExceptionCtor {
     };
   }
 
-  constructor(message = '', options = {}) {
+  constructor(message = '', options = undefined) {
     const text = message === undefined ? '' : `${message}`;
     let quota = null;
     let requested = null;
@@ -126,7 +126,7 @@ export function cloneDomException(source) {
       fnCall.call(domExceptionNameGet, source),
     );
   }
-  const options = {};
+  const options = { __proto__: null };
   if (record.quota !== null) options.quota = record.quota;
   if (record.requested !== null) options.requested = record.requested;
   return new QuotaExceededError(record.message, options);

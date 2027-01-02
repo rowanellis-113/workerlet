@@ -208,7 +208,7 @@ std::shared_ptr<GenerationPool> GenerationPool::create(GenerationPoolOptions opt
     // destroyed — its drain would never run and every worker would leak.
     // Lifetime is safe: wait() joins the pump before the pool is freed,
     // and every pump exit runs inside finalize_drain.
-    pool->pump_thread_ = std::thread([target = pool.get()] { target->pump_loop(); });
+    pool->pump_thread_ = workerlet::HostThread([target = pool.get()] { target->pump_loop(); });
     return pool;
 }
 
@@ -268,7 +268,7 @@ GenerationPool::create_adopted(GenerationPoolOptions options, std::vector<worker
     pool->stable_since_ms_ = pool->min_ready_ > 0 ? steady_ms() : 0;
     // Bare pointer, same lifetime contract as create() (see above): never
     // self-hold the pool, or an aborted §9.3 activation leaks every worker.
-    pool->pump_thread_ = std::thread([target = pool.get()] { target->pump_loop(); });
+    pool->pump_thread_ = workerlet::HostThread([target = pool.get()] { target->pump_loop(); });
     return pool;
 }
 
@@ -1210,7 +1210,7 @@ void GenerationPool::pump_loop() {
                     ++replacements_in_flight_;
                     auto done = std::make_shared<std::atomic<bool>>(false);
                     replacement_threads_.push_back(ReplacementWorker{
-                        std::thread([owner = this, index, done] {
+                        workerlet::HostThread([owner = this, index, done] {
                             struct FinishGuard {
                                 std::shared_ptr<std::atomic<bool>> flag;
                                 ~FinishGuard() {
@@ -1231,7 +1231,7 @@ void GenerationPool::pump_loop() {
         // Reap finished replacement threads and exited retired executors out
         // from under the mutex so long-lived pools do not accumulate threads.
         {
-            std::vector<std::thread> finished_replacements;
+            std::vector<workerlet::HostThread> finished_replacements;
             for (std::size_t i = 0; i < replacement_threads_.size();) {
                 if (replacement_threads_[i].finished &&
                     replacement_threads_[i].finished->load(std::memory_order_acquire)) {
@@ -1267,7 +1267,7 @@ void GenerationPool::pump_loop() {
             }
             if (!finished_replacements.empty() || !join_retired.empty()) {
                 lock.unlock();
-                for (std::thread& thread : finished_replacements) {
+                for (workerlet::HostThread& thread : finished_replacements) {
                     if (thread.joinable()) {
                         thread.join();
                     }

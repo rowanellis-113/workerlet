@@ -85,8 +85,9 @@ void warm_pre_sandbox_uv_threadpool(bool strict_sandbox,
 
 #if defined(_WIN32)
 bool normalize_windows_fs_path(const std::string& input, std::string* normalized) {
-    if (input.size() < 3 || !std::isalpha(static_cast<unsigned char>(input[0])) ||
-        input[1] != ':' || (input[2] != '/' && input[2] != '\\')) {
+    if (!normalized || input.size() < 3 || input.size() > 4096 ||
+        !std::isalpha(static_cast<unsigned char>(input[0])) || input[1] != ':' ||
+        (input[2] != '/' && input[2] != '\\')) {
         return false;
     }
     std::vector<std::string> components;
@@ -116,9 +117,120 @@ bool normalize_windows_fs_path(const std::string& input, std::string* normalized
         }
         out += components[index];
     }
+    if (!workerlet::is_valid_policy_fs_path(out)) {
+        return false;
+    }
     *normalized = std::move(out);
     return true;
 }
+
+namespace {
+
+bool win32_handle_final_policy_path(HANDLE handle, std::string* out_path) {
+    if (!out_path || handle == NULL || handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    const DWORD needed =
+        GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (needed == 0) {
+        return false;
+    }
+    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+    const DWORD written =
+        GetFinalPathNameByHandleW(handle, &wide[0], needed, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (written == 0 || written >= needed) {
+        return false;
+    }
+    wide.resize(static_cast<std::size_t>(written));
+    if (wide.compare(0, 8, L"\\\\?\\UNC\\") == 0) {
+        return false;
+    }
+    if (wide.compare(0, 4, L"\\\\?\\") == 0) {
+        wide.erase(0, 4);
+    }
+    std::string utf8;
+    if (!workerlet::win32::wide_to_utf8(wide, &utf8) || utf8.empty()) {
+        return false;
+    }
+    std::string normalized;
+    if (!normalize_windows_fs_path(utf8, &normalized)) {
+        return false;
+    }
+    *out_path = std::move(normalized);
+    return true;
+}
+
+// Re-verifies the opened OS handle's normalized final path (via
+// GetFinalPathNameByHandleW) against CapabilityPolicy so NTFS 8.3 short names
+// (e.g. SECRET~1) cannot bypass DENY rules on WASI preopens or Binding FS ops.
+bool win32_verify_binding_final_path(const workerlet::CapabilityPolicy& policy,
+                                     workerlet_permission_name permission,
+                                     const std::string& path) {
+    std::string normalized;
+    if (!normalize_windows_fs_path(path, &normalized)) {
+        return false;
+    }
+    std::string probe = normalized;
+    std::string suffix;
+    for (;;) {
+        std::wstring wide;
+        if (!workerlet::win32::utf8_to_wide(probe, &wide) || wide.empty()) {
+            return false;
+        }
+        for (wchar_t& ch : wide) {
+            if (ch == L'/') {
+                ch = L'\\';
+            }
+        }
+        const HANDLE handle = CreateFileW(
+            wide.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (handle != INVALID_HANDLE_VALUE) {
+            FILE_ATTRIBUTE_TAG_INFO tag_info = {};
+            const bool tag_ok = GetFileInformationByHandleEx(handle, FileAttributeTagInfo,
+                                                             &tag_info, sizeof(tag_info)) != 0;
+            if (!tag_ok || (tag_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                CloseHandle(handle);
+                return false;
+            }
+            std::string final_prefix;
+            const bool resolved_ok = win32_handle_final_policy_path(handle, &final_prefix);
+            CloseHandle(handle);
+            if (!resolved_ok) {
+                return false;
+            }
+            std::string final_path = final_prefix;
+            if (!suffix.empty()) {
+                if (!final_path.empty() && final_path.back() == '/') {
+                    final_path += suffix.substr(1);
+                } else {
+                    final_path += suffix;
+                }
+            }
+            if (!workerlet::is_valid_policy_fs_path(final_path)) {
+                return false;
+            }
+            return policy.evaluate_final_path(permission, final_path).state ==
+                   WORKERLET_PERMISSION_STATE_GRANTED;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) {
+            return false;
+        }
+        if (probe.size() <= 3) {
+            return false;
+        }
+        const std::size_t slash = probe.rfind('/');
+        if (slash == std::string::npos || slash < 2) {
+            return false;
+        }
+        suffix = probe.substr(slash) + suffix;
+        probe = (slash == 2) ? probe.substr(0, 3) : probe.substr(0, slash);
+    }
+}
+
+} // namespace
 #endif
 
 bool WorkerRuntime::configure_startup_policies_and_sandbox(uint32_t* sandbox_features,
@@ -456,6 +568,9 @@ bool WorkerRuntime::binding_path_allowed(const std::string& path) {
     if (original != normalized)
         return false;
     size_t pos = 3;
+#elif defined(__APPLE__)
+    const std::string normalized = workerlet::canonicalize_darwin_system_symlink_path(path);
+    size_t pos = 1;
 #else
     const std::string& normalized = path;
     size_t pos = 1;
@@ -478,14 +593,8 @@ bool WorkerRuntime::binding_path_allowed(const std::string& path) {
         struct stat st = {};
         if (lstat(prefix.c_str(), &st) < 0)
             return errno == ENOENT;
-#if defined(__APPLE__)
-        // These aliases are part of the read-only system volume.
-        if (S_ISLNK(st.st_mode) && prefix != "/tmp" && prefix != "/var" && prefix != "/etc")
-            return false;
-#else
         if (S_ISLNK(st.st_mode))
             return false;
-#endif
 #endif
         if (end == std::string::npos)
             break;
@@ -527,9 +636,20 @@ int WorkerRuntime::binding_fs_check(void* opaque, const char* path, int access_k
         }
         return 0;
     }
-    const workerlet::PermissionDecision decision = policy->capability.evaluate(
-        access_kind == 1 ? WORKERLET_PERMISSION_WRITE : WORKERLET_PERMISSION_READ, path);
-    if (decision.state != WORKERLET_PERMISSION_STATE_GRANTED || !binding_path_allowed(path)) {
+    const workerlet_permission_name permission =
+        access_kind == 1 ? WORKERLET_PERMISSION_WRITE : WORKERLET_PERMISSION_READ;
+#if defined(__APPLE__)
+    const std::string checked_path = workerlet::canonicalize_darwin_system_symlink_path(path);
+#else
+    const std::string checked_path(path);
+#endif
+    const workerlet::PermissionDecision decision =
+        policy->capability.evaluate(permission, checked_path);
+    if (decision.state != WORKERLET_PERMISSION_STATE_GRANTED || !binding_path_allowed(checked_path)
+#if defined(_WIN32)
+        || !win32_verify_binding_final_path(policy->capability, permission, checked_path)
+#endif
+    ) {
         if (reason && reason_size != 0) {
             const std::string text = std::string("fs denied by binding policy: ") + path;
             std::snprintf(reason, reason_size, "%s", text.c_str());

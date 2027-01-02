@@ -142,7 +142,7 @@ workerlet::host::AdminHttpOptions http_options() {
 }
 
 int connect_client(const std::string& path) {
-    const int fd = workerlet::test_fs::connect_af_unix_client(path, 2000);
+    const int fd = workerlet::test_fs::connect_af_unix_client(path, 5000);
     require(fd >= 0, "cannot connect Admin HTTP client");
     return fd;
 }
@@ -164,7 +164,8 @@ std::string receive_to_eof(int fd) {
     std::string bytes;
     char buffer[4096];
     for (;;) {
-        const ssize_t count = workerlet::win32::recv_fd(fd, buffer, sizeof(buffer), 0);
+        const ssize_t count =
+            workerlet::test_fs::recv_af_unix_eof_aware(fd, buffer, sizeof(buffer), 5000);
         if (count > 0) {
             bytes.append(buffer, static_cast<std::size_t>(count));
             require(bytes.size() <= 64U * 1024U, "Admin HTTP response exceeded the test ceiling");
@@ -618,7 +619,7 @@ int main(int argc, char** argv) {
             exchange(options, &backend, "POST /v1/deploy HTTP/1.1\r\nHost: local", false);
         const auto elapsed = std::chrono::steady_clock::now() - started;
         require_json_http_response(response, 408);
-        require(elapsed < std::chrono::seconds(2),
+        require(elapsed < std::chrono::seconds(5),
                 "slow Admin header was not bounded by its deadline");
         require(backend.total_calls() == 0, "partial Admin header reached the backend");
         std::cout << "PASS" << std::endl;

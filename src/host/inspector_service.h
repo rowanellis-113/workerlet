@@ -193,7 +193,7 @@ struct InspectorServiceOptions {
 #ifdef WORKERLET_RUNTIME_VERSION
     std::string browser_version = std::string("workerlet/") + WORKERLET_RUNTIME_VERSION;
 #else
-    std::string browser_version = "workerlet/0.7.3";
+    std::string browser_version = "workerlet/0.7.4";
 #endif
     std::size_t max_active_http_conns = kInspectorMaxActiveHttpConns;
     std::uint32_t http_timeout_ms = kInspectorDefaultHttpTimeoutMs;

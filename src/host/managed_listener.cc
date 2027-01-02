@@ -43,7 +43,7 @@
 #include <set>
 #include <string>
 #include <string_view>
-#include <thread>
+#include "common/host_thread.h"
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -1075,7 +1075,7 @@ class ManagedListenerImpl : public std::enable_shared_from_this<ManagedListenerI
     bool stop_posted_ = false;
     bool io_stopped_ = false;
     std::vector<std::function<void()>> stop_callbacks_;
-    std::thread io_thread_;
+    workerlet::HostThread io_thread_;
     std::once_flag wait_once_;
 };
 
@@ -1686,6 +1686,20 @@ bool ManagedListenerImpl::start(std::string* error) {
         }
         return false;
     }
+#if defined(_WIN32)
+    {
+        const BOOL exclusive = TRUE;
+        if (setsockopt(acceptor_->native_handle(), SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                       reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) != 0) {
+            const int wsa_err = WSAGetLastError();
+            if (error != nullptr) {
+                *error = "listener " + options_.config.name +
+                         ": SO_EXCLUSIVEADDRUSE failed (wsa=" + std::to_string(wsa_err) + ")";
+            }
+            return false;
+        }
+    }
+#else
     acceptor_->set_option(asio::socket_base::reuse_address(true), ec);
     if (ec) {
         if (error != nullptr) {
@@ -1693,6 +1707,7 @@ bool ManagedListenerImpl::start(std::string* error) {
         }
         return false;
     }
+#endif
     acceptor_->bind(endpoint, ec);
     if (ec) {
         if (error != nullptr) {
@@ -1769,7 +1784,7 @@ bool ManagedListenerImpl::start(std::string* error) {
         });
 
     io_running_.store(true, std::memory_order_release);
-    io_thread_ = std::thread([self = shared_from_this()] { self->io_loop(); });
+    io_thread_ = workerlet::HostThread([self = shared_from_this()] { self->io_loop(); });
     return true;
 }
 

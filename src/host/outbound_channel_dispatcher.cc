@@ -13,8 +13,10 @@
 #include <boost/asio/strand.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
+#include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/pem.h>
 #include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
@@ -47,6 +49,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -56,7 +59,7 @@
 #include <optional>
 #include <set>
 #include <string_view>
-#include <thread>
+#include "common/host_thread.h"
 #include <utility>
 #include <vector>
 
@@ -288,23 +291,73 @@ TlsTrustStoreResult configure_tls_trust_store(SSL_CTX* ctx) {
     }
     HCERTSTORE sys_store = CertOpenSystemStoreW(0, L"ROOT");
     if (sys_store != nullptr) {
+#ifdef CERT_DISALLOWED_FILETIME_PROP_ID
+        constexpr DWORD kDisallowedPropId = CERT_DISALLOWED_FILETIME_PROP_ID;
+#else
+        constexpr DWORD kDisallowedPropId = 104;
+#endif
+#ifdef szOID_PKIX_KP_SERVER_AUTH
+        constexpr const char* kServerAuthOid = szOID_PKIX_KP_SERVER_AUTH;
+#else
+        constexpr const char* kServerAuthOid = "1.3.6.1.5.5.7.3.1";
+#endif
+#ifdef szOID_ANY_ENHANCED_KEY_USAGE
+        constexpr const char* kAnyEkuOid = szOID_ANY_ENHANCED_KEY_USAGE;
+#else
+        constexpr const char* kAnyEkuOid = "2.5.29.37.0";
+#endif
         PCCERT_CONTEXT cert_ctx = nullptr;
         while ((cert_ctx = CertEnumCertificatesInStore(sys_store, cert_ctx)) != nullptr) {
             if ((cert_ctx->dwCertEncodingType & X509_ASN_ENCODING) == 0 ||
-                cert_ctx->pbCertEncoded == nullptr || cert_ctx->cbCertEncoded == 0) {
+                cert_ctx->pbCertEncoded == nullptr || cert_ctx->cbCertEncoded == 0 ||
+                cert_ctx->pCertInfo == nullptr) {
+                continue;
+            }
+            DWORD disallowed_cb = 0;
+            if (CertGetCertificateContextProperty(cert_ctx, kDisallowedPropId, nullptr,
+                                                  &disallowed_cb)) {
+                continue;
+            }
+            if (CertVerifyTimeValidity(nullptr, cert_ctx->pCertInfo) > 0) {
                 continue;
             }
             DWORD eku_bytes = 0;
+            SetLastError(ERROR_SUCCESS);
             if (CertGetEnhancedKeyUsage(cert_ctx, CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG, nullptr,
-                                        &eku_bytes) &&
-                eku_bytes >= sizeof(CERT_ENHKEY_USAGE)) {
-                std::vector<unsigned char> eku_buf(eku_bytes);
-                auto* usage = reinterpret_cast<CERT_ENHKEY_USAGE*>(eku_buf.data());
-                if (CertGetEnhancedKeyUsage(cert_ctx, CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG, usage,
-                                            &eku_bytes) &&
-                    usage->cUsageIdentifier == 0) {
+                                        &eku_bytes)) {
+                if (eku_bytes < sizeof(CERT_ENHKEY_USAGE)) {
                     continue;
                 }
+                std::vector<unsigned char> eku_buf(eku_bytes);
+                auto* usage = reinterpret_cast<CERT_ENHKEY_USAGE*>(eku_buf.data());
+                SetLastError(ERROR_SUCCESS);
+                if (!CertGetEnhancedKeyUsage(cert_ctx, CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG, usage,
+                                             &eku_bytes)) {
+                    if (GetLastError() != static_cast<DWORD>(CRYPT_E_NOT_FOUND)) {
+                        continue;
+                    }
+                } else if (usage->cUsageIdentifier == 0) {
+                    if (GetLastError() != static_cast<DWORD>(CRYPT_E_NOT_FOUND)) {
+                        continue;
+                    }
+                } else {
+                    bool allows_server_auth = false;
+                    if (usage->rgpszUsageIdentifier != nullptr) {
+                        for (DWORD i = 0; i < usage->cUsageIdentifier; ++i) {
+                            const char* oid = usage->rgpszUsageIdentifier[i];
+                            if (oid != nullptr && (std::strcmp(oid, kServerAuthOid) == 0 ||
+                                                   std::strcmp(oid, kAnyEkuOid) == 0)) {
+                                allows_server_auth = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!allows_server_auth) {
+                        continue;
+                    }
+                }
+            } else if (GetLastError() != static_cast<DWORD>(CRYPT_E_NOT_FOUND)) {
+                continue;
             }
             const unsigned char* der = cert_ctx->pbCertEncoded;
             X509* x509 = d2i_X509(nullptr, &der, static_cast<long>(cert_ctx->cbCertEncoded));
@@ -323,40 +376,219 @@ TlsTrustStoreResult configure_tls_trust_store(SSL_CTX* ctx) {
     ERR_clear_error();
     return result;
 #elif defined(__APPLE__)
+    using Sha256Fingerprint = std::array<unsigned char, 32>;
+    const auto x509_sha256 = [](X509* cert, Sha256Fingerprint* out) -> bool {
+        if (cert == nullptr || out == nullptr) {
+            return false;
+        }
+        unsigned int md_len = 0;
+        if (X509_digest(cert, EVP_sha256(), out->data(), &md_len) != 1 || md_len != out->size()) {
+            ERR_clear_error();
+            return false;
+        }
+        return true;
+    };
+    enum class AppleSslTrust { kUnspecified, kTrust, kDeny };
+    const auto evaluate_darwin_ssl_trust = [](SecCertificateRef cert,
+                                              SecTrustSettingsDomain domain) -> AppleSslTrust {
+        CFArrayRef trust_settings = nullptr;
+        const OSStatus st = SecTrustSettingsCopyTrustSettings(cert, domain, &trust_settings);
+        if (st == errSecItemNotFound) {
+            return AppleSslTrust::kUnspecified;
+        }
+        if (st != errSecSuccess || trust_settings == nullptr) {
+            if (trust_settings != nullptr) {
+                CFRelease(trust_settings);
+            }
+            return AppleSslTrust::kUnspecified;
+        }
+        const CFIndex count = CFArrayGetCount(trust_settings);
+        if (count == 0) {
+            // An empty trust settings array unconditionally means TrustRoot for all policies.
+            CFRelease(trust_settings);
+            return AppleSslTrust::kTrust;
+        }
+        AppleSslTrust ssl_specific_decision = AppleSslTrust::kUnspecified;
+        AppleSslTrust wildcard_decision = AppleSslTrust::kUnspecified;
+        for (CFIndex i = 0; i < count; ++i) {
+            const void* entry = CFArrayGetValueAtIndex(trust_settings, i);
+            if (entry == nullptr || CFGetTypeID(entry) != CFDictionaryGetTypeID()) {
+                continue;
+            }
+            auto dict = static_cast<CFDictionaryRef>(entry);
+            // Do not promote hostname-scoped trust exceptions into global trust roots.
+            if (CFDictionaryGetValue(dict, kSecTrustSettingsPolicyString) != nullptr) {
+                continue;
+            }
+            bool is_ssl_specific = false;
+            const void* policy_val = CFDictionaryGetValue(dict, kSecTrustSettingsPolicy);
+            if (policy_val != nullptr) {
+                if (CFGetTypeID(policy_val) != SecPolicyGetTypeID()) {
+                    continue;
+                }
+                auto policy_ref = static_cast<SecPolicyRef>(const_cast<void*>(policy_val));
+                CFDictionaryRef props = SecPolicyCopyProperties(policy_ref);
+                if (props == nullptr) {
+                    continue;
+                }
+                const void* oid_val = CFDictionaryGetValue(props, kSecPolicyOid);
+                const bool matches_ssl = oid_val != nullptr &&
+                                         CFGetTypeID(oid_val) == CFStringGetTypeID() &&
+                                         CFEqual(oid_val, kSecPolicyAppleSSL);
+                CFRelease(props);
+                if (!matches_ssl) {
+                    continue;
+                }
+                is_ssl_specific = true;
+            }
+            SInt32 trust_result = static_cast<SInt32>(kSecTrustSettingsResultTrustRoot);
+            const void* res_val = CFDictionaryGetValue(dict, kSecTrustSettingsResult);
+            if (res_val != nullptr) {
+                if (CFGetTypeID(res_val) != CFNumberGetTypeID() ||
+                    !CFNumberGetValue(static_cast<CFNumberRef>(res_val), kCFNumberSInt32Type,
+                                      &trust_result)) {
+                    continue;
+                }
+            }
+            if (trust_result < 0) {
+                continue;
+            }
+            const std::uint32_t result_code = static_cast<std::uint32_t>(trust_result);
+            AppleSslTrust& target_decision =
+                is_ssl_specific ? ssl_specific_decision : wildcard_decision;
+            if (result_code == static_cast<std::uint32_t>(kSecTrustSettingsResultDeny)) {
+                target_decision = AppleSslTrust::kDeny;
+            } else if ((result_code ==
+                            static_cast<std::uint32_t>(kSecTrustSettingsResultTrustRoot) ||
+                        result_code ==
+                            static_cast<std::uint32_t>(kSecTrustSettingsResultTrustAsRoot)) &&
+                       target_decision != AppleSslTrust::kDeny) {
+                target_decision = AppleSslTrust::kTrust;
+            }
+        }
+        CFRelease(trust_settings);
+        return ssl_specific_decision != AppleSslTrust::kUnspecified ? ssl_specific_decision
+                                                                    : wildcard_decision;
+    };
+
+    std::set<Sha256Fingerprint> decided_fingerprints;
+    std::set<Sha256Fingerprint> denied_fingerprints;
+    std::set<Sha256Fingerprint> added_fingerprints;
+
+    // Strict Apple domain precedence: User > Admin > System. A certificate
+    // explicitly decided (Trust or Deny) in a higher-precedence domain is not
+    // overridden by a lower-precedence domain.
+    const SecTrustSettingsDomain domains[] = {
+        kSecTrustSettingsDomainUser,
+        kSecTrustSettingsDomainAdmin,
+        kSecTrustSettingsDomainSystem,
+    };
+    for (const SecTrustSettingsDomain domain : domains) {
+        CFArrayRef certs = nullptr;
+        if (SecTrustSettingsCopyCertificates(domain, &certs) != errSecSuccess || certs == nullptr) {
+            if (certs != nullptr) {
+                CFRelease(certs);
+            }
+            continue;
+        }
+        const CFIndex count = CFArrayGetCount(certs);
+        for (CFIndex i = 0; i < count; ++i) {
+            const void* item = CFArrayGetValueAtIndex(certs, i);
+            if (item == nullptr || CFGetTypeID(item) != SecCertificateGetTypeID()) {
+                continue;
+            }
+            auto cert_ref = static_cast<SecCertificateRef>(const_cast<void*>(item));
+            const AppleSslTrust trust = evaluate_darwin_ssl_trust(cert_ref, domain);
+            if (trust == AppleSslTrust::kUnspecified) {
+                continue;
+            }
+            CFDataRef der_data = SecCertificateCopyData(cert_ref);
+            if (der_data == nullptr) {
+                continue;
+            }
+            const unsigned char* der = CFDataGetBytePtr(der_data);
+            const CFIndex der_len = CFDataGetLength(der_data);
+            if (der != nullptr && der_len > 0) {
+                X509* x509 = d2i_X509(nullptr, &der, static_cast<long>(der_len));
+                if (x509 != nullptr) {
+                    Sha256Fingerprint fp{};
+                    if (x509_sha256(x509, &fp) && decided_fingerprints.insert(fp).second) {
+                        if (trust == AppleSslTrust::kDeny) {
+                            denied_fingerprints.insert(fp);
+                        } else if (added_fingerprints.insert(fp).second) {
+                            (void)X509_STORE_add_cert(store, x509);
+                            ERR_clear_error();
+                        }
+                    }
+                    X509_free(x509);
+                } else {
+                    ERR_clear_error();
+                }
+            }
+            CFRelease(der_data);
+        }
+        CFRelease(certs);
+    }
+
     const char* const bundle_candidates[] = {
         X509_get_default_cert_file(),
         "/etc/ssl/cert.pem",
     };
     std::set<std::string> seen_files;
+    bool loaded_pem_bundle = false;
     for (const char* candidate : bundle_candidates) {
-        if (candidate == nullptr || candidate[0] == '\0' || !seen_files.insert(candidate).second)
+        if (candidate == nullptr || candidate[0] == '\0' || !seen_files.insert(candidate).second) {
             continue;
-        if (is_readable_nonempty_regular_file(candidate)) {
-            (void)SSL_CTX_load_verify_locations(ctx, candidate, nullptr);
-            ERR_clear_error();
-            if (count_store_certs(store) > 0)
-                break;
         }
+        if (!is_readable_nonempty_regular_file(candidate)) {
+            continue;
+        }
+        BIO* bio = BIO_new_file(candidate, "r");
+        if (bio == nullptr) {
+            ERR_clear_error();
+            continue;
+        }
+        X509* x509 = nullptr;
+        while ((x509 = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr)) != nullptr) {
+            Sha256Fingerprint fp{};
+            if (x509_sha256(x509, &fp) &&
+                denied_fingerprints.find(fp) == denied_fingerprints.end() &&
+                added_fingerprints.insert(fp).second) {
+                (void)X509_STORE_add_cert(store, x509);
+                ERR_clear_error();
+                loaded_pem_bundle = true;
+            }
+            X509_free(x509);
+        }
+        ERR_clear_error();
+        BIO_free(bio);
     }
-    if (count_store_certs(store) == 0) {
+    if (!loaded_pem_bundle && count_store_certs(store) == 0) {
         CFArrayRef anchors = nullptr;
         if (SecTrustCopyAnchorCertificates(&anchors) == errSecSuccess && anchors != nullptr) {
             const CFIndex count = CFArrayGetCount(anchors);
             for (CFIndex i = 0; i < count; ++i) {
                 const void* item = CFArrayGetValueAtIndex(anchors, i);
-                if (item == nullptr)
+                if (item == nullptr || CFGetTypeID(item) != SecCertificateGetTypeID()) {
                     continue;
-                auto cert_ref = reinterpret_cast<SecCertificateRef>(const_cast<void*>(item));
+                }
+                auto cert_ref = static_cast<SecCertificateRef>(const_cast<void*>(item));
                 CFDataRef der_data = SecCertificateCopyData(cert_ref);
-                if (der_data == nullptr)
+                if (der_data == nullptr) {
                     continue;
+                }
                 const unsigned char* der = CFDataGetBytePtr(der_data);
                 const CFIndex der_len = CFDataGetLength(der_data);
                 if (der != nullptr && der_len > 0) {
                     X509* x509 = d2i_X509(nullptr, &der, static_cast<long>(der_len));
                     if (x509 != nullptr) {
-                        (void)X509_STORE_add_cert(store, x509);
-                        ERR_clear_error();
+                        Sha256Fingerprint fp{};
+                        if (x509_sha256(x509, &fp) &&
+                            denied_fingerprints.find(fp) == denied_fingerprints.end() &&
+                            added_fingerprints.insert(fp).second) {
+                            (void)X509_STORE_add_cert(store, x509);
+                            ERR_clear_error();
+                        }
                         X509_free(x509);
                     } else {
                         ERR_clear_error();
@@ -482,7 +714,7 @@ struct OutboundChannelDispatcher::Impl {
     std::unique_ptr<asio::io_context> io;
     std::unique_ptr<WorkGuard> work_guard;
     std::shared_ptr<SharedTlsContext> tls_context;
-    std::vector<std::thread> threads;
+    std::vector<workerlet::HostThread> threads;
     std::map<std::uint8_t, OutboundKindHandler> kind_handlers;
     std::vector<std::weak_ptr<OutboundChannelEndpoint::State>> endpoints;
 
@@ -589,6 +821,7 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
                 lowest().socket().cancel(error);
                 lowest().close();
             }
+            metadata_reservation.reset();
             slots.reset();
             phase(DialPhase::kStopped);
         }
@@ -884,6 +1117,10 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
                 read_body();
                 return;
             }
+            metadata_reservation.reset();
+            fetch_request = {};
+            url.clear();
+            url.shrink_to_fit();
             auto network = std::make_shared<WebSocketSession::Network>();
             network->executor = *owner->strand;
             if (secure) {
@@ -1114,6 +1351,14 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
         std::weak_ptr<State> weak = shared_from_this();
         ctx.send_command = [weak](Command cmd) {
             if (auto self = weak.lock()) {
+                if (cmd.type == CommandType::kChannelConfirm) {
+                    if (cmd.channel_id != 0) {
+                        self->custom_channel_kinds.erase(cmd.channel_id);
+                    }
+                    if (cmd.dial_id != 0) {
+                        self->custom_dial_kinds.erase(cmd.dial_id);
+                    }
+                }
                 self->send(std::move(cmd));
             }
         };
@@ -1160,10 +1405,12 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
         if (event.type == WorkerEvent::Type::kChannelReady) {
             auto custom_it = custom_dial_kinds.find(event.dial_id);
             if (custom_it != custom_dial_kinds.end()) {
+                const uint8_t kind = custom_it->second;
                 if (event.channel_id) {
-                    custom_channel_kinds[event.channel_id] = custom_it->second;
+                    custom_channel_kinds[event.channel_id] = kind;
                 }
-                auto h = custom_handlers.find(custom_it->second);
+                custom_dial_kinds.erase(custom_it);
+                auto h = custom_handlers.find(kind);
                 if (h != custom_handlers.end() && h->second) {
                     h->second->on_event(std::move(event));
                 }
@@ -1183,7 +1430,17 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
         if (event.channel_id) {
             auto cit = custom_channel_kinds.find(event.channel_id);
             if (cit != custom_channel_kinds.end()) {
-                auto h = custom_handlers.find(cit->second);
+                const uint8_t kind = cit->second;
+                const bool terminal_channel = event.type == WorkerEvent::Type::kChannelCancel ||
+                                              (event.type == WorkerEvent::Type::kChannelClose &&
+                                               event.close_kind == protocol::kCloseFinal) ||
+                                              (event.type == WorkerEvent::Type::kChannelAck &&
+                                               (event.ack_kind == protocol::kAckCancel ||
+                                                event.ack_kind == protocol::kAckTransportClose));
+                if (terminal_channel) {
+                    custom_channel_kinds.erase(cit);
+                }
+                auto h = custom_handlers.find(kind);
                 if (h != custom_handlers.end() && h->second) {
                     h->second->on_event(std::move(event));
                 }
@@ -1193,7 +1450,16 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
         if (event.dial_id) {
             auto dit = custom_dial_kinds.find(event.dial_id);
             if (dit != custom_dial_kinds.end()) {
-                auto h = custom_handlers.find(dit->second);
+                const uint8_t kind = dit->second;
+                const bool terminal_dial = event.type == WorkerEvent::Type::kChannelCancel ||
+                                           (event.type == WorkerEvent::Type::kChannelAck &&
+                                            (event.ack_kind == protocol::kAckDialResult ||
+                                             event.ack_kind == protocol::kAckCancel ||
+                                             event.ack_kind == protocol::kAckTransportClose));
+                if (terminal_dial) {
+                    custom_dial_kinds.erase(dit);
+                }
+                auto h = custom_handlers.find(kind);
                 if (h != custom_handlers.end() && h->second) {
                     h->second->on_event(std::move(event));
                 }
@@ -1234,17 +1500,19 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
 
     void drain_events_on_strand() {
         std::deque<WorkerEvent> local;
+        std::function<void(size_t)> rel;
         {
             std::lock_guard<std::mutex> lock(mutex);
             local.swap(events);
+            rel = release;
         }
         for (auto& item : local) {
             const size_t charge = item.channel_charge;
             if (!stopping) {
                 consume(std::move(item));
             }
-            if (release) {
-                release(charge);
+            if (rel) {
+                rel(charge);
             }
         }
     }
@@ -1308,8 +1576,7 @@ struct OutboundChannelEndpoint::State : std::enable_shared_from_this<State> {
         {
             std::lock_guard<std::mutex> lock(mutex);
             local.swap(events);
-            rel = std::move(release);
-            release = {};
+            rel = release;
         }
         for (const auto& item : local) {
             if (rel) {
@@ -1453,7 +1720,7 @@ std::unique_ptr<OutboundChannelEndpoint> OutboundChannelDispatcher::open_worker_
 void OutboundChannelDispatcher::stop_and_join() {
     std::vector<std::shared_ptr<OutboundChannelEndpoint::State>> live_endpoints;
     std::unique_ptr<Impl::WorkGuard> guard;
-    std::vector<std::thread> threads;
+    std::vector<workerlet::HostThread> threads;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->stopped = true;
@@ -1471,7 +1738,7 @@ void OutboundChannelDispatcher::stop_and_join() {
         ep->request_stop();
     }
     guard.reset();
-    for (std::thread& thread : threads) {
+    for (workerlet::HostThread& thread : threads) {
         if (thread.joinable()) {
             thread.join();
         }

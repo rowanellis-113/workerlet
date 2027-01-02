@@ -26,8 +26,16 @@ export function initNodeStreamModules(P, native, globalsState) {
   };
   for (const k of [
     'ReadableStream',
+    'ReadableStreamDefaultReader',
+    'ReadableStreamBYOBReader',
+    'ReadableStreamBYOBRequest',
+    'ReadableByteStreamController',
+    'ReadableStreamDefaultController',
     'WritableStream',
+    'WritableStreamDefaultWriter',
+    'WritableStreamDefaultController',
     'TransformStream',
+    'TransformStreamDefaultController',
     'ByteLengthQueuingStrategy',
     'CountQueuingStrategy',
   ]) {

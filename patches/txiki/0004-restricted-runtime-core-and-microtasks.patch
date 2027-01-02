@@ -234,7 +234,7 @@ index 71adbc8..6bb73f8 100644
          return js_strdup(ctx, name);
      }
 diff --git a/src/private.h b/src/private.h
-index dbfecb6..c323f45 100644
+index dbfecb6..0600b99 100644
 --- a/src/private.h
 +++ b/src/private.h
 @@ -28,6 +28,7 @@
@@ -254,7 +254,7 @@ index dbfecb6..c323f45 100644
  } TJSPendingRejection;
  
  /* A native handle's GC-invisible self-pin, embedded in a struct to keep its JS
-@@ -150,7 +153,24 @@ struct TJSRuntime {
+@@ -150,7 +153,26 @@ struct TJSRuntime {
      uv_async_t stop;
      bool is_worker;
      bool draining_microtasks;
@@ -270,6 +270,8 @@ index dbfecb6..c323f45 100644
 +    void *async_ctx_control_opaque;
 +    bool (*timer_exception_hook)(JSContext *, JSValueConst, void *);
 +    void *timer_exception_opaque;
++    bool (*hard_unwind_hook)(JSContext *, void *);
++    void *hard_unwind_opaque;
 +    TJSResourceOwnerHooks resource_owner_hooks;
 +    void *resource_owner_opaque;
      bool microtasks_stopped;
@@ -279,7 +281,7 @@ index dbfecb6..c323f45 100644
  #ifdef TJS_HAVE_WASM
      struct {
          bool initialized;
-@@ -162,6 +182,16 @@ struct TJSRuntime {
+@@ -162,6 +184,16 @@ struct TJSRuntime {
          struct lws_vhost *vh_direct;
          struct lws_vhost *vh_http_proxy;
          struct lws_vhost *vh_https_proxy;
@@ -296,7 +298,7 @@ index dbfecb6..c323f45 100644
          char **no_proxy_entries;
          int no_proxy_count;
          bool no_proxy_wildcard;
-@@ -177,6 +207,44 @@ struct TJSRuntime {
+@@ -177,6 +209,44 @@ struct TJSRuntime {
           * must outlive all of them: see the assert in TJS_FreeRuntime. */
          lws_log_cx_t log_cx;
      } lws;
@@ -341,7 +343,7 @@ index dbfecb6..c323f45 100644
      struct {
          TJSTimer *timers;
          int64_t next_timer;
-@@ -194,7 +262,9 @@ struct TJSRuntime {
+@@ -194,7 +264,9 @@ struct TJSRuntime {
          JSValue internal_message_pipe;
          JSValue error_event_ctor;
      } builtins;
@@ -351,7 +353,7 @@ index dbfecb6..c323f45 100644
      /* Self-pins of all active native handles (TJSHandlePin), so teardown can
       * drop them and let the final GC collect and close the handles. */
      struct list_head handle_pins;
-@@ -234,7 +304,9 @@ void tjs__detach_handles(TJSRuntime *qrt);
+@@ -234,7 +306,9 @@ void tjs__detach_handles(TJSRuntime *qrt);
  void tjs__release_pins(TJSRuntime *qrt);
  void tjs__free_buf_pins(TJSRuntime *qrt);
  
@@ -361,7 +363,7 @@ index dbfecb6..c323f45 100644
  
  /* Worker main-channel bridge (mod_channel.c): a MessageChannel whose two sides
   * are owned by different threads' loops. The parent creates the two mailboxes
-@@ -294,6 +366,7 @@ JSValue tjs_new_pipe(JSContext *ctx);
+@@ -294,6 +368,7 @@ JSValue tjs_new_pipe(JSContext *ctx);
  uv_stream_t *tjs_pipe_get_stream(JSContext *ctx, JSValue obj);
  
  void tjs__drain_microtasks(JSContext *ctx);
@@ -369,7 +371,7 @@ index dbfecb6..c323f45 100644
  void tjs__execute_jobs(JSContext *ctx);
  
  /* Forward an uncaught error from a worker to its parent so the parent's Worker
-@@ -302,7 +375,9 @@ void tjs__worker_post_error(JSContext *ctx, JSValueConst error);
+@@ -302,7 +377,9 @@ void tjs__worker_post_error(JSContext *ctx, JSValueConst error);
  /* Dispatch a cancelable 'error' event at the worker global scope (so self.onerror
   * fires) and, unless the event was canceled, forward it to the parent. No-op on
   * the main runtime. */
@@ -379,7 +381,7 @@ index dbfecb6..c323f45 100644
  JSModuleDef *tjs__load_builtin(JSContext *ctx, const char *name);
  int tjs__load_file(JSContext *ctx, TBuf *dbuf, const char *filename);
  int tjs_module_attr_checker(JSContext *ctx, void *opaque, JSValueConst attributes);
-@@ -311,7 +386,9 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
+@@ -311,7 +388,9 @@ char *tjs_module_normalizer(JSContext *ctx, const char *base_name, const char *n
  bool tjs__is_file_url(const char *s);
  /* Convert a file:// URL into a native path. Returns a js_malloc'd string, or
   * NULL with a pending TypeError if the URL can't be mapped to a local path. */
@@ -389,7 +391,7 @@ index dbfecb6..c323f45 100644
  
  int js_module_set_import_meta(JSContext *ctx, JSValue func_val, bool use_realpath, bool is_main);
  
-@@ -336,6 +413,9 @@ void tjs__mbedtls_threading_init(void);
+@@ -336,6 +415,9 @@ void tjs__mbedtls_threading_init(void);
  void tjs__lws_conn_ref(JSContext *ctx);
  void tjs__lws_conn_unref(JSContext *ctx);
  struct lws_vhost *tjs__lws_select_vhost(JSContext *ctx, const char *scheme, const char *hostname, int port);
@@ -642,10 +644,18 @@ index a5aeb99..b49c7e9 100644
  
  #endif
 diff --git a/src/utils.c b/src/utils.c
-index 0c73768..dea45c1 100644
+index 0c73768..cc66112 100644
 --- a/src/utils.c
 +++ b/src/utils.c
-@@ -82,6 +82,28 @@ int tjs_obj2addr(JSContext *ctx, JSValue obj, struct sockaddr_storage *ss) {
+@@ -26,6 +26,7 @@
+ 
+ #include "hash.h"
+ #include "private.h"
++#include "quickjs-turbo.h"
+ #include "tjs.h"
+ 
+ #include <mbedtls/entropy.h>
+@@ -82,6 +83,28 @@ int tjs_obj2addr(JSContext *ctx, JSValue obj, struct sockaddr_storage *ss) {
  
      memset(ss, 0, sizeof(*ss));
  
@@ -674,7 +684,7 @@ index 0c73768..dea45c1 100644
      if (uv_inet_pton(AF_INET, ip, &((struct sockaddr_in *) ss)->sin_addr) == 0) {
          ss->ss_family = AF_INET;
          ((struct sockaddr_in *) ss)->sin_port = htons(port);
-@@ -182,7 +204,7 @@ void tjs_dump_error1(JSContext *ctx, JSValue exception_val) {
+@@ -182,7 +205,7 @@ void tjs_dump_error1(JSContext *ctx, JSValue exception_val) {
      fflush(stderr);
  }
  
@@ -683,13 +693,26 @@ index 0c73768..dea45c1 100644
      JSValue ret, func1;
      /* 'func' might be destroyed when calling itself (if it frees the
         handler), so must take extra care */
-@@ -192,35 +214,257 @@ void tjs_call_handler(JSContext *ctx, JSValue func, int argc, JSValue *argv) {
+@@ -192,35 +215,277 @@ void tjs_call_handler(JSContext *ctx, JSValue func, int argc, JSValue *argv) {
      if (JS_IsException(ret)) {
          TJSRuntime *qrt = TJS_GetRuntime(ctx);
          CHECK_NOT_NULL(qrt);
 -        if (qrt->is_worker) {
 +        bool handled = false;
-+        if (timer && qrt->timer_exception_hook) {
++        if (JS_IsHardUnwindActive(JS_GetRuntime(ctx))) {
++            /* Dispatch hard-unwind BEFORE calling JS_GetException(), because
++             * reading the exception clears rt->hard_unwind_active. */
++            if (qrt->hard_unwind_hook) {
++                handled = qrt->hard_unwind_hook(ctx, qrt->hard_unwind_opaque);
++            }
++            if (!handled) {
++                JSValue exc = JS_GetException(ctx);
++                JS_FreeValue(ctx, exc);
++#ifdef TJS_RESTRICTED_CORE
++                handled = true;
++#endif
++            }
++        } else if (timer && qrt->timer_exception_hook) {
 +            JSValue exception = JS_GetException(ctx);
 +            handled = qrt->timer_exception_hook(ctx, exception, qrt->timer_exception_opaque);
 +            if (handled) JS_FreeValue(ctx, exception);
@@ -721,6 +744,13 @@ index 0c73768..dea45c1 100644
 +    TJSRuntime *qrt = TJS_GetRuntime(ctx);
 +    qrt->timer_exception_hook = handle;
 +    qrt->timer_exception_opaque = opaque;
++}
++
++void tjs_set_hard_unwind_hook(JSContext *ctx,
++    bool (*handle)(JSContext *, void *), void *opaque) {
++    TJSRuntime *qrt = TJS_GetRuntime(ctx);
++    qrt->hard_unwind_hook = handle;
++    qrt->hard_unwind_opaque = opaque;
 +}
 +
 +void tjs_set_async_context_hooks(JSContext *ctx, const TJSAsyncContextHooks *hooks, void *opaque) {
@@ -801,8 +831,8 @@ index 0c73768..dea45c1 100644
 +     * draining jobs or retiring its execution owner. Context entry and the
 +     * independent hold still protect cancellation during the synchronous call. */
 +    call_handler_ctx(ctx, ctx_data, func, argc, argv, false, false);
- }
- 
++}
++
 +void tjs_call_timer_handler_ctx(JSContext *ctx, void *ctx_data, JSValue func, int argc, JSValue *argv) {
 +    call_handler_ctx(ctx, ctx_data, func, argc, argv, true, true);
 +}
@@ -905,9 +935,9 @@ index 0c73768..dea45c1 100644
 +        return false;
 +    }
 +    return true;
-+}
+ }
 +#endif
-+
+ 
  JSValue TJS_InitPromise(JSContext *ctx, TJSPromise *p) {
 +    p->ctx_data = NULL;
      p->p = JS_NewPromiseCapability(ctx, p->rfuncs);
@@ -945,10 +975,10 @@ index 0c73768..dea45c1 100644
      JS_FreeValue(ctx, ret); /* XXX: what to do if exception ? */
      JS_FreeValue(ctx, p->rfuncs[0]);
 diff --git a/src/utils.h b/src/utils.h
-index 4a8fe6e..01d515a 100644
+index 4a8fe6e..57784a4 100644
 --- a/src/utils.h
 +++ b/src/utils.h
-@@ -141,12 +141,92 @@ uv_loop_t *tjs_get_loop(JSContext *ctx);
+@@ -141,12 +141,94 @@ uv_loop_t *tjs_get_loop(JSContext *ctx);
  int tjs_obj2addr(JSContext *ctx, JSValue obj, struct sockaddr_storage *ss);
  void tjs_addr2obj(JSContext *ctx, JSValue obj, const struct sockaddr *sa, bool skip_port);
  void tjs_call_handler(JSContext *ctx, JSValue func, int argc, JSValue *argv);
@@ -1009,6 +1039,8 @@ index 4a8fe6e..01d515a 100644
 + * false preserves the exception and upstream runtime-stop behavior. */
 +void tjs_set_timer_exception_hook(JSContext *ctx,
 +    bool (*handle)(JSContext *, JSValueConst, void *), void *opaque);
++void tjs_set_hard_unwind_hook(JSContext *ctx,
++    bool (*handle)(JSContext *, void *), void *opaque);
 +void tjs_call_timer_handler_ctx(JSContext *ctx, void *ctx_data,
 +    JSValue func, int argc, JSValue *argv);
 +

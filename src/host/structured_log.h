@@ -8,7 +8,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
-#include <thread>
+#include "common/host_thread.h"
 
 namespace workerlet::host {
 
@@ -123,7 +123,7 @@ class StructuredLog {
     Sink sink_;
     std::size_t app_capacity_;
     std::size_t control_capacity_;
-    std::thread writer_;
+    workerlet::HostThread writer_;
     std::once_flag flush_once_;
     std::atomic<bool> stop_ = false;
     std::atomic<std::uint64_t> dropped_app_ = 0;

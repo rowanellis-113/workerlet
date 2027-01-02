@@ -454,6 +454,103 @@ async function main() {
         !pathExistsNoFollow(adminUnix),
         'failed startup must not leave admin socket behind',
       );
+
+      // Top-level isolation.cgroupRoot (retired from host-v2; only
+      // isolation.linux.cgroupRoot is permitted in host-v3) must fail closed
+      // before binding on every platform, and non-Linux hosts must also reject
+      // isolation.required=['cgroup_v2'] and platform-block cgroupRoot.
+      const topCgroupCfg = path.join(root, 'host-top-cgroup.json');
+      secureOwnerOnlyFile(
+        topCgroupCfg,
+        makeHostConfig({
+          appsRoot,
+          stateRoot,
+          secretsTemplate,
+          adminUnix,
+          listenPort: dummyPort,
+          isolation: { mode: 'strict', cgroupRoot: '/sys/fs/cgroup/workerlet' },
+        }),
+      );
+      const rTopCgroup = await runExpectStartupFail(args.host, args.worker, topCgroupCfg);
+      assert.equal(
+        rTopCgroup.code,
+        2,
+        `top-level isolation.cgroupRoot must exit 2 before binding, got ${rTopCgroup.code}: ${rTopCgroup.stderr}`,
+      );
+      assert.match(
+        rTopCgroup.stderr,
+        /cgroupRoot|isolation/i,
+        `missing isolation.cgroupRoot diagnostic: ${rTopCgroup.stderr}`,
+      );
+      assert.ok(
+        !pathExistsNoFollow(adminUnix),
+        'failed isolation.cgroupRoot startup must not leave admin socket behind',
+      );
+
+      if (process.platform !== 'linux') {
+        const osKey = process.platform === 'darwin' ? 'macos' : 'windows';
+        const nonLinuxCgroupBlockCfg = path.join(root, 'host-nonlinux-cgroup-block.json');
+        secureOwnerOnlyFile(
+          nonLinuxCgroupBlockCfg,
+          makeHostConfig({
+            appsRoot,
+            stateRoot,
+            secretsTemplate,
+            adminUnix,
+            listenPort: dummyPort,
+            isolation: {
+              mode: 'strict',
+              [osKey]: { cgroupRoot: '/sys/fs/cgroup/workerlet' },
+            },
+          }),
+        );
+        const rNonLinuxBlock = await runExpectStartupFail(
+          args.host,
+          args.worker,
+          nonLinuxCgroupBlockCfg,
+        );
+        assert.equal(
+          rNonLinuxBlock.code,
+          2,
+          `isolation.${osKey}.cgroupRoot must fail closed with exit 2: ${rNonLinuxBlock.stderr}`,
+        );
+        assert.ok(
+          !pathExistsNoFollow(adminUnix),
+          `failed isolation.${osKey}.cgroupRoot startup must not leave admin socket behind`,
+        );
+
+        const nonLinuxCgroupReqCfg = path.join(root, 'host-nonlinux-cgroup-req.json');
+        secureOwnerOnlyFile(
+          nonLinuxCgroupReqCfg,
+          makeHostConfig({
+            appsRoot,
+            stateRoot,
+            secretsTemplate,
+            adminUnix,
+            listenPort: dummyPort,
+            isolation: { mode: 'strict', required: ['cgroup_v2'] },
+          }),
+        );
+        const rNonLinuxReq = await runExpectStartupFail(
+          args.host,
+          args.worker,
+          nonLinuxCgroupReqCfg,
+        );
+        assert.equal(
+          rNonLinuxReq.code,
+          2,
+          `non-Linux isolation.required=['cgroup_v2'] must fail closed with exit 2: ${rNonLinuxReq.stderr}`,
+        );
+        assert.match(
+          rNonLinuxReq.stderr,
+          /cgroup_v2/i,
+          `missing non-Linux cgroup_v2 rejection diagnostic: ${rNonLinuxReq.stderr}`,
+        );
+        assert.ok(
+          !pathExistsNoFollow(adminUnix),
+          'failed non-Linux cgroup_v2 startup must not leave admin socket behind',
+        );
+      }
     }
 
     // 1b. Portable path-free host.json + --data-dir + OS-scoped isolation.linux +
@@ -631,11 +728,38 @@ async function main() {
       assert.equal(memOk.status, 200);
       assert.equal(memOk.text, 'memcap-ok');
       const memOom = await tcpHttpRequest(listenPort, '/@workerlet/memcap/oom');
-      assert.notEqual(
-        memOom.status,
-        200,
-        `48 MiB allocation unexpectedly succeeded under 32MiB memoryMax: ${memOom.text}`,
+      assert.ok(
+        memOom.status >= 500 && memOom.status < 600,
+        `48 MiB allocation under 32MiB memoryMax must fail with 5xx OOM/worker-exit status, got ${memOom.status}: ${memOom.text}`,
       );
+      const metricsAfterOom = await adminUnixRequest(adminUnix, 'GET', '/metrics');
+      assert.equal(metricsAfterOom.status, 200, `GET /metrics failed: ${metricsAfterOom.text}`);
+      const crashMatch =
+        /workerlet_worker_events_total\{[^}]*event="crash"[^}]*app="memcap"[^}]*\}\s+(\d+)/.exec(
+          metricsAfterOom.text,
+        ) ||
+        /workerlet_worker_events_total\{[^}]*app="memcap"[^}]*event="crash"[^}]*\}\s+(\d+)/.exec(
+          metricsAfterOom.text,
+        );
+      const oomCrashed = crashMatch !== null && Number.parseInt(crashMatch[1], 10) >= 1;
+      const oomJsError = memOom.status === 500;
+      assert.ok(
+        oomCrashed || oomJsError,
+        `expected OOM probe to either trigger worker crash metric or JS heap 500 OOM (status=${memOom.status}, body=${memOom.text}, metrics=${metricsAfterOom.text})`,
+      );
+      // Confirm memcap worker either remained healthy (JS OOM caught) or
+      // auto-recovered cleanly after OS-level OOM termination.
+      const recoverDeadline = Date.now() + 15000;
+      let recovered = false;
+      while (Date.now() < recoverDeadline) {
+        const probe = await tcpHttpRequest(listenPort, '/@workerlet/memcap/ping');
+        if (probe.status === 200 && probe.text === 'memcap-ok') {
+          recovered = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(recovered, 'memcap worker did not recover after OOM probe');
 
       // Verify stderr has zero secret canary leakage
       assert.ok(!host.getStderr().includes(canary), 'secret canary leaked into Host stderr');

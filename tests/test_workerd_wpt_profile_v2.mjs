@@ -82,7 +82,7 @@ function fixture(windows = false) {
   const profile = structuredClone(originalProfile),
     manifest = structuredClone(originalManifest),
     lock = structuredClone(windows ? windowsLock : linuxLock);
-  const modes = ['reference', 'single-worker', 'static-pool', ...(windows ? [] : ['managed'])];
+  const modes = ['reference', 'single-worker', 'static-pool', 'managed'];
   const cases = profile.conflicts.map((contract) => ({
     path: contract.path,
     roles: modes.map((mode) => ({
@@ -173,7 +173,12 @@ for (const [architecture, expectedDigest] of [
       const f = fixture(true);
       f.lock = structuredClone(lock);
       const result = audit(f);
-      assert.deepEqual(result.witnessModes, ['reference', 'single-worker', 'static-pool']);
+      assert.deepEqual(result.witnessModes, [
+        'reference',
+        'single-worker',
+        'static-pool',
+        'managed',
+      ]);
       assert.equal(result.standardConflictSubtests, 23);
       assert.equal(result.standardTimeouts, 4);
       assert.equal(result.standardsConformanceClaimed, true);

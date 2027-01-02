@@ -20,6 +20,6 @@ export function referenceLockName(platform, architecture) {
 }
 
 export function referenceBackendModes(lock) {
-    return referencePlatform(lock) === 'linux'
-        ? ['single-worker', 'static-pool', 'managed'] : ['single-worker', 'static-pool'];
+  referencePlatform(lock);
+  return ['single-worker', 'static-pool', 'managed'];
 }

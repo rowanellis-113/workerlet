@@ -32,8 +32,10 @@
 #include <mbedtls/sha256.h>
 #include <quickjs-turbo.h>
 
+#include <cctype>
 #include <cstdint>
 #include <cerrno>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -45,6 +47,7 @@
 #if defined(_WIN32)
 #else
 #include <fcntl.h>
+#include <limits.h>
 #include <unistd.h>
 #endif
 
@@ -290,9 +293,28 @@ struct OutputTarget {
 };
 
 bool split_output_path(const std::string& path, OutputTarget* target, const std::string& suffix) {
+    if (path.empty()) {
+        return false;
+    }
     const std::string::size_type slash = path.find_last_of("/\\");
-    target->dir = slash == std::string::npos ? "." : path.substr(0, slash);
-    target->name = slash == std::string::npos ? path : path.substr(slash + 1);
+    if (slash == std::string::npos) {
+        target->dir = ".";
+        target->name = path;
+    } else if (slash == 0) {
+        target->dir = path.substr(0, 1);
+        target->name = path.substr(1);
+    } else {
+#if defined(_WIN32)
+        if (slash == 2 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':') {
+            target->dir = path.substr(0, 3);
+        } else {
+            target->dir = path.substr(0, slash);
+        }
+#else
+        target->dir = path.substr(0, slash);
+#endif
+        target->name = path.substr(slash + 1);
+    }
     if (target->name.empty() || target->name == "." || target->name == ".." ||
         target->name.find('/') != std::string::npos ||
         target->name.find('\\') != std::string::npos) {
@@ -300,6 +322,121 @@ bool split_output_path(const std::string& path, OutputTarget* target, const std:
     }
     target->temp = target->name + ".tmp." + suffix;
     return true;
+}
+
+// Weakly-canonical output path identity (C++11-compatible) so non-canonical
+// spellings like "./a.bin" and "a.bin" (or symlinked parent dirs) are detected
+// as colliding outputs before any write.
+std::string canonical_output_key(const std::string& path) {
+    OutputTarget split;
+    if (!split_output_path(path, &split, "0")) {
+        return path;
+    }
+#if defined(_WIN32)
+    std::wstring wide_path;
+    if (!workerlet::win32::utf8_to_wide(path, &wide_path) || wide_path.empty()) {
+        return path;
+    }
+    const DWORD needed = GetFullPathNameW(wide_path.c_str(), 0, nullptr, nullptr);
+    if (needed == 0) {
+        return path;
+    }
+    std::wstring full(needed, L'\0');
+    const DWORD written = GetFullPathNameW(wide_path.c_str(), needed, &full[0], nullptr);
+    if (written == 0 || written >= needed) {
+        return path;
+    }
+    full.resize(written);
+    const std::size_t sep = full.find_last_of(L'\\');
+    if (sep != std::wstring::npos) {
+        const std::wstring dir_w = (sep == 2 && full.size() >= 3 && full[1] == L':')
+                                       ? full.substr(0, 3)
+                                       : full.substr(0, sep);
+        const std::wstring leaf_w = full.substr(sep + 1);
+        HANDLE dir_h = CreateFileW(dir_w.c_str(), FILE_READ_ATTRIBUTES,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                   OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (dir_h != INVALID_HANDLE_VALUE) {
+            const DWORD final_len = GetFinalPathNameByHandleW(
+                dir_h, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            if (final_len > 0) {
+                std::wstring final_dir(final_len, L'\0');
+                const DWORD actual = GetFinalPathNameByHandleW(
+                    dir_h, &final_dir[0], final_len, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+                if (actual > 0 && actual < final_len) {
+                    final_dir.resize(actual);
+                    if (!final_dir.empty() && final_dir[final_dir.size() - 1] != L'\\') {
+                        final_dir.push_back(L'\\');
+                    }
+                    full = final_dir + leaf_w;
+                }
+            }
+            CloseHandle(dir_h);
+        }
+    }
+    if (!full.empty()) {
+        const int lower_len =
+            LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, full.c_str(),
+                          static_cast<int>(full.size()), nullptr, 0, nullptr, nullptr, 0);
+        if (lower_len > 0) {
+            std::wstring lowered(static_cast<std::size_t>(lower_len), L'\0');
+            if (LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, full.c_str(),
+                              static_cast<int>(full.size()), &lowered[0], lower_len, nullptr,
+                              nullptr, 0) > 0) {
+                full = lowered;
+            }
+        }
+    }
+    std::string utf8;
+    if (workerlet::win32::wide_to_utf8(full, &utf8) && !utf8.empty()) {
+        return utf8;
+    }
+    return path;
+#else
+    char resolved_dir[PATH_MAX];
+    std::string dir_key;
+    if (realpath(split.dir.c_str(), resolved_dir) != nullptr) {
+        dir_key = resolved_dir;
+    } else {
+        std::string combined;
+        if (!split.dir.empty() && split.dir[0] == '/') {
+            combined = split.dir;
+        } else {
+            char cwd[PATH_MAX];
+            combined = (getcwd(cwd, sizeof(cwd)) != nullptr ? std::string(cwd) : std::string()) +
+                       "/" + split.dir;
+        }
+        std::vector<std::string> parts;
+        std::size_t pos = 0;
+        while (pos <= combined.size()) {
+            const std::size_t next = combined.find('/', pos);
+            const std::size_t end = next == std::string::npos ? combined.size() : next;
+            const std::string seg = combined.substr(pos, end - pos);
+            if (seg == "..") {
+                if (!parts.empty()) {
+                    parts.pop_back();
+                }
+            } else if (!seg.empty() && seg != ".") {
+                parts.push_back(seg);
+            }
+            if (next == std::string::npos) {
+                break;
+            }
+            pos = next + 1;
+        }
+        dir_key = "/";
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            if (i > 0) {
+                dir_key.push_back('/');
+            }
+            dir_key += parts[i];
+        }
+    }
+    if (!dir_key.empty() && dir_key[dir_key.size() - 1] != '/') {
+        dir_key.push_back('/');
+    }
+    return dir_key + split.name;
+#endif
 }
 
 #if defined(_WIN32)
@@ -312,7 +449,9 @@ std::string output_error(const char* operation, DWORD code) {
 // rename-without-replace contract (ERROR_ALREADY_EXISTS on a present
 // final name); DeleteFileW is unlink.
 bool output_path(const OutputTarget& target, const std::string& name, std::wstring* out) {
-    const std::string combined = target.dir + (target.dir.empty() ? "" : "\\") + name;
+    const bool has_sep = !target.dir.empty() && (target.dir[target.dir.size() - 1] == '\\' ||
+                                                 target.dir[target.dir.size() - 1] == '/');
+    const std::string combined = target.dir + (target.dir.empty() || has_sep ? "" : "\\") + name;
     return workerlet::win32::utf8_to_wide(combined, out) && !out->empty();
 }
 
@@ -613,6 +752,9 @@ bool is_value_flag(const std::string& flag) {
 } // namespace
 
 int main(int argc, char** argv) {
+#if !defined(_WIN32)
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
 #if defined(_WIN32)
     std::vector<std::string> utf8_argv_storage;
     std::vector<char*> utf8_argv_ptrs;
@@ -733,8 +875,13 @@ int main(int argc, char** argv) {
         std::fputs("workerlet-compile: invalid claim value\n", stderr);
         return 2;
     }
+    const std::string canonical_bytecode_out = canonical_output_key(bytecode_out);
+    const std::string canonical_attestation_out = canonical_output_key(attestation_out);
+    const std::string canonical_message_out = canonical_output_key(message_out);
     if (bytecode_out == attestation_out || bytecode_out == message_out ||
-        attestation_out == message_out) {
+        attestation_out == message_out || canonical_bytecode_out == canonical_attestation_out ||
+        canonical_bytecode_out == canonical_message_out ||
+        canonical_attestation_out == canonical_message_out) {
         std::fputs("workerlet-compile: output paths must be distinct\n", stderr);
         return 2;
     }

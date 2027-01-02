@@ -1668,6 +1668,10 @@ ManagedFsError ManagedDir::read_regular_file_impl(std::string_view name, bool st
         bytes.size() != after.size) {
         return ManagedFsError::kChangedDuringRead;
     }
+    if (strict_managed && !win32_validate_dacl_impl(handle.handle, std::string(name),
+                                                    /*strict_owner_only=*/true, nullptr)) {
+        return ManagedFsError::kPermissionOrOwner;
+    }
     if (out_stat != nullptr) {
         *out_stat = after;
     }
@@ -2067,6 +2071,10 @@ bool read_verified_host_config_file(const std::string& path, std::string* out, s
         !after_reg || after_reparse || !same_file_identity(before, after) ||
         bytes.size() != after.size) {
         set_error(error, "--host-config changed while it was read");
+        return false;
+    }
+    if (!win32_validate_dacl_impl(handle.handle, "--host-config", /*strict_owner_only=*/false,
+                                  error)) {
         return false;
     }
     out->assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());

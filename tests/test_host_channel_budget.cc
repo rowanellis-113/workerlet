@@ -137,7 +137,6 @@ void concurrent_capacity() {
             "concurrent high-water never exceeds service ceiling");
 }
 void config_projection() {
-#ifndef _WIN32
     const std::string json =
         R"({"apiVersion":"workerlet/host-v3","paths":{"applications":"/srv/apps","state":"/var/lib/workerlet","secrets":"/var/lib/workerlet/secrets/{application}"},"admin":{"unix":"/run/workerlet/admin.sock"},"isolation":{"mode":"strict","required":[]},"capacity":{"channelsTotal":3,"maxChannelMessageSize":"2MiB"},"listeners":[{"name":"public","tcp":"127.0.0.1:0","routing":{"mode":"path"},"limits":{"channels":2}}]})";
     require(validate_config_json(ConfigDocument::kHost, json).ok,
@@ -165,7 +164,6 @@ void config_projection() {
         require(error == "invalid host.json capacity",
                 "size refusal comes from capacity parser, not another invalid fixture field");
     }
-#endif
 }
 }
 int main() {

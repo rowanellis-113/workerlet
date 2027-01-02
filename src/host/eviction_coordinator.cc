@@ -675,7 +675,7 @@ void GlobalEvictionCoordinator::start() {
     monitor_stop_ = false;
     monitor_running_ = true;
     monitor_active_.store(true, std::memory_order_release);
-    monitor_thread_ = std::thread([this, monitor_global] {
+    monitor_thread_ = workerlet::HostThread([this, monitor_global] {
         std::unique_lock<std::mutex> lock(monitor_mutex_);
         while (!monitor_stop_) {
             monitor_cv_.wait_for(lock, std::chrono::milliseconds(memory_.check_interval_ms),
@@ -706,7 +706,7 @@ void GlobalEvictionCoordinator::start() {
 }
 
 void GlobalEvictionCoordinator::stop_and_join() {
-    std::thread to_join;
+    workerlet::HostThread to_join;
     {
         std::lock_guard<std::mutex> lock(monitor_mutex_);
         monitor_active_.store(false, std::memory_order_release);

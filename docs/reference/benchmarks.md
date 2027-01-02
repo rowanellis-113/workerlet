@@ -365,14 +365,14 @@ separately from the timed SSE measurement.
 ## Reproducing Benchmarks Locally
 
 For a quick comparison on Linux, run the CLI from the repository root.
-The first command downloads and verifies v0.7.3 in `bench/.cache/`.
+The first command downloads and verifies v0.7.4 in `bench/.cache/`.
 The second adds the pinned reference runtimes, cold start and
 single-application pools. To measure different apps under traffic, run
 [the independent app benchmark](../../bench/app-density.md#run-and-replay) separately.
 
 ```sh
-python3 bench/bench.py --release v0.7.3
-python3 bench/bench.py --release v0.7.3 --bootstrap-all --lanes all
+python3 bench/bench.py --release v0.7.4
+python3 bench/bench.py --release v0.7.4 --bootstrap-all --lanes all
 ```
 
 The quick density profile uses the 10K fixture, 512 MiB of service PSS
@@ -384,17 +384,17 @@ per warm copy, use `--full`. For a local build, replace `--release` with
 python3 bench/bench.py --build-dir ./build-release --lanes all --full
 ```
 
-The v0.7.3 benchmark image includes its own binaries. Use `--build-dir`
+The v0.7.4 benchmark image includes its own binaries. Use `--build-dir`
 to measure a local build. The image requires a
 privileged Linux container with a private cgroup namespace. Use a dedicated
 benchmark machine. The ordinary application image has different requirements.
 
 ```sh
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:v0.7.3
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.4
 
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:v0.7.3 --lanes all --full
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.4 --lanes all --full
 ```
 
 Check the versions in the output. A local run, even with `--full`, produces

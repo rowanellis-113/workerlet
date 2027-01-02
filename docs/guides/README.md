@@ -1,6 +1,6 @@
 # Guides
 
-[Build v0.7.3](build-from-source.md#build-v073) · [Check Node.js changes](use-nodejs-compat.md#nodejs-changes-in-v073) · [WebSocket upgrades](use-websockets.md#important-inbound-behaviors)
+[Build v0.7.4](build-from-source.md#build-v074) · [Check Node.js changes](use-nodejs-compat.md#nodejs-changes-in-v073) · [WebSocket upgrades](use-websockets.md#important-inbound-behaviors)
 
 ## Running and Deploying Applications
 

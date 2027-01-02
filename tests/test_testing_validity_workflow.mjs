@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { auditWorkflowSources } from './audit-testing-validity-workflow.mjs';
+import {
+  auditRegisteredTestFiles,
+  auditWorkflowSources,
+} from './audit-testing-validity-workflow.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workflowNames = [
@@ -223,4 +227,52 @@ test('rejects OpenSSL no-* pruning flag drift or unkeyed provider cache in testi
     },
     /native provider cache key must include env\.OPENSSL_SHA256 and env\.CARES_COMMIT/,
   );
+});
+
+test('rejects removal of macOS or Windows sandbox 0-skip JUnit gate', async () => {
+  await expectReject(
+    {
+      ...baseSources,
+      'testing-validity.yml': baseSources['testing-validity.yml'].replace(
+        'macOS sandbox 0-skip gate',
+        'macOS sandbox check',
+      ),
+    },
+    /posix-host-library missing mandatory sandbox 0-skip JUnit gate token/,
+  );
+  await expectReject(
+    {
+      ...baseSources,
+      'testing-validity.yml': baseSources['testing-validity.yml'].replace(
+        'Windows sandbox 0-skip gate',
+        'Windows sandbox check',
+      ),
+    },
+    /windows-host-library missing mandatory sandbox 0-skip JUnit gate token/,
+  );
+});
+
+test('registered test file audit passes on repo and rejects unregistered orphan test files', () => {
+  const count = auditRegisteredTestFiles(root);
+  assert.ok(count >= 300, `expected >= 300 registered test files, got ${count}`);
+
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'workerlet-orphan-audit-'));
+  try {
+    fs.mkdirSync(path.join(scratch, 'tests'), { recursive: true });
+    fs.mkdirSync(path.join(scratch, 'cmake', 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(scratch, 'tests', 'test_registered_ok.mjs'), '// ok\n');
+    fs.writeFileSync(path.join(scratch, 'tests', 'test_orphan_unregistered.mjs'), '// orphan\n');
+    fs.writeFileSync(
+      path.join(scratch, 'cmake', 'tests', 'worker.cmake'),
+      'add_test(NAME registered_ok COMMAND node tests/test_registered_ok.mjs)\n',
+    );
+    assert.throws(
+      () => auditRegisteredTestFiles(scratch),
+      /unregistered orphan test files found.*tests\/test_orphan_unregistered\.mjs/,
+    );
+    fs.unlinkSync(path.join(scratch, 'tests', 'test_orphan_unregistered.mjs'));
+    assert.equal(auditRegisteredTestFiles(scratch), 1);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 });

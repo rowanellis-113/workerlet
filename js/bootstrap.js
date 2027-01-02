@@ -6,16 +6,25 @@ import 'txiki-polyfills/event-target-polyfill.js';
 import { QuotaExceededError } from './dom-exception.js';
 import { ErrorEvent } from './events.js';
 import { dispatchTrustedEvent } from 'txiki-polyfills/event-target.js';
-import './structured-clone.js';
+import {
+  registerBlobCloner,
+  registerCryptoKeyCloner,
+  registerNonCloneablePlatformPrototype,
+} from './structured-clone.js';
 import './message-channel.js';
-import { clearUserTimingScope, getTimingScopeState, readEntryFields } from './performance.js';
+import {
+  clearUserTimingScope,
+  getTimingScopeState,
+  readEntryFields,
+  setTimingObserverDisconnector,
+} from './performance.js';
 import { consoleObject } from './console.js';
 import 'txiki-polyfills/text-encoding.js';
 import './text-decoder.js';
 import 'txiki-polyfills/url.js';
 import './url-search-params.js';
 import './url.js';
-import 'txiki-polyfills/blob.js';
+import { getBlobParts } from 'txiki-polyfills/blob.js';
 import 'txiki-polyfills/file.js';
 import './file.js';
 import 'txiki-polyfills/form-data.js';
@@ -47,9 +56,17 @@ import {
   snapshotRequestForBinding,
   snapshotResponseForBinding,
 } from './fetch.js';
-import { getStreamGlobal, isStreamInstance, setStreamGlobalLoader } from './stream-globals.js';
+import {
+  captureLazyLoadIntrinsics,
+  captureStreamAccessors,
+  getStreamGlobal,
+  isStreamInstance,
+  setStreamGlobalLoader,
+  streamGlobals,
+  withCleanLazyLoadIntrinsics,
+} from './stream-globals.js';
 import 'txiki-polyfills/crypto/crypto.js';
-import { CryptoKey } from 'txiki-polyfills/crypto/crypto-key.js';
+import { CryptoKey, getKeyData } from 'txiki-polyfills/crypto/crypto-key.js';
 import { SubtleCrypto } from 'txiki-polyfills/crypto/subtle.js';
 import 'txiki-polyfills/compression-streams.js';
 
@@ -58,8 +75,98 @@ import { transferWebSocket, isFetchChannelStream, fetchChannelStreamState } from
 import { profileGlobalNames } from './profile-manifest.js';
 
 configureFetchLimits(core.workerletFetchRequestBodyLimit(), core.workerletFetchResponseBodyLimit());
-setStreamGlobalLoader(loadStreamGlobal);
 captureRuntimeIntrinsics();
+captureLazyLoadIntrinsics();
+
+const IntrinsicProxy = Proxy;
+const lazyObjectDefineProperty = runtimeIntrinsics.objectDefineProperty;
+const lazyReflectGetOwnPropertyDescriptor = runtimeIntrinsics.reflectGetOwnPropertyDescriptor;
+const lazyReflectDeleteProperty = Reflect.deleteProperty;
+const lazyReflectApply = runtimeIntrinsics.reflectApply;
+const lazyReflectConstruct = runtimeIntrinsics.reflectConstruct;
+const intrinsicURL = runtimeIntrinsics.URL;
+
+function cloneNullProtoDescriptor(desc) {
+  if (desc === undefined) return undefined;
+  const out = { __proto__: null };
+  if ('value' in desc) {
+    out.value = desc.value;
+    out.writable = desc.writable;
+  } else {
+    out.get = desc.get;
+    out.set = desc.set;
+  }
+  out.enumerable = desc.enumerable;
+  out.configurable = desc.configurable;
+  return out;
+}
+
+function withCleanUrl(fn) {
+  const desc = lazyReflectGetOwnPropertyDescriptor(globalThis, 'URL');
+  if (desc !== undefined && 'value' in desc && desc.value === intrinsicURL) {
+    return fn();
+  }
+  let restoreMode = 0;
+  if (desc === undefined || desc.configurable) {
+    lazyObjectDefineProperty(globalThis, 'URL', {
+      __proto__: null,
+      value: intrinsicURL,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+    restoreMode = 1;
+  } else if ('value' in desc && desc.writable) {
+    globalThis.URL = intrinsicURL;
+    restoreMode = 2;
+  }
+  try {
+    return fn();
+  } finally {
+    if (restoreMode === 1) {
+      if (desc === undefined) {
+        lazyReflectDeleteProperty(globalThis, 'URL');
+      } else {
+        lazyObjectDefineProperty(globalThis, 'URL', cloneNullProtoDescriptor(desc));
+      }
+    } else if (restoreMode === 2) {
+      globalThis.URL = desc.value;
+    }
+  }
+}
+
+const loadStreamGlobalSafe = (name) => {
+  if (streamGlobals[name] !== undefined) {
+    return streamGlobals[name];
+  }
+  const wasLoaded = streamGlobals.ReadableStream !== undefined;
+  return withCleanLazyLoadIntrinsics(() => {
+    const ctor = loadStreamGlobal(name);
+    if (!wasLoaded) {
+      captureStreamAccessors(true);
+      for (const streamName of [
+        'ReadableStream',
+        'ReadableStreamDefaultController',
+        'ReadableByteStreamController',
+        'ReadableStreamBYOBRequest',
+        'ReadableStreamDefaultReader',
+        'ReadableStreamBYOBReader',
+        'WritableStream',
+        'WritableStreamDefaultController',
+        'WritableStreamDefaultWriter',
+        'ByteLengthQueuingStrategy',
+        'CountQueuingStrategy',
+        'TransformStream',
+        'TransformStreamDefaultController',
+      ]) {
+        registerNonCloneablePlatformPrototype(streamGlobals[streamName]?.prototype);
+      }
+    }
+    return ctor;
+  });
+};
+setStreamGlobalLoader(loadStreamGlobalSafe);
+
 // esbuild keeps these synchronous module initializers inside the bootstrap
 // QBC image. Looking up a value or descriptor initializes it in this realm.
 const defineLazyGlobal = core.workerletDefineLazyGlobal;
@@ -70,6 +177,7 @@ defineLazyGlobal(
   'EventSource',
   () => {
     eventSourceModule = require('./eventsource.js');
+    registerNonCloneablePlatformPrototype(eventSourceModule.EventSource?.prototype);
     return eventSourceModule.EventSource;
   },
   false,
@@ -77,7 +185,60 @@ defineLazyGlobal(
 let intrinsicURLPattern;
 const getIntrinsicURLPattern = () => {
   if (intrinsicURLPattern === undefined) {
-    intrinsicURLPattern = require('urlpattern-polyfill').URLPattern;
+    const RawURLPattern = withCleanLazyLoadIntrinsics(
+      () => require('urlpattern-polyfill').URLPattern,
+    );
+    const rawProto = RawURLPattern.prototype;
+    const rawExec = rawProto.exec;
+    const rawTest = rawProto.test;
+    const execDesc = cloneNullProtoDescriptor(
+      lazyReflectGetOwnPropertyDescriptor(rawProto, 'exec'),
+    );
+    const testDesc = cloneNullProtoDescriptor(
+      lazyReflectGetOwnPropertyDescriptor(rawProto, 'test'),
+    );
+    const ctorDesc = cloneNullProtoDescriptor(
+      lazyReflectGetOwnPropertyDescriptor(rawProto, 'constructor'),
+    );
+    lazyObjectDefineProperty(rawProto, 'exec', {
+      __proto__: null,
+      writable: execDesc ? execDesc.writable : true,
+      enumerable: execDesc ? execDesc.enumerable : false,
+      configurable: execDesc ? execDesc.configurable : true,
+      value: {
+        exec() {
+          const args = arguments;
+          return withCleanUrl(() => lazyReflectApply(rawExec, this, args));
+        },
+      }.exec,
+    });
+    lazyObjectDefineProperty(rawProto, 'test', {
+      __proto__: null,
+      writable: testDesc ? testDesc.writable : true,
+      enumerable: testDesc ? testDesc.enumerable : false,
+      configurable: testDesc ? testDesc.configurable : true,
+      value: {
+        test() {
+          const args = arguments;
+          return withCleanUrl(() => lazyReflectApply(rawTest, this, args));
+        },
+      }.test,
+    });
+    const WrappedURLPattern = new IntrinsicProxy(RawURLPattern, {
+      construct(target, args, newTarget) {
+        const nt = newTarget === WrappedURLPattern ? target : newTarget;
+        return withCleanUrl(() => lazyReflectConstruct(target, args, nt));
+      },
+    });
+    lazyObjectDefineProperty(rawProto, 'constructor', {
+      __proto__: null,
+      writable: ctorDesc ? ctorDesc.writable : true,
+      enumerable: ctorDesc ? ctorDesc.enumerable : false,
+      configurable: ctorDesc ? ctorDesc.configurable : true,
+      value: WrappedURLPattern,
+    });
+    intrinsicURLPattern = WrappedURLPattern;
+    registerNonCloneablePlatformPrototype(rawProto);
   }
   return intrinsicURLPattern;
 };
@@ -98,7 +259,7 @@ for (const name of [
   'TransformStream',
   'TransformStreamDefaultController',
 ]) {
-  defineLazyGlobal(name, loadStreamGlobal, false);
+  defineLazyGlobal(name, loadStreamGlobalSafe, false);
 }
 const fixedResponseBodyLimit = Number(core.workerletFixedResponseBodyLimit());
 
@@ -194,6 +355,45 @@ Object.defineProperties(globalThis, {
     value: cryptoObject,
   },
 });
+
+registerBlobCloner({
+  Blob: globalThis.Blob,
+  File: globalThis.File,
+  NativeFile: Object.getPrototypeOf(globalThis.File),
+  getBlobParts,
+});
+registerCryptoKeyCloner({
+  CryptoKey,
+  getKeyData,
+});
+for (const ctor of [
+  globalThis.AbortController,
+  globalThis.AbortSignal,
+  globalThis.CompressionStream,
+  Crypto,
+  globalThis.DecompressionStream,
+  globalThis.Event,
+  globalThis.EventTarget,
+  globalThis.FormData,
+  globalThis.Headers,
+  globalThis.MessageChannel,
+  globalThis.Performance,
+  globalThis.PerformanceEntry,
+  globalThis.Request,
+  globalThis.Response,
+  globalThis.Scheduler,
+  SubtleCrypto,
+  globalThis.TextDecoder,
+  globalThis.TextDecoderStream,
+  globalThis.TextEncoder,
+  globalThis.TextEncoderStream,
+  globalThis.URL,
+  globalThis.URLSearchParams,
+  globalThis.WebSocket,
+  globalThis.WebSocketPair,
+]) {
+  registerNonCloneablePlatformPrototype(ctor?.prototype);
+}
 
 Object.defineProperty(globalThis, 'navigator', {
   enumerable: true,
@@ -807,6 +1007,7 @@ core.workerletInstallBridge(
       getStreamGlobal,
       getIntrinsicURLPattern,
       getTimingScopeState,
+      setTimingObserverDisconnector,
       readEntryFields,
     },
   },

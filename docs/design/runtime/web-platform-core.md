@@ -8,13 +8,16 @@ events, or [Node.js compatibility](nodejs-compat.md) for opt-in built-ins.
 
 ## Transfer a stream
 
-In v0.7.3, `structuredClone(value, { transfer })` can transfer
-a `ReadableStream`, `WritableStream` or `TransformStream` without
-`nodejs_compat`. Pass the stream in the transfer list and use the returned
-stream. Transferring locks the original endpoint. A locked stream or
-duplicate endpoint raises `DataCloneError` (`STR-02` in `tools/check-public-api.mjs`).
-`MessagePort.prototype.postMessage` continues to reject stream transfer with
-`DataCloneError`. See the [qualification results](../../reference/web-conformance.md#nodejs-test-coverage).
+In v0.7.3, `structuredClone(value, { transfer })` added transfer for
+`ReadableStream`, `WritableStream` and `TransformStream` without
+`nodejs_compat`. In v0.7.4, `MessagePort.prototype.postMessage(value, transfer)`
+and `structuredClone(value, { transfer })` share one four-phase atomic
+transfer engine (`js/structured-clone.js`), supporting `ReadableStream`,
+`WritableStream`, `TransformStream` and `MessagePort` transfer while rejecting
+locked streams, duplicate endpoints, invalid brands and immutable
+`ArrayBuffer` instances with `DataCloneError` (`STR-02` and `STR-03` in
+`tools/check-public-api.mjs`). See the
+[qualification results](../../reference/web-conformance.md#v074-robustness-sandbox-and-stream-transfer-contracts).
 
 ## Timers and request lifetime
 

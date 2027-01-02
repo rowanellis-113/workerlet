@@ -1705,25 +1705,35 @@ if(WORKERLET_BUILD_WORKER)
     file(MAKE_DIRECTORY "${WORKERLET_BINDING_SANDBOX_DIR}")
     file(WRITE "${WORKERLET_BINDING_SANDBOX_ALLOWED_FILE}" "allowed\n")
     file(WRITE "${WORKERLET_BINDING_SANDBOX_DENIED_FILE}" "denied\n")
-    workerlet_register_test(worker_binding_sandbox_write TIMEOUT 15 LABELS "sandbox" SKIP_RETURN_CODE 77
-        COMMAND test-sandbox --binding-write "${WORKERLET_BINDING_SANDBOX_DIR}")
-    workerlet_register_test(worker_binding_sandbox_read TIMEOUT 15 LABELS "sandbox" SKIP_RETURN_CODE 77
-        COMMAND test-sandbox --binding-read "${WORKERLET_BINDING_SANDBOX_ALLOWED_FILE}"
+    set(_workerlet_binding_sandbox_skip_args)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(_workerlet_binding_sandbox_skip_args SKIP_RETURN_CODE 77)
+    endif()
+    workerlet_register_test(worker_binding_sandbox_write TIMEOUT 15 LABELS "sandbox"
+        ${_workerlet_binding_sandbox_skip_args} COMMAND test-sandbox --binding-write
+        "${WORKERLET_BINDING_SANDBOX_DIR}")
+    workerlet_register_test(worker_binding_sandbox_read TIMEOUT 15 LABELS "sandbox"
+        ${_workerlet_binding_sandbox_skip_args} COMMAND test-sandbox --binding-read
+        "${WORKERLET_BINDING_SANDBOX_ALLOWED_FILE}" "${WORKERLET_BINDING_SANDBOX_DENIED_FILE}")
+    workerlet_register_test(worker_binding_sandbox_watch TIMEOUT 15 LABELS "sandbox"
+        ${_workerlet_binding_sandbox_skip_args} COMMAND test-sandbox --binding-watch
+        "${WORKERLET_BINDING_SANDBOX_ALLOWED_FILE}")
+    workerlet_register_test(worker_binding_sandbox_sqlite TIMEOUT 15 LABELS "sandbox"
+        ${_workerlet_binding_sandbox_skip_args} COMMAND test-sandbox --binding-sqlite
+        "${WORKERLET_BINDING_SANDBOX_DIR}" "${WORKERLET_BINDING_SANDBOX_ALLOWED_FILE}"
         "${WORKERLET_BINDING_SANDBOX_DENIED_FILE}")
-    workerlet_register_test(worker_binding_sandbox_watch TIMEOUT 15 LABELS "sandbox" SKIP_RETURN_CODE 77
-        COMMAND test-sandbox --binding-watch "${WORKERLET_BINDING_SANDBOX_ALLOWED_FILE}")
-    workerlet_register_test(worker_binding_sandbox_sqlite TIMEOUT 15 LABELS "sandbox" SKIP_RETURN_CODE
-        77 COMMAND test-sandbox --binding-sqlite "${WORKERLET_BINDING_SANDBOX_DIR}"
-        "${WORKERLET_BINDING_SANDBOX_ALLOWED_FILE}" "${WORKERLET_BINDING_SANDBOX_DENIED_FILE}")
-    workerlet_register_test(worker_binding_sandbox_network TIMEOUT 15 LABELS "sandbox" SKIP_RETURN_CODE
-        77 COMMAND test-sandbox --binding-network)
-    workerlet_register_test(worker_binding_sandbox_wasi TIMEOUT 15 LABELS "sandbox" SKIP_RETURN_CODE 77
-        COMMAND test-sandbox --binding-wasi "${WORKERLET_BINDING_SANDBOX_ALLOWED_FILE}")
-    workerlet_register_test(worker_binding_sandbox_union TIMEOUT 15 LABELS "sandbox" SKIP_RETURN_CODE 77
-        COMMAND test-sandbox --binding-union "${WORKERLET_BINDING_SANDBOX_DIR}"
-        "${WORKERLET_BINDING_SANDBOX_ALLOWED_FILE}" "${WORKERLET_BINDING_SANDBOX_DENIED_FILE}")
+    workerlet_register_test(worker_binding_sandbox_network TIMEOUT 15 LABELS "sandbox"
+        ${_workerlet_binding_sandbox_skip_args} COMMAND test-sandbox --binding-network)
+    workerlet_register_test(worker_binding_sandbox_wasi TIMEOUT 15 LABELS "sandbox"
+        ${_workerlet_binding_sandbox_skip_args} COMMAND test-sandbox --binding-wasi
+        "${WORKERLET_BINDING_SANDBOX_ALLOWED_FILE}")
+    workerlet_register_test(worker_binding_sandbox_union TIMEOUT 15 LABELS "sandbox"
+        ${_workerlet_binding_sandbox_skip_args} COMMAND test-sandbox --binding-union
+        "${WORKERLET_BINDING_SANDBOX_DIR}" "${WORKERLET_BINDING_SANDBOX_ALLOWED_FILE}"
+        "${WORKERLET_BINDING_SANDBOX_DENIED_FILE}")
     workerlet_register_test(worker_binding_sandbox_setup_error TIMEOUT 15 LABELS "sandbox"
-        SKIP_RETURN_CODE 77 COMMAND test-sandbox --binding-setup-error)
+        ${_workerlet_binding_sandbox_skip_args} COMMAND test-sandbox --binding-setup-error)
+    unset(_workerlet_binding_sandbox_skip_args)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         workerlet_add_cc_test(test-sandbox-fd-hygiene SOURCES tests/test_sandbox_fd_hygiene.cc LIBS
             workerlet_runtime)
@@ -1747,26 +1757,23 @@ if(WORKERLET_BUILD_WORKER)
         LIBS workerlet_runtime DEPENDS test-p0-fixture)
     workerlet_register_test(worker_rejects_request_credit_violation TIMEOUT 10 COMMAND
         test-worker-protocol-violation $<TARGET_FILE:workerlet-core> "${WORKERLET_P0_FIXTURE}")
-    if(UNIX)
-        workerlet_add_cc_test(test-worker-zero-binding SOURCES tests/test_worker_zero_binding.cc LIBS
-            workerlet_runtime DEPENDS workerlet-core test-p0-fixture test-binding-import-fixture
-            test-binding-call-fixture test-binding-owner-fixture test-binding-lifecycle-fixture)
-        workerlet_register_test(worker_zero_binding_regression TIMEOUT 60 COMMAND
-            test-worker-zero-binding $<TARGET_FILE:workerlet-core> "${WORKERLET_P0_FIXTURE}"
-            "${WORKERLET_BINDING_IMPORT_FIXTURE}" "${WORKERLET_BINDING_CALL_FIXTURE}"
-            "${WORKERLET_BINDING_OWNER_FIXTURE}" "${WORKERLET_BINDING_LIFECYCLE_FIXTURE}")
+    workerlet_add_cc_test(test-worker-zero-binding SOURCES tests/test_worker_zero_binding.cc LIBS
+        workerlet_runtime Threads::Threads DEPENDS workerlet-core test-p0-fixture
+        test-binding-import-fixture test-binding-call-fixture test-binding-owner-fixture
+        test-binding-lifecycle-fixture)
+    if(WIN32)
+        target_link_libraries(test-worker-zero-binding PRIVATE ws2_32 advapi32)
     endif()
+    workerlet_register_test(worker_zero_binding_regression TIMEOUT 60 COMMAND
+        test-worker-zero-binding $<TARGET_FILE:workerlet-core> "${WORKERLET_P0_FIXTURE}"
+        "${WORKERLET_BINDING_IMPORT_FIXTURE}" "${WORKERLET_BINDING_CALL_FIXTURE}"
+        "${WORKERLET_BINDING_OWNER_FIXTURE}" "${WORKERLET_BINDING_LIFECYCLE_FIXTURE}")
     if(WIN32)
         workerlet_add_cc_test(test-windows-worker-environment SOURCES
             tests/test_windows_worker_environment.cc LIBS workerlet_runtime DEPENDS workerlet-core)
         workerlet_register_test(worker_windows_environment TIMEOUT 30 LABELS
             "worker;platform;environment" COMMAND test-windows-worker-environment
             $<TARGET_FILE:workerlet-core>)
-        workerlet_add_cc_test(test-worker-binding-windows SOURCES tests/test_worker_binding_windows.cc
-            LIBS workerlet_runtime DEPENDS workerlet-core test-binding-call-fixture)
-        workerlet_register_test(worker_binding_windows_smoke TIMEOUT 30 COMMAND
-            test-worker-binding-windows $<TARGET_FILE:workerlet-core>
-            "${WORKERLET_BINDING_CALL_FIXTURE}")
     endif()
     workerlet_add_cc_test(test-fetch-cancel SOURCES tests/test_fetch_cancel.cc LIBS workerlet_runtime
         Threads::Threads DEPENDS test-p0-fixture)
@@ -1959,6 +1966,15 @@ if(TARGET workerlet-core AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$
         workerlet_register_test(wasm_policy_and_intrinsic_hardening TIMEOUT 90 LABELS
             "worker;permissions;wasm;binding;regression" COMMAND "${WORKERLET_HOST_TEST_NODE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_wasm_policy_and_intrinsic_hardening.mjs" --host
+            $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core>)
+        workerlet_register_test(structured_clone_unification_contract TIMEOUT 90 LABELS
+            "worker;structured-clone;compatibility;regression" COMMAND "${WORKERLET_HOST_TEST_NODE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_structured_clone_unification.mjs"
+            $<TARGET_FILE:workerlet> $<TARGET_FILE:workerlet-core>)
+        workerlet_register_test(decompression_stream_contract TIMEOUT 90 LABELS
+            "worker;streams;compression;compatibility;regression" COMMAND
+            "${WORKERLET_HOST_TEST_NODE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_decompression_stream_contract.mjs" --host
             $<TARGET_FILE:workerlet> --worker $<TARGET_FILE:workerlet-core>)
         workerlet_register_test(density_tier1_contracts TIMEOUT 90 LABELS
             "worker;memory;binding;regression" COMMAND "${WORKERLET_HOST_TEST_NODE}"

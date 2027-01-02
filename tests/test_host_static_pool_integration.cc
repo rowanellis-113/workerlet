@@ -1,6 +1,8 @@
 // Prove pool-wide activation and Linux process-fault isolation through the
 // public HTTP surface on LocalDevHost + GenerationPool + ManagedListener.
 
+#include "host_win32_test_fs.h"
+
 #include "host/local_dev_host.h"
 
 #include "common/win32_compat.h"
@@ -54,7 +56,6 @@ void require(bool condition, const std::string& message) {
     }
 }
 
-#if !defined(_WIN32)
 std::uint16_t reserve_test_port() {
     const int fd = workerlet::win32::create_tcp_socket_fd();
     require(fd >= 0, "cannot create integration port socket");
@@ -63,13 +64,15 @@ std::uint16_t reserve_test_port() {
     address.sin_port = 0;
     require(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1,
             "cannot encode integration loopback address");
-    require(bind(fd, reinterpret_cast<struct sockaddr*>(&address), sizeof(address)) == 0,
+    require(workerlet::win32::bind_fd(fd, reinterpret_cast<struct sockaddr*>(&address),
+                                      sizeof(address)) == 0,
             "cannot reserve integration port");
     socklen_t length = sizeof(address);
-    require(getsockname(fd, reinterpret_cast<struct sockaddr*>(&address), &length) == 0,
+    require(workerlet::win32::getsockname_fd(fd, reinterpret_cast<struct sockaddr*>(&address),
+                                             &length) == 0,
             "cannot inspect integration port");
     const std::uint16_t port = ntohs(address.sin_port);
-    close(fd);
+    workerlet::test_fs::close_fd(fd);
     return port;
 }
 
@@ -84,7 +87,7 @@ bool http_succeeds(std::uint16_t port, int timeout_ms) {
     if (inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) != 1 ||
         workerlet::win32::connect_fd(fd, reinterpret_cast<struct sockaddr*>(&address),
                                      sizeof(address)) != 0) {
-        close(fd);
+        workerlet::test_fs::close_fd(fd);
         return false;
     }
     const std::string request = "GET /@workerlet/orders/pool-integration HTTP/1.1\r\n"
@@ -92,7 +95,7 @@ bool http_succeeds(std::uint16_t port, int timeout_ms) {
                                 "Connection: close\r\n\r\n";
     if (workerlet::win32::send_fd(fd, request.data(), request.size(), 0) !=
         static_cast<ssize_t>(request.size())) {
-        close(fd);
+        workerlet::test_fs::close_fd(fd);
         return false;
     }
     std::string response;
@@ -115,7 +118,7 @@ bool http_succeeds(std::uint16_t port, int timeout_ms) {
         }
         response.append(bytes, static_cast<std::size_t>(count));
     }
-    close(fd);
+    workerlet::test_fs::close_fd(fd);
     return response.find(" 200 ") != std::string::npos &&
            response.find("pool-integration-ok") != std::string::npos;
 }
@@ -153,6 +156,7 @@ const std::vector<std::uint8_t>& fixture_bundle() {
     return bundle;
 }
 
+#if !defined(_WIN32)
 void write_all(int fd, const std::string& bytes) {
     std::size_t offset = 0;
     while (offset < bytes.size()) {
@@ -241,58 +245,21 @@ void test_activation_barrier(const char* real_worker_path) {
 #endif // !defined(_WIN32)
 }
 
-#if defined(__linux__)
-std::string canonical_path(const char* path) {
-    char resolved[PATH_MAX];
-    require(realpath(path, resolved) != nullptr, "cannot resolve workerlet-core path");
-    return resolved;
-}
-
-std::set<pid_t> matching_worker_children(const std::string& worker_path) {
-    std::set<pid_t> matches;
-    DIR* tasks = opendir("/proc/self/task");
-    require(tasks != nullptr, "cannot inspect process tasks");
-    for (;;) {
-        errno = 0;
-        struct dirent* entry = readdir(tasks);
-        if (entry == nullptr) {
-            require(errno == 0, "cannot enumerate process tasks");
-            break;
-        }
-        if (entry->d_name[0] < '0' || entry->d_name[0] > '9') {
-            continue;
-        }
-        std::ifstream children(std::string("/proc/self/task/") + entry->d_name + "/children");
-        long long child = 0;
-        while (children >> child) {
-            char executable[PATH_MAX];
-            const std::string link = "/proc/" + std::to_string(child) + "/exe";
-            const ssize_t size = readlink(link.c_str(), executable, sizeof(executable) - 1);
-            if (size <= 0) {
-                continue;
-            }
-            executable[size] = '\0';
-            if (worker_path == executable) {
-                matches.insert(static_cast<pid_t>(child));
-            }
-        }
-    }
-    closedir(tasks);
-    return matches;
-}
-
 void test_worker_exit_isolation(const char* worker_path_bytes) {
-    const std::string worker_path = canonical_path(worker_path_bytes);
+    const std::string worker_path(worker_path_bytes);
     int ready[2];
     require(workerlet::win32::create_socket_pair(ready), "cannot create isolation READY pipe");
     const std::uint16_t port = reserve_test_port();
     workerlet::host::LocalDevHost pool(make_options(worker_path, ready[1], port));
     std::string error;
     require(pool.start(fixture_bundle(), &error), "cannot start fault-isolation pool: " + error);
-    std::set<pid_t> children;
-    const auto child_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    std::set<std::int64_t> children;
+    const auto child_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (children.size() != 3 && std::chrono::steady_clock::now() < child_deadline) {
-        children = matching_worker_children(worker_path);
+        const auto live =
+            workerlet::test_fs::live_worker_children(workerlet::test_fs::current_pid());
+        children.clear();
+        children.insert(live.begin(), live.end());
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     require(children.size() == 3, "three-shard pool did not own three distinct worker processes");
@@ -302,15 +269,18 @@ void test_worker_exit_isolation(const char* worker_path_bytes) {
 
     auto victim = children.begin();
     ++victim;
-    require(kill(*victim, SIGKILL) == 0, "cannot kill one worker isolation fixture");
+    require(workerlet::test_fs::kill_process_hard(*victim),
+            "cannot kill one worker isolation fixture");
     const auto exit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (kill(*victim, 0) == 0 && std::chrono::steady_clock::now() < exit_deadline) {
+    while (workerlet::test_fs::is_process_alive(*victim) &&
+           std::chrono::steady_clock::now() < exit_deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    require(kill(*victim, 0) != 0 && errno == ESRCH, "dead shard worker was not reaped");
-    // Reaping happens on the worker owner thread; allow the already-queued
-    // exit event one short reactor turn to remove that shard's listener.
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    require(!workerlet::test_fs::is_process_alive(*victim), "dead shard worker was not reaped");
+    const auto active_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (pool.active_workers() != 2 && std::chrono::steady_clock::now() < active_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     require(pool.active_workers() == 2,
             "worker exit did not reduce the observable pool capacity to N-1");
     for (int request = 0; request < 48; ++request) {
@@ -319,10 +289,9 @@ void test_worker_exit_isolation(const char* worker_path_bytes) {
     }
     pool.request_stop();
     require(pool.wait(&error), "fault-isolation pool did not stop");
-    close(ready[0]);
-    close(ready[1]);
+    workerlet::test_fs::close_fd(ready[0]);
+    workerlet::test_fs::close_fd(ready[1]);
 }
-#endif
 
 } // namespace
 
@@ -332,14 +301,7 @@ int main(int argc, char** argv) {
     if (mode == "activation-barrier") {
         test_activation_barrier(argv[2]);
     } else if (mode == "worker-exit") {
-#if defined(__linux__)
         test_worker_exit_isolation(argv[2]);
-#else
-        // /proc process evidence is Linux-only. Report the missing
-        // coverage with the CTest skip code instead of a green pass.
-        std::cerr << "SKIP: Linux /proc process evidence is unavailable" << std::endl;
-        return 77;
-#endif
     } else {
         fail("unknown static-pool integration mode");
     }

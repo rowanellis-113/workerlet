@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -332,6 +333,22 @@ export async function auditWorkflowSources(sources, providerManifest) {
     }
   }
 
+  for (const jobName of ['posix-host-library', 'windows-host-library']) {
+    const jobText = JSON.stringify(validity.jobs[jobName].steps);
+    for (const required of [
+      'worker_sandbox_enforcement',
+      'embedded_worker_strict_sandbox',
+      'worker_binding_sandbox_write',
+      'worker_binding_sandbox_setup_error',
+      '0-skip gate',
+    ]) {
+      assert.ok(
+        jobText.includes(required),
+        `${jobName} missing mandatory sandbox 0-skip JUnit gate token: ${required}`,
+      );
+    }
+  }
+
   const linuxSteps = validity.jobs['release-wpt-and-delegated-sandbox'].steps;
   const linuxText = JSON.stringify(linuxSteps);
   for (const required of [
@@ -390,6 +407,62 @@ export async function auditWorkflowSources(sources, providerManifest) {
   return { totalActions, ctestCount };
 }
 
+export function auditRegisteredTestFiles(rootDir) {
+  const testsDir = path.join(rootDir, 'tests');
+  const testFiles = fs
+    .readdirSync(testsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /^test_.*\.(?:cc|c|mjs|py)$/.test(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+  assert.ok(testFiles.length > 0, 'tests/ must contain test_* files');
+
+  const referenceDocs = [];
+  const collectFiles = (dir, extRe, { excludeTestPrefixed = false } = {}) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (
+        entry.isFile() &&
+        extRe.test(entry.name) &&
+        !(excludeTestPrefixed && /^test_/.test(entry.name))
+      ) {
+        referenceDocs.push({
+          rel: path.relative(rootDir, full).replaceAll('\\', '/'),
+          content: fs.readFileSync(full, 'utf8'),
+        });
+      }
+    }
+  };
+  collectFiles(path.join(rootDir, 'cmake'), /\.cmake$/);
+  collectFiles(path.join(rootDir, 'cmake', 'tests'), /\.cmake$/);
+  collectFiles(path.join(rootDir, '.github', 'workflows'), /\.ya?ml$/);
+  collectFiles(path.join(rootDir, 'tools'), /\.(?:mjs|py|sh)$/);
+  collectFiles(testsDir, /\.(?:cmake|mjs|py|sh|json)$/, { excludeTestPrefixed: true });
+  for (const topFile of ['CMakeLists.txt', 'package.json']) {
+    const full = path.join(rootDir, topFile);
+    if (fs.existsSync(full)) {
+      referenceDocs.push({ rel: topFile, content: fs.readFileSync(full, 'utf8') });
+    }
+  }
+
+  const orphans = [];
+  for (const fileName of testFiles) {
+    const selfRel = `tests/${fileName}`;
+    const referenced = referenceDocs.some(
+      (doc) => doc.rel !== selfRel && doc.content.includes(fileName),
+    );
+    if (!referenced) {
+      orphans.push(selfRel);
+    }
+  }
+  assert.deepEqual(
+    orphans,
+    [],
+    `unregistered orphan test files found (wire them into CTest or CI): ${orphans.join(', ')}`,
+  );
+  return testFiles.length;
+}
+
 export async function auditWorkflowDirectory(rootDir) {
   const workflowFiles = [
     'testing-validity.yml',
@@ -406,7 +479,9 @@ export async function auditWorkflowDirectory(rootDir) {
   const providerManifest = JSON.parse(
     await readFile(path.join(rootDir, 'patches/native-providers/manifest.json'), 'utf8'),
   );
-  return auditWorkflowSources(sources, providerManifest);
+  const workflowResult = await auditWorkflowSources(sources, providerManifest);
+  const verifiedTestFiles = auditRegisteredTestFiles(rootDir);
+  return { ...workflowResult, verifiedTestFiles };
 }
 
 if (
@@ -414,8 +489,8 @@ if (
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
 ) {
   const rootDir = path.resolve(process.argv[2] ?? '.');
-  const { totalActions, ctestCount } = await auditWorkflowDirectory(rootDir);
+  const { totalActions, ctestCount, verifiedTestFiles } = await auditWorkflowDirectory(rootDir);
   console.log(
-    `workflow security audit passed: ${totalActions} pinned actions and ${ctestCount} CTest commands verified`,
+    `workflow security audit passed: ${totalActions} pinned actions, ${ctestCount} CTest commands, and ${verifiedTestFiles} registered test files verified`,
   );
 }

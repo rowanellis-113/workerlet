@@ -10,7 +10,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <string>
-#include <thread>
+#include "common/host_thread.h"
 #include <utility>
 
 namespace workerlet::host {
@@ -65,7 +65,7 @@ class AdminService {
     bool start_finished_ = false;
     // One-shot gate: the stop pipe is written at most once.
     std::atomic<bool> stop_written_{false};
-    std::thread thread_;
+    workerlet::HostThread thread_;
     // The socket identity this service created at start (for cleanup
     // ownership); zero/unset when start never bound.
 #if defined(_WIN32)

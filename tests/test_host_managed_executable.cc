@@ -182,9 +182,49 @@ void replace_file(const std::string& path, const std::string& bytes) {
 }
 
 std::string read_file(const std::string& path) {
+#if defined(_WIN32)
+    // Open with FILE_SHARE_DELETE and retry briefly on transient sharing
+    // conflicts while the Host concurrently atomically replaces state files
+    // such as active.json via MoveFileExW.
+    std::wstring wide_path;
+    require(workerlet::win32::utf8_to_wide(path, &wide_path),
+            "cannot convert managed executable fixture path: " + path);
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        handle = CreateFileW(wide_path.c_str(), GENERIC_READ,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle != INVALID_HANDLE_VALUE) {
+            break;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED &&
+            err != ERROR_FILE_NOT_FOUND) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    require(handle != INVALID_HANDLE_VALUE, "cannot read managed executable fixture file: " + path);
+    std::string out;
+    char buffer[4096];
+    for (;;) {
+        DWORD read_bytes = 0;
+        if (!ReadFile(handle, buffer, static_cast<DWORD>(sizeof(buffer)), &read_bytes, nullptr)) {
+            CloseHandle(handle);
+            fail("cannot read managed executable fixture file: " + path);
+        }
+        if (read_bytes == 0) {
+            break;
+        }
+        out.append(buffer, static_cast<std::size_t>(read_bytes));
+    }
+    CloseHandle(handle);
+    return out;
+#else
     std::ifstream input(std::filesystem::path(path), std::ios::binary);
     require(static_cast<bool>(input), "cannot read managed executable fixture file: " + path);
     return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+#endif
 }
 
 std::string jesc(const std::string& value) { return workerlet::json_escape(value); }
@@ -494,7 +534,8 @@ std::string http_request(const std::string& path, const std::string& request) {
     std::string response;
     char buffer[2048];
     for (;;) {
-        const ssize_t count = workerlet::win32::recv_fd(fd, buffer, sizeof(buffer), 0);
+        const ssize_t count =
+            workerlet::test_fs::recv_af_unix_eof_aware(fd, buffer, sizeof(buffer), 5000);
         if (count < 0 && errno == EINTR) {
             continue;
         }
@@ -2564,9 +2605,32 @@ export default {
                 "metrics omit the deploy stage family");
         require(body_text.find("workerlet_isolation_") != std::string::npos,
                 "metrics omit the isolation family");
-        require(body_text.find("workerlet_process_") != std::string::npos ||
-                    body_text.find("workerlet_worker_rss_bytes") != std::string::npos,
-                "metrics omit the process resource family");
+        require(body_text.find("workerlet_process_rss_bytes{}") != std::string::npos,
+                "metrics omit host workerlet_process_rss_bytes");
+        require(body_text.find("workerlet_process_cpu_seconds_total{}") != std::string::npos,
+                "metrics omit host workerlet_process_cpu_seconds_total");
+        require(body_text.find("workerlet_worker_rss_bytes{") != std::string::npos,
+                "metrics omit workerlet_worker_rss_bytes");
+        auto extract_metric_u64 = [&](const std::string& prefix) -> std::uint64_t {
+            std::istringstream metric_lines(body_text);
+            std::string mline;
+            while (std::getline(metric_lines, mline)) {
+                if (mline.rfind(prefix, 0) == 0) {
+                    const std::size_t sp = mline.rfind(' ');
+                    require(sp != std::string::npos && sp + 1 < mline.size(),
+                            "malformed metric line: " + mline);
+                    return std::strtoull(mline.c_str() + sp + 1, nullptr, 10);
+                }
+            }
+            require(false, "missing metric line with prefix: " + prefix);
+            return 0;
+        };
+        const std::uint64_t host_rss = extract_metric_u64("workerlet_process_rss_bytes{} ");
+        const std::uint64_t worker_rss = extract_metric_u64("workerlet_worker_rss_bytes{");
+        require(host_rss > 0, "expected positive host workerlet_process_rss_bytes: " + body_text);
+        require(worker_rss > 0,
+                "expected positive workerlet_worker_rss_bytes across Linux/macOS/Windows: " +
+                    body_text);
         require(body_text.find("workerlet_log_") != std::string::npos,
                 "metrics omit the log-drop family");
         // Controlled labels only: the App label is present, high-cardinality

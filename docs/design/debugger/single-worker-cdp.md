@@ -30,7 +30,7 @@ and worker READY are separate. The Host suspends startup timing while it
 waits for the debugger.
 
 To confirm which Host is listening, query `GET /json/version`. With a
-v0.7.3 debugger build, `Browser` reads `workerlet/0.7.3` and
+v0.7.4 debugger build, `Browser` reads `workerlet/0.7.4` and
 `Protocol-Version` reads `1.3`. These identify the Host and CDP version.
 Check the [engine revision](../runtime/runtime-architecture.md#bytecode-and-first-use)
 separately.

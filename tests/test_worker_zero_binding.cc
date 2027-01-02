@@ -6,12 +6,18 @@
 // fails at module resolution (no lazy Binding Runtime, no READY), and a
 // LOAD_BINDING after the bundle sealed the sequence is rejected.
 
+#include "common/win32_compat.h"
 #include "build_identity.h"
 #include "common/capability_policy.h"
 #include "workerlet/runtime.h"
 #include "common/ipc_validation.h"
 #include "common/protocol.h"
+#include "win32_sandbox_test_helpers.h"
 
+#if defined(_WIN32)
+#include <cwchar>
+#include <io.h>
+#else
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -19,23 +25,31 @@
 #include <signal.h>
 #include <spawn.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
-#include <chrono>
-#include <array>
-#include <cctype>
-#include <cstdint>
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
+#if !defined(_WIN32)
 extern char** environ;
+#endif
 
 namespace {
 
@@ -50,10 +64,104 @@ void require(bool condition, const std::string& message) {
     }
 }
 
+void close_fd(int fd) {
+    if (fd < 0) {
+        return;
+    }
+#if defined(_WIN32)
+    _close(fd);
+#else
+    close(fd);
+#endif
+}
+
+std::string make_temp_dir(const char* prefix) {
+    const std::string dir = workerlet_sandbox_test::make_unique_test_dir(prefix);
+    require(!dir.empty(), std::string("could not create temp dir: ") + prefix);
+    return dir;
+}
+
+std::string make_temp_file(const std::string& dir, const std::string& name,
+                           const std::string& content = std::string()) {
+    const std::string full = dir + "/" + name;
+#if defined(_WIN32)
+    std::wstring wide;
+    require(workerlet::win32::utf8_to_wide(full, &wide), "utf8_to_wide temp file");
+    for (wchar_t& ch : wide) {
+        if (ch == L'/') {
+            ch = L'\\';
+        }
+    }
+    HANDLE h = CreateFileW(wide.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    require(h != INVALID_HANDLE_VALUE, "create temp file: " + full);
+    if (!content.empty()) {
+        DWORD written = 0;
+        const BOOL ok =
+            WriteFile(h, content.data(), static_cast<DWORD>(content.size()), &written, NULL);
+        CloseHandle(h);
+        require(ok != FALSE && written == static_cast<DWORD>(content.size()),
+                "write temp file: " + full);
+    } else {
+        CloseHandle(h);
+    }
+#else
+    const int fd = open(full.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    require(fd >= 0, "create temp file: " + full);
+    size_t offset = 0;
+    while (offset < content.size()) {
+        const ssize_t n = write(fd, content.data() + offset, content.size() - offset);
+        if (n <= 0) {
+            close(fd);
+            fail("write temp file: " + full);
+        }
+        offset += static_cast<size_t>(n);
+    }
+    close(fd);
+#endif
+    return full;
+}
+
+void create_sized_file(const std::string& path, uint64_t size) {
+#if defined(_WIN32)
+    std::wstring wide;
+    require(workerlet::win32::utf8_to_wide(path, &wide), "utf8_to_wide sized file");
+    for (wchar_t& ch : wide) {
+        if (ch == L'/') {
+            ch = L'\\';
+        }
+    }
+    HANDLE h = CreateFileW(wide.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    require(h != INVALID_HANDLE_VALUE, "create sized file: " + path);
+    LARGE_INTEGER li;
+    li.QuadPart = static_cast<LONGLONG>(size);
+    const BOOL ok = SetFilePointerEx(h, li, NULL, FILE_BEGIN) != FALSE && SetEndOfFile(h) != FALSE;
+    CloseHandle(h);
+    require(ok != FALSE, "resize file: " + path);
+#else
+    const int fd = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    require(fd >= 0, "create sized file: " + path);
+    const bool ok = ftruncate(fd, static_cast<off_t>(size)) == 0;
+    close(fd);
+    require(ok, "ftruncate sized file: " + path);
+#endif
+}
+
+bool create_dir_link(const std::string& link_path, const std::string& target_path) {
+#if defined(_WIN32)
+    return workerlet_sandbox_test::create_win32_directory_junction(link_path, target_path);
+#else
+    return symlink(target_path.c_str(), link_path.c_str()) == 0;
+#endif
+}
+
+void remove_tree(const std::string& path) { workerlet_sandbox_test::remove_test_tree(path); }
+
 std::string read_file(const char* path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
-        fail("cannot open fixture");
+        fail(std::string("cannot open fixture: ") + path);
     }
     return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
 }
@@ -61,11 +169,7 @@ std::string read_file(const char* path) {
 void write_all(int fd, const std::vector<uint8_t>& data) {
     size_t offset = 0;
     while (offset < data.size()) {
-#ifdef MSG_NOSIGNAL
-        const ssize_t count = send(fd, &data[offset], data.size() - offset, MSG_NOSIGNAL);
-#else
-        const ssize_t count = send(fd, &data[offset], data.size() - offset, 0);
-#endif
+        const ssize_t count = workerlet::win32::send_fd(fd, &data[offset], data.size() - offset, 0);
         if (count <= 0) {
             fail("could not write protocol frame");
         }
@@ -97,7 +201,7 @@ ReadResult read_frame(int fd, workerlet::protocol::Parser* parser,
         if (now >= deadline) {
             fail("timed out waiting for a worker frame");
         }
-        struct pollfd descriptor = {};
+        workerlet_pollfd descriptor = {};
         descriptor.fd = fd;
         descriptor.events = POLLIN;
         const int remaining = static_cast<int>(
@@ -105,7 +209,8 @@ ReadResult read_frame(int fd, workerlet::protocol::Parser* parser,
         // Sub-millisecond remainder truncates to zero; clamp so poll waits
         // instead of reporting an instant timeout. The deadline check above
         // is the real timeout authority.
-        const int poll_result = poll(&descriptor, 1, remaining > 0 ? remaining : 1);
+        const int poll_result =
+            workerlet::win32::workerlet_poll(&descriptor, 1, remaining > 0 ? remaining : 1);
         if (poll_result < 0 && errno == EINTR) {
             continue; // SIGCHLD while the worker exited
         }
@@ -116,7 +221,7 @@ ReadResult read_frame(int fd, workerlet::protocol::Parser* parser,
             continue; // spurious wake; the deadline check decides
         }
         uint8_t buffer[4096];
-        const ssize_t count = read(fd, buffer, sizeof(buffer));
+        const ssize_t count = workerlet::win32::read_fd(fd, buffer, sizeof(buffer));
         if (count == 0) {
             return ReadResult::kEof;
         }
@@ -127,10 +232,140 @@ ReadResult read_frame(int fd, workerlet::protocol::Parser* parser,
     }
 }
 
-pid_t spawn_worker(const char* path, int* parent_fd) {
-    int sockets[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) != 0) {
-        fail("socketpair failed");
+struct WorkerHandle {
+    int ipc_fd = -1;
+#if defined(_WIN32)
+    HANDLE process = NULL;
+    HANDLE stderr_handle = NULL;
+    DWORD pid = 0;
+#else
+    pid_t pid = -1;
+    int stderr_fd = -1;
+#endif
+};
+
+#if defined(_WIN32)
+std::vector<wchar_t> build_win32_env_with_perf_diag() {
+    std::vector<wchar_t> out;
+    LPWCH raw_env = GetEnvironmentStringsW();
+    if (raw_env != NULL) {
+        const wchar_t* cursor = raw_env;
+        while (*cursor != L'\0') {
+            const size_t len = std::wcslen(cursor);
+            const bool is_perf_diag =
+                len >= 20 && _wcsnicmp(cursor, L"WORKERLET_PERF_DIAG=", 20) == 0;
+            if (!is_perf_diag) {
+                out.insert(out.end(), cursor, cursor + len + 1);
+            }
+            cursor += len + 1;
+        }
+        FreeEnvironmentStringsW(raw_env);
+    }
+    static const wchar_t kEntry[] = L"WORKERLET_PERF_DIAG=1";
+    out.insert(out.end(), kEntry, kEntry + (sizeof(kEntry) / sizeof(kEntry[0])));
+    out.push_back(L'\0');
+    return out;
+}
+#endif
+
+WorkerHandle spawn_worker_ex(const char* path, bool capture_stderr, bool enable_perf_diag) {
+    WorkerHandle handle;
+    int sockets[2] = {-1, -1};
+    require(workerlet::win32::create_socket_pair(sockets, true), "create_socket_pair failed");
+#if defined(_WIN32)
+    std::wstring wide_path;
+    require(workerlet::win32::utf8_to_wide(path, &wide_path) && !wide_path.empty(),
+            "utf8_to_wide worker path");
+    const HANDLE child_ipc = reinterpret_cast<HANDLE>(_get_osfhandle(sockets[1]));
+    require(child_ipc != NULL && child_ipc != INVALID_HANDLE_VALUE, "child IPC socket handle");
+
+    SECURITY_ATTRIBUTES inherit_sa = {};
+    inherit_sa.nLength = sizeof(inherit_sa);
+    inherit_sa.bInheritHandle = TRUE;
+    HANDLE nul_handle =
+        CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    &inherit_sa, OPEN_EXISTING, 0, NULL);
+    require(nul_handle != INVALID_HANDLE_VALUE, "open NUL for worker stdio");
+
+    HANDLE err_rd = NULL;
+    HANDLE err_wr = NULL;
+    if (capture_stderr) {
+        require(CreatePipe(&err_rd, &err_wr, &inherit_sa, 0) != FALSE, "CreatePipe stderr");
+        require(SetHandleInformation(err_rd, HANDLE_FLAG_INHERIT, 0) != FALSE,
+                "clear err_rd inherit");
+    }
+
+    HANDLE inherited[3] = {};
+    SIZE_T inherited_count = 0;
+    inherited[inherited_count++] = child_ipc;
+    inherited[inherited_count++] = nul_handle;
+    if (err_wr != NULL) {
+        inherited[inherited_count++] = err_wr;
+    }
+
+    std::wstring cmd;
+    workerlet::win32::append_windows_quoted_arg_w(&cmd, wide_path);
+    cmd += L" --ipc-fd ";
+    cmd += std::to_wstring(static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(child_ipc)));
+    std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
+    cmd_buf.push_back(L'\0');
+
+    STARTUPINFOEXW si;
+    std::memset(&si, 0, sizeof(si));
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = nul_handle;
+    si.StartupInfo.hStdOutput = nul_handle;
+    si.StartupInfo.hStdError = capture_stderr ? err_wr : nul_handle;
+
+    SIZE_T attr_size = 0;
+    (void)InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
+    si.lpAttributeList =
+        reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(), 0, attr_size));
+    require(si.lpAttributeList != NULL &&
+                InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attr_size) != FALSE &&
+                UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                          inherited, inherited_count * sizeof(HANDLE), NULL,
+                                          NULL) != FALSE,
+            "PROC_THREAD_ATTRIBUTE_HANDLE_LIST init");
+
+    std::vector<wchar_t> env_block;
+    DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+    LPVOID env_ptr = NULL;
+    if (enable_perf_diag) {
+        env_block = build_win32_env_with_perf_diag();
+        creation_flags |= CREATE_UNICODE_ENVIRONMENT;
+        env_ptr = &env_block[0];
+    }
+
+    PROCESS_INFORMATION pi;
+    std::memset(&pi, 0, sizeof(pi));
+    const BOOL created = CreateProcessW(wide_path.c_str(), &cmd_buf[0], NULL, NULL, TRUE,
+                                        creation_flags, env_ptr, NULL, &si.StartupInfo, &pi);
+    const DWORD create_err = created ? 0 : GetLastError();
+    DeleteProcThreadAttributeList(si.lpAttributeList);
+    HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
+    CloseHandle(nul_handle);
+    if (err_wr != NULL) {
+        CloseHandle(err_wr);
+    }
+    _close(sockets[1]);
+    if (!created) {
+        if (err_rd != NULL) {
+            CloseHandle(err_rd);
+        }
+        _close(sockets[0]);
+        fail("CreateProcessW worker failed (win32=" + std::to_string(create_err) + ")");
+    }
+    CloseHandle(pi.hThread);
+    handle.ipc_fd = sockets[0];
+    handle.process = pi.hProcess;
+    handle.stderr_handle = err_rd;
+    handle.pid = pi.dwProcessId;
+#else
+    int err_pipe[2] = {-1, -1};
+    if (capture_stderr) {
+        require(pipe(err_pipe) == 0, "pipe stderr");
     }
     posix_spawn_file_actions_t actions;
     if (posix_spawn_file_actions_init(&actions) != 0) {
@@ -139,6 +374,28 @@ pid_t spawn_worker(const char* path, int* parent_fd) {
     posix_spawn_file_actions_addclose(&actions, sockets[0]);
     posix_spawn_file_actions_adddup2(&actions, sockets[1], 3);
     posix_spawn_file_actions_addclose(&actions, sockets[1]);
+    if (capture_stderr) {
+        posix_spawn_file_actions_addclose(&actions, err_pipe[0]);
+        posix_spawn_file_actions_adddup2(&actions, err_pipe[1], STDERR_FILENO);
+        posix_spawn_file_actions_addclose(&actions, err_pipe[1]);
+    }
+
+    std::vector<std::string> env_store;
+    std::vector<char*> child_env;
+    char** envp = environ;
+    if (enable_perf_diag) {
+        for (char** e = environ; e != NULL && *e != NULL; ++e) {
+            if (std::strncmp(*e, "WORKERLET_PERF_DIAG=", 20) != 0) {
+                env_store.push_back(*e);
+            }
+        }
+        env_store.push_back("WORKERLET_PERF_DIAG=1");
+        for (size_t i = 0; i < env_store.size(); ++i) {
+            child_env.push_back(const_cast<char*>(env_store[i].c_str()));
+        }
+        child_env.push_back(NULL);
+        envp = child_env.data();
+    }
 
     char fd_text[16];
     std::snprintf(fd_text, sizeof(fd_text), "%d", 3);
@@ -149,13 +406,133 @@ pid_t spawn_worker(const char* path, int* parent_fd) {
         NULL,
     };
     pid_t pid = -1;
-    if (posix_spawn(&pid, path, &actions, NULL, arguments, environ) != 0) {
+    if (posix_spawn(&pid, path, &actions, NULL, arguments, envp) != 0) {
         fail("posix_spawn failed");
     }
     posix_spawn_file_actions_destroy(&actions);
     close(sockets[1]);
-    *parent_fd = sockets[0];
-    return pid;
+    if (capture_stderr) {
+        close(err_pipe[1]);
+    }
+    handle.ipc_fd = sockets[0];
+    handle.pid = pid;
+    handle.stderr_fd = capture_stderr ? err_pipe[0] : -1;
+#endif
+    return handle;
+}
+
+WorkerHandle spawn_worker(const char* path, int* parent_fd) {
+    WorkerHandle w = spawn_worker_ex(path, false, false);
+    *parent_fd = w.ipc_fd;
+    return w;
+}
+
+void kill_worker_process(const WorkerHandle& w) {
+#if defined(_WIN32)
+    HANDLE term = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(w.pid));
+    if (term != NULL) {
+        (void)TerminateProcess(term, 9);
+        CloseHandle(term);
+    } else if (w.process != NULL) {
+        (void)TerminateProcess(w.process, 9);
+    }
+#else
+    if (w.pid > 0) {
+        kill(w.pid, SIGKILL);
+    }
+#endif
+}
+
+bool wait_worker_exit(WorkerHandle* w, int* out_exit_code) {
+#if defined(_WIN32)
+    if (w->process == NULL) {
+        return false;
+    }
+    const DWORD wait_rc = WaitForSingleObject(w->process, 15000);
+    DWORD ec = 1;
+    const bool ok = (wait_rc == WAIT_OBJECT_0) && (GetExitCodeProcess(w->process, &ec) != FALSE);
+    CloseHandle(w->process);
+    w->process = NULL;
+    if (out_exit_code != NULL) {
+        *out_exit_code = static_cast<int>(ec);
+    }
+    return ok;
+#else
+    if (w->pid <= 0) {
+        return false;
+    }
+    int status = 0;
+    const pid_t reaped = waitpid(w->pid, &status, 0);
+    w->pid = -1;
+    if (reaped <= 0) {
+        return false;
+    }
+    if (WIFEXITED(status)) {
+        if (out_exit_code != NULL) {
+            *out_exit_code = WEXITSTATUS(status);
+        }
+        return true;
+    }
+    if (out_exit_code != NULL) {
+        *out_exit_code = status;
+    }
+    return false;
+#endif
+}
+
+void drain_worker_stderr(WorkerHandle* w, std::string* out_stderr) {
+    out_stderr->clear();
+#if defined(_WIN32)
+    if (w->stderr_handle == NULL) {
+        return;
+    }
+    char buf[1024];
+    DWORD n = 0;
+    while (ReadFile(w->stderr_handle, buf, sizeof(buf), &n, NULL) != FALSE && n > 0) {
+        out_stderr->append(buf, static_cast<size_t>(n));
+    }
+    CloseHandle(w->stderr_handle);
+    w->stderr_handle = NULL;
+#else
+    if (w->stderr_fd < 0) {
+        return;
+    }
+    char buf[1024];
+    for (;;) {
+        const ssize_t n = read(w->stderr_fd, buf, sizeof(buf));
+        if (n > 0) {
+            out_stderr->append(buf, static_cast<size_t>(n));
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+    close(w->stderr_fd);
+    w->stderr_fd = -1;
+#endif
+}
+
+void finish_worker(WorkerHandle* w, bool expect_clean_readiness) {
+    (void)expect_clean_readiness;
+    if (w->ipc_fd >= 0) {
+        close_fd(w->ipc_fd);
+        w->ipc_fd = -1;
+    }
+#if defined(_WIN32)
+    if (w->stderr_handle != NULL) {
+        CloseHandle(w->stderr_handle);
+        w->stderr_handle = NULL;
+    }
+#else
+    if (w->stderr_fd >= 0) {
+        close(w->stderr_fd);
+        w->stderr_fd = -1;
+    }
+#endif
+    kill_worker_process(*w);
+    int ignored_code = 0;
+    (void)wait_worker_exit(w, &ignored_code);
 }
 
 void append_string16(std::vector<uint8_t>* output, const std::string& value) {
@@ -168,7 +545,7 @@ void append_string32(std::vector<uint8_t>* output, const std::string& value) {
     output->insert(output->end(), value.begin(), value.end());
 }
 
-workerlet::protocol::Frame minimal_hello() {
+workerlet::protocol::Frame minimal_hello(uint32_t file_descriptor_limit = 64) {
     workerlet::protocol::Frame hello;
     hello.type = workerlet::protocol::kHello;
     hello.flags = 0;
@@ -176,7 +553,7 @@ workerlet::protocol::Frame minimal_hello() {
     workerlet::protocol::append_u32(&hello.payload, WORKERLET_ABI_VERSION);
     workerlet::protocol::append_u64(&hello.payload, 64u * 1024u * 1024u);
     workerlet::protocol::append_u64(&hello.payload, 0);
-    workerlet::protocol::append_u32(&hello.payload, 64);
+    workerlet::protocol::append_u32(&hello.payload, file_descriptor_limit);
     workerlet::protocol::append_u64(&hello.payload, 5000);
     workerlet::protocol::append_u32(&hello.payload, 1024u * 1024u);
     workerlet::protocol::append_u32(&hello.payload, 4);
@@ -204,7 +581,9 @@ workerlet::protocol::Frame minimal_hello() {
     return hello;
 }
 
-void send_hello(int fd) { send_frame(fd, minimal_hello()); }
+void send_hello(int fd, uint32_t file_descriptor_limit = 64) {
+    send_frame(fd, minimal_hello(file_descriptor_limit));
+}
 
 void send_bundle(int fd, const std::string& bundle) {
     workerlet::protocol::Frame load;
@@ -215,17 +594,9 @@ void send_bundle(int fd, const std::string& bundle) {
     send_frame(fd, load);
 }
 
-void finish_worker(int fd, pid_t pid, bool expect_clean_readiness) {
-    (void)expect_clean_readiness;
-    close(fd);
-    kill(pid, SIGKILL);
-    int status = 0;
-    waitpid(pid, &status, 0);
-}
-
 void test_zero_binding_ready_baseline(const char* worker_path, const char* p0_path) {
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
     send_bundle(fd, read_file(p0_path));
 
@@ -239,16 +610,16 @@ void test_zero_binding_ready_baseline(const char* worker_path, const char* p0_pa
     const std::string expected(WORKERLET_BUILD_COMPATIBILITY_ID);
     require(expected.size() == 71 &&
                 frame.payload.size() == expected.size() + workerlet::protocol::kHelloV4TailSize &&
-                std::all_of(frame.payload.begin() + expected.size(), frame.payload.end(),
-                            [](uint8_t byte) { return byte == 0; }) &&
+                std::all_of(frame.payload.begin() + static_cast<std::ptrdiff_t>(expected.size()),
+                            frame.payload.end(), [](uint8_t byte) { return byte == 0; }) &&
                 std::memcmp(frame.payload.data(), expected.data(), expected.size()) == 0,
             "zero-binding READY payload diverged from the baseline identity");
-    finish_worker(fd, pid, true);
+    finish_worker(&worker, true);
 }
 
 void test_undeclared_binding_import_fails(const char* worker_path, const char* import_path) {
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
     send_bundle(fd, read_file(import_path));
 
@@ -276,15 +647,12 @@ void test_undeclared_binding_import_fails(const char* worker_path, const char* i
     // No READY may follow: the worker never built a Binding Runtime.
     require(read_frame(fd, &parser, &frame, 3000) == ReadResult::kEof,
             "worker stayed alive after the failed binding import");
-    int status = 0;
-    close(fd);
-    kill(pid, SIGKILL);
-    waitpid(pid, &status, 0);
+    finish_worker(&worker, false);
 }
 
 void test_load_binding_after_bundle_is_rejected(const char* worker_path, const char* p0_path) {
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
     send_bundle(fd, read_file(p0_path));
 
@@ -317,13 +685,13 @@ void test_load_binding_after_bundle_is_rejected(const char* worker_path, const c
         }
     }
     require(rejected, "worker accepted a LOAD_BINDING after the bundle seal");
-    int status = 0;
-    close(fd);
-    waitpid(pid, &status, 0);
+    close_fd(worker.ipc_fd);
+    worker.ipc_fd = -1;
+    int exit_code = 0;
     // The violation path is a reported IPC error followed by an orderly
     // shutdown (the same terminal sequence as a kShutdown frame), not a
     // crash: the worker must simply terminate.
-    require(WIFEXITED(status), "sealed LOAD_BINDING worker did not terminate");
+    require(wait_worker_exit(&worker, &exit_code), "sealed LOAD_BINDING worker did not terminate");
 }
 
 std::vector<uint8_t> binding_blob(
@@ -389,16 +757,23 @@ std::vector<uint8_t> mongo_binding_blob(
                         config_json, secrets);
 }
 
+struct StubServer {
+    int listener_fd = -1;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> served_ok{false};
+    std::thread thread;
+};
+
 int loopback_tcp_listener(uint16_t* port);
-pid_t spawn_websocket_responder(int listener);
-void finish_websocket_responder(pid_t child, int listener);
+std::unique_ptr<StubServer> spawn_websocket_responder(int listener);
+void finish_websocket_responder(std::unique_ptr<StubServer>* server);
 
 // Binding v1 §7.4: a worker with one binding reports the v4 READY proof —
 // the compat id prefix plus the canonical profile digest; the zero-binding
 // baseline (tested above) stays untouched.
 void test_binding_ready_proof(const char* worker_path, const char* p0_path) {
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
 
     workerlet::protocol::Frame binding;
@@ -458,7 +833,7 @@ void test_binding_ready_proof(const char* worker_path, const char* p0_path) {
                 workerlet::compute_binding_profile_digest(
                     std::vector<workerlet::WorkerBindingDescriptor>{expected}),
             "binding READY profile digest diverged from the worker's union");
-    finish_worker(fd, pid, true);
+    finish_worker(&worker, true);
 }
 
 // Binding v1 §7.5: a Binding factory or method-export violation fails the
@@ -469,7 +844,7 @@ void expect_binding_startup_failure(
     const std::string& config_json = "{}",
     const std::vector<std::pair<std::string, std::string>>& secrets = {}) {
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
     workerlet::protocol::Frame binding;
     binding.type = workerlet::protocol::kLoadBinding;
@@ -498,10 +873,7 @@ void expect_binding_startup_failure(
                               frame.payload.size());
     require(message.find(needle) != std::string::npos,
             "startup error '" + message + "' does not mention '" + needle + "'");
-    int status = 0;
-    close(fd);
-    kill(pid, SIGKILL);
-    waitpid(pid, &status, 0);
+    finish_worker(&worker, false);
 }
 
 void test_binding_factory_failures(const char* worker_path, const char* p0_path) {
@@ -569,7 +941,7 @@ void test_binding_factory_failures(const char* worker_path, const char* p0_path)
 // the facade; the response body must carry the Binding's return value.
 void test_binding_end_to_end_call(const char* worker_path, const char* call_path) {
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
     workerlet::protocol::Frame binding;
     binding.type = workerlet::protocol::kLoadBinding;
@@ -617,7 +989,7 @@ void test_binding_end_to_end_call(const char* worker_path, const char* call_path
     }
     require(ended, "binding call response never ended");
     require(body == "result:find:users", "binding call response body is wrong: " + body);
-    finish_worker(fd, pid, true);
+    finish_worker(&worker, true);
 }
 
 std::string read_response_body(int fd, workerlet::protocol::Parser* parser, uint64_t request_id) {
@@ -661,7 +1033,7 @@ void send_bodyless_get(int fd, uint64_t request_id, const std::string& path) {
 // response cannot retain worker/request quota forever.
 void test_binding_rpc_lifecycle(const char* worker_path, const char* lifecycle_path) {
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
     workerlet::protocol::Frame binding;
     binding.type = workerlet::protocol::kLoadBinding;
@@ -745,7 +1117,7 @@ void test_binding_rpc_lifecycle(const char* worker_path, const char* lifecycle_p
     send_bodyless_get(fd, 200, "/abort-status");
     require(read_response_body(fd, &parser, 200) == "abort:owner-ok",
             "Binding abort listener lost its immutable owner identity");
-    finish_worker(fd, pid, true);
+    finish_worker(&worker, true);
 }
 
 // Binding v1 §5.3: a synchronous CPU loop inside a Binding method is
@@ -754,7 +1126,7 @@ void test_binding_rpc_lifecycle(const char* worker_path, const char* lifecycle_p
 // enters poison/EXIT instead of hanging forever.
 void test_binding_sync_loop_interrupts(const char* worker_path, const char* call_path) {
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
     workerlet::protocol::Frame binding;
     binding.type = workerlet::protocol::kLoadBinding;
@@ -796,7 +1168,7 @@ void test_binding_sync_loop_interrupts(const char* worker_path, const char* call
     }
     require(saw_error, "Binding CPU loop was not interrupted with a call error");
     require(saw_exit, "Binding CPU loop settled an error but the worker did not exit");
-    finish_worker(fd, pid, saw_error);
+    finish_worker(&worker, saw_error);
 }
 
 std::string invoke_binding_method(
@@ -809,7 +1181,7 @@ std::string invoke_binding_method(
     std::vector<workerlet::protocol::Frame>* observed_logs = nullptr,
     const std::string& app_source = {}) {
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
     workerlet::protocol::Frame binding;
     binding.type = workerlet::protocol::kLoadBinding;
@@ -849,11 +1221,11 @@ std::string invoke_binding_method(
     for (int i = 0; i < 64; ++i) {
         const ReadResult read = read_frame(fd, &parser, &frame, 5000);
         if (read != ReadResult::kFrame) {
-            int status = 0;
-            waitpid(pid, &status, 0);
+            int exit_code = 0;
+            (void)wait_worker_exit(&worker, &exit_code);
             fail("Binding invocation worker exited before terminal frame "
                  "for request " +
-                 std::to_string(request_id) + " with status " + std::to_string(status));
+                 std::to_string(request_id) + " with status " + std::to_string(exit_code));
         }
         if (frame.type == workerlet::protocol::kError && frame.request_id == request_id) {
             body.assign(reinterpret_cast<const char*>(frame.payload.data()), frame.payload.size());
@@ -875,7 +1247,7 @@ std::string invoke_binding_method(
         }
     }
     require(ended, "Binding invocation never terminated");
-    finish_worker(fd, pid, true);
+    finish_worker(&worker, true);
     return body;
 }
 
@@ -952,19 +1324,17 @@ void test_binding_log_envelope_and_redaction(const char* worker_path, const char
 // and be able to reuse and close its resources afterwards.
 void test_binding_isolation_globals_modules_and_handles(const char* worker_path,
                                                         const char* owner_path) {
-    char file_path[] = "/tmp/workerlet-binding-owner-XXXXXX";
-    const int fixture = mkstemp(file_path);
-    require(fixture >= 0, "could not create Binding owner fixture");
-    close(fixture);
+    const std::string temp_dir = make_temp_dir("workerlet-binding-owner");
+    const std::string file_path = make_temp_file(temp_dir, "owner.txt");
 
     uint16_t websocket_port = 0;
     const int websocket_listener = loopback_tcp_listener(&websocket_port);
-    const pid_t websocket_server = spawn_websocket_responder(websocket_listener);
+    std::unique_ptr<StubServer> websocket_server = spawn_websocket_responder(websocket_listener);
     const std::string websocket_target = "127.0.0.1:" + std::to_string(websocket_port);
 
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
-    send_hello(fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
+    send_hello(fd, 256);
 
     workerlet::protocol::Frame mongo;
     mongo.type = workerlet::protocol::kLoadBinding;
@@ -1062,7 +1432,7 @@ void test_binding_isolation_globals_modules_and_handles(const char* worker_path,
     for (int i = 0; i < 12; ++i) {
         if (read_frame(fd, &parser, &frame, 5000) == ReadResult::kEof) {
             int worker_status = 0;
-            waitpid(pid, &worker_status, 0);
+            (void)wait_worker_exit(&worker, &worker_status);
             fail("owner-test worker exited before READY with status " +
                  std::to_string(worker_status));
         }
@@ -1104,14 +1474,14 @@ void test_binding_isolation_globals_modules_and_handles(const char* worker_path,
             break;
         }
     }
-    unlink(file_path);
     require(ended, "owner-test response never ended");
     require(body == "result:stored:mongo-global:mongo-module:33554432:"
                     "isolated:true:true:true:true:true:true:type-error:"
                     "closed:mongo-global:mongo-module:33554432",
             "a Binding value crossed the per-Binding isolation boundary: " + body);
-    finish_worker(fd, pid, true);
-    finish_websocket_responder(websocket_server, websocket_listener);
+    finish_worker(&worker, true);
+    finish_websocket_responder(&websocket_server);
+    remove_tree(temp_dir);
 }
 
 // Binding v1 §3.3: granting the controlled core must not expose a server,
@@ -1180,64 +1550,89 @@ void test_binding_readline_has_no_ambient_stdio(const char* worker_path, const c
 }
 
 int loopback_tcp_listener(uint16_t* port) {
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    const int fd = workerlet::win32::create_tcp_socket_fd();
     require(fd >= 0, "could not create TCP listener");
-    int reuse = 1;
-    require(setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == 0,
-            "could not configure TCP listener");
+#if !defined(_WIN32)
+    require(workerlet::win32::setsockopt_reuseaddr_fd(fd) == 0, "could not configure TCP listener");
+#endif
     sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = 0;
-    require(bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0,
+    require(workerlet::win32::bind_fd(fd, reinterpret_cast<const sockaddr*>(&address),
+                                      static_cast<socklen_t>(sizeof(address))) == 0,
             "could not bind TCP listener");
-    require(listen(fd, 4) == 0, "could not listen on TCP socket");
-    socklen_t size = sizeof(address);
-    require(getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size) == 0,
+    require(workerlet::win32::listen_fd(fd, 4) == 0, "could not listen on TCP socket");
+    socklen_t size = static_cast<socklen_t>(sizeof(address));
+    require(workerlet::win32::getsockname_fd(fd, reinterpret_cast<sockaddr*>(&address), &size) == 0,
             "could not inspect TCP listener");
     *port = ntohs(address.sin_port);
     return fd;
 }
 
-pid_t spawn_http_responder(int listener, const std::string& response) {
-    const pid_t child = fork();
-    require(child >= 0, "could not fork HTTP responder");
-    if (child == 0) {
-        alarm(15);
-        const int client = accept(listener, NULL, NULL);
-        if (client < 0) {
-            _exit(2);
+std::unique_ptr<StubServer> spawn_http_responder(int listener, const std::string& response) {
+    std::unique_ptr<StubServer> server(new StubServer());
+    server->listener_fd = listener;
+    StubServer* srv = server.get();
+    srv->thread = std::thread([srv, response]() {
+        const std::chrono::steady_clock::time_point deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        int client = -1;
+        while (!srv->stop.load(std::memory_order_acquire) &&
+               std::chrono::steady_clock::now() < deadline) {
+            workerlet_pollfd pfd = {};
+            pfd.fd = srv->listener_fd;
+            pfd.events = POLLIN;
+            const int rc = workerlet::win32::workerlet_poll(&pfd, 1, 50);
+            if (rc > 0 && (pfd.revents & POLLIN) != 0) {
+                client = workerlet::win32::accept_fd(srv->listener_fd);
+                break;
+            }
+            if (rc < 0 && errno != EINTR) {
+                break;
+            }
         }
+        if (client < 0) {
+            return;
+        }
+        (void)workerlet::win32::setsockopt_recv_timeout_fd(client, 5000);
         char request[4096];
-        const ssize_t ignored_read = read(client, request, sizeof(request));
+        const ssize_t ignored_read = workerlet::win32::read_fd(client, request, sizeof(request));
         (void)ignored_read;
         size_t offset = 0;
         while (offset < response.size()) {
-            const ssize_t written =
-                write(client, response.data() + offset, response.size() - offset);
+            const ssize_t written = workerlet::win32::send_fd(client, response.data() + offset,
+                                                              response.size() - offset, 0);
             if (written <= 0) {
-                close(client);
-                _exit(3);
+                close_fd(client);
+                return;
             }
             offset += static_cast<size_t>(written);
         }
-        close(client);
-        close(listener);
-        _exit(0);
-    }
-    return child;
+        (void)workerlet::win32::shutdown_fd(client);
+        close_fd(client);
+        srv->served_ok.store(true, std::memory_order_release);
+    });
+    return server;
 }
 
-void finish_http_responder(pid_t child, int listener, bool expect_request) {
-    close(listener);
+void finish_http_responder(std::unique_ptr<StubServer>* server_ptr, bool expect_request) {
+    require(server_ptr != nullptr && *server_ptr != nullptr, "HTTP responder handle");
+    StubServer* srv = server_ptr->get();
     if (!expect_request) {
-        kill(child, SIGKILL);
+        srv->stop.store(true, std::memory_order_release);
     }
-    int status = 0;
-    waitpid(child, &status, 0);
+    if (srv->thread.joinable()) {
+        srv->thread.join();
+    }
+    if (srv->listener_fd >= 0) {
+        close_fd(srv->listener_fd);
+        srv->listener_fd = -1;
+    }
+    const bool ok = srv->served_ok.load(std::memory_order_acquire);
+    server_ptr->reset();
     if (expect_request) {
-        require(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-                "HTTP responder did not serve its expected request");
+        require(ok, "HTTP responder did not serve its expected request");
     }
 }
 
@@ -1352,22 +1747,39 @@ bool ascii_prefix_equal(const std::string& line, const char* prefix) {
     return true;
 }
 
-pid_t spawn_websocket_responder(int listener) {
-    const pid_t child = fork();
-    require(child >= 0, "could not fork WebSocket responder");
-    if (child == 0) {
-        alarm(15);
-        const int client = accept(listener, NULL, NULL);
-        if (client < 0) {
-            _exit(2);
+std::unique_ptr<StubServer> spawn_websocket_responder(int listener) {
+    std::unique_ptr<StubServer> server(new StubServer());
+    server->listener_fd = listener;
+    StubServer* srv = server.get();
+    srv->thread = std::thread([srv]() {
+        const std::chrono::steady_clock::time_point deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        int client = -1;
+        while (!srv->stop.load(std::memory_order_acquire) &&
+               std::chrono::steady_clock::now() < deadline) {
+            workerlet_pollfd pfd = {};
+            pfd.fd = srv->listener_fd;
+            pfd.events = POLLIN;
+            const int rc = workerlet::win32::workerlet_poll(&pfd, 1, 50);
+            if (rc > 0 && (pfd.revents & POLLIN) != 0) {
+                client = workerlet::win32::accept_fd(srv->listener_fd);
+                break;
+            }
+            if (rc < 0 && errno != EINTR) {
+                break;
+            }
         }
+        if (client < 0) {
+            return;
+        }
+        (void)workerlet::win32::setsockopt_recv_timeout_fd(client, 5000);
         std::string request;
         char chunk[1024];
         while (request.find("\r\n\r\n") == std::string::npos && request.size() <= 16u * 1024u) {
-            const ssize_t count = read(client, chunk, sizeof(chunk));
+            const ssize_t count = workerlet::win32::read_fd(client, chunk, sizeof(chunk));
             if (count <= 0) {
-                close(client);
-                _exit(3);
+                close_fd(client);
+                return;
             }
             request.append(chunk, static_cast<size_t>(count));
         }
@@ -1392,73 +1804,85 @@ pid_t spawn_websocket_responder(int listener) {
             line_start = line_end + 2;
         }
         if (key.empty()) {
-            close(client);
-            _exit(4);
+            close_fd(client);
+            return;
         }
-        const std::string accept = base64(sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+        const std::string accept_key = base64(sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
         const std::string response = "HTTP/1.1 101 Switching Protocols\r\n"
                                      "Upgrade: websocket\r\n"
                                      "Connection: Upgrade\r\n"
                                      "Sec-WebSocket-Accept: " +
-                                     accept + "\r\n\r\n";
+                                     accept_key + "\r\n\r\n";
         size_t sent = 0;
         while (sent < response.size()) {
-            const ssize_t count = write(client, response.data() + sent, response.size() - sent);
+            const ssize_t count = workerlet::win32::send_fd(client, response.data() + sent,
+                                                            response.size() - sent, 0);
             if (count <= 0) {
-                close(client);
-                _exit(5);
+                close_fd(client);
+                return;
             }
             sent += static_cast<size_t>(count);
         }
         // The client closes from its onopen callback. Waiting for one frame
         // keeps the handshake alive long enough to prove that callback ran.
-        const ssize_t ignored_frame = read(client, chunk, sizeof(chunk));
+        const ssize_t ignored_frame = workerlet::win32::read_fd(client, chunk, sizeof(chunk));
         (void)ignored_frame;
-        close(client);
-        close(listener);
-        _exit(0);
-    }
-    return child;
+        close_fd(client);
+        srv->served_ok.store(true, std::memory_order_release);
+    });
+    return server;
 }
 
-void finish_websocket_responder(pid_t child, int listener) {
-    close(listener);
-    int status = 0;
-    waitpid(child, &status, 0);
-    require(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-            "WebSocket responder did not complete a valid handshake");
+void finish_websocket_responder(std::unique_ptr<StubServer>* server_ptr) {
+    require(server_ptr != nullptr && *server_ptr != nullptr, "WebSocket responder handle");
+    StubServer* srv = server_ptr->get();
+    if (srv->thread.joinable()) {
+        srv->thread.join();
+    }
+    if (srv->listener_fd >= 0) {
+        close_fd(srv->listener_fd);
+        srv->listener_fd = -1;
+    }
+    const bool ok = srv->served_ok.load(std::memory_order_acquire);
+    server_ptr->reset();
+    require(ok, "WebSocket responder did not complete a valid handshake");
 }
 
 int loopback_udp_receiver(uint16_t* port) {
-    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+#if defined(_WIN32)
+    require(workerlet::win32::ensure_winsock(), "ensure_winsock for UDP receiver");
+    const SOCKET s = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0,
+                                WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    require(s != INVALID_SOCKET, "could not create UDP receiver");
+    const int fd = workerlet::win32::wrap_socket_osfhandle(s, false);
+    require(fd >= 0, "could not wrap UDP receiver fd");
+#else
+    const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     require(fd >= 0, "could not create UDP receiver");
+#endif
     sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = 0;
-    require(bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0,
+    require(workerlet::win32::bind_fd(fd, reinterpret_cast<const sockaddr*>(&address),
+                                      static_cast<socklen_t>(sizeof(address))) == 0,
             "could not bind UDP receiver");
-    socklen_t size = sizeof(address);
-    require(getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size) == 0,
+    socklen_t size = static_cast<socklen_t>(sizeof(address));
+    require(workerlet::win32::getsockname_fd(fd, reinterpret_cast<sockaddr*>(&address), &size) == 0,
             "could not inspect UDP receiver");
     *port = ntohs(address.sin_port);
     return fd;
 }
 
 void test_binding_read_file_limits(const char* worker_path, const char* call_path) {
-    char dir[] = "/tmp/workerlet-read-file-XXXXXX";
-    require(mkdtemp(dir) != nullptr, "readFile fixture directory");
-    const std::string root(dir);
-    const std::string small = root + "/small";
-    const std::string large = root + "/large";
+    const std::string root = make_temp_dir("workerlet-read-file");
+    const std::string target_dir = root + "/target";
+    require(workerlet_sandbox_test::make_test_subdir(target_dir), "readFile target subdir");
+    make_temp_file(root, "small", "ok");
+    make_temp_file(target_dir, "small", "ok");
+    create_sized_file(root + "/large", 16u * 1024u * 1024u + 1u);
     const std::string link = root + "/alias";
-    int fd = open(small.c_str(), O_CREAT | O_WRONLY, 0600);
-    require(fd >= 0 && write(fd, "ok", 2) == 2, "readFile fixture");
-    close(fd);
-    fd = open(large.c_str(), O_CREAT | O_WRONLY, 0600);
-    require(fd >= 0 && ftruncate(fd, 16 * 1024 * 1024 + 1) == 0, "readFile limit fixture");
-    close(fd);
-    require(symlink(root.c_str(), link.c_str()) == 0, "readFile link fixture");
+    require(create_dir_link(link, target_dir), "readFile link fixture");
     const std::string source = "const root = '" + root + R"JS(';
 import core from 'workerlet:internal/core';
 export default () => ({ async find() {
@@ -1475,19 +1899,14 @@ export default () => ({ async find() {
     const std::string body =
         invoke_binding_method(worker_path, call_path, source, {root}, {"filesystem-read"},
                               {"workerlet:internal/core"}, 95);
-    unlink(link.c_str());
-    unlink(large.c_str());
-    unlink(small.c_str());
-    rmdir(root.c_str());
+    remove_tree(root);
     require(body == "result:bounded", "readFile limits: " + body);
 }
 
 void test_binding_open_file_has_no_descriptor_surface(const char* worker_path,
                                                       const char* call_path) {
-    char file_path[] = "/tmp/workerlet-binding-file-handle-XXXXXX";
-    const int file = mkstemp(file_path);
-    require(file >= 0, "could not create file-handle fixture");
-    close(file);
+    const std::string temp_dir = make_temp_dir("workerlet-binding-file-handle");
+    const std::string file_path = make_temp_file(temp_dir, "handle.txt");
     const std::string body = invoke_binding_method(
         worker_path, call_path,
         std::string("import core from 'workerlet:internal/core';") +
@@ -1495,7 +1914,7 @@ void test_binding_open_file_has_no_descriptor_surface(const char* worker_path,
             file_path + "','r');" + "  const result = typeof file.fileno;" +
             "  await file.close(); return 'fileno:' + result;" + "} });",
         {file_path}, {"filesystem-read"}, {"workerlet:internal/core"}, 94);
-    unlink(file_path);
+    remove_tree(temp_dir);
     require(body == "result:fileno:undefined",
             "an opened File leaked its host descriptor: " + body);
 }
@@ -1550,10 +1969,8 @@ std::string wasi_fd_close_binding_source(const std::string& options, bool run_st
 }
 
 void test_cancelled_file_operations(const char* worker_path, const char* call_path) {
-    char path[] = "/tmp/workerlet-cancelled-file-XXXXXX";
-    const int fd = mkstemp(path);
-    require(fd >= 0, "create cancellation fixture");
-    close(fd);
+    const std::string temp_dir = make_temp_dir("workerlet-cancelled-file");
+    const std::string path = make_temp_file(temp_dir, "cancel.bin");
     const std::string provider = std::string("const path = '") + path + R"JS(';
 import core from 'workerlet:internal/core';
 let file, state;
@@ -1591,35 +2008,42 @@ export default { async fetch() {
     const auto body = invoke_binding_method(
         worker_path, call_path, provider, {path}, {"filesystem-read", "filesystem-write"},
         {"workerlet:internal/core"}, 86, {path}, {}, {}, "{}", {}, nullptr, app);
-    const std::string content = read_file(path);
-    unlink(path);
+    const std::string content = read_file(path.c_str());
+    remove_tree(temp_dir);
     require(body == "TimeoutError/blocked/closed/blocked" && content == std::string(1, 1),
             "cancelled file operation or cleanup failed: " + body);
 }
 
 void test_binding_wasi_preopen_is_policy_gated(const char* worker_path, const char* call_path) {
+    const std::string host_dir = make_temp_dir("workerlet-wasi-deny");
     const std::string body =
         invoke_binding_method(worker_path, call_path,
                               wasi_fd_close_binding_source("{version:'wasi_snapshot_preview1',"
-                                                           "preopens:{'/guest':'/tmp'}}"),
+                                                           "preopens:{'/guest':'" +
+                                                           host_dir + "'}}"),
                               {}, {"wasi"}, {"workerlet:internal/core", "workerlet:wasi"}, 84);
+    remove_tree(host_dir);
     require(body.find("result:wasi-denied:WORKERLET_WASI_FS_DENIED:") == 0,
             "WASI opened an undeclared host path: " + body);
 }
 
 void test_binding_wasi_allowed_preopen_runs(const char* worker_path, const char* call_path) {
+    const std::string host_dir = make_temp_dir("workerlet-wasi-allow");
     const std::string body =
         invoke_binding_method(worker_path, call_path,
                               wasi_fd_close_binding_source("{version:'wasi_snapshot_preview1',"
-                                                           "preopens:{'/guest':'/tmp'}}"),
+                                                           "preopens:{'/guest':'" +
+                                                           host_dir + "'}}"),
                               {}, {"filesystem-write", "wasi"},
-                              {"workerlet:internal/core", "workerlet:wasi"}, 85, {"/tmp"});
+                              {"workerlet:internal/core", "workerlet:wasi"}, 85, {host_dir});
     require(body == "result:wasi-allowed", "WASI rejected a declared writable preopen: " + body);
     const std::string read_only = invoke_binding_method(
         worker_path, call_path,
         wasi_fd_close_binding_source("{version:'wasi_snapshot_preview1',"
-                                     "preopens:{'/guest':'/tmp'}}"),
-        {"/tmp"}, {"filesystem-read", "wasi"}, {"workerlet:internal/core", "workerlet:wasi"}, 86);
+                                     "preopens:{'/guest':'" +
+                                     host_dir + "'}}"),
+        {host_dir}, {"filesystem-read", "wasi"}, {"workerlet:internal/core", "workerlet:wasi"}, 86);
+    remove_tree(host_dir);
     require(read_only == "result:wasi-allowed", "WASI rejected a readable preopen: " + read_only);
 }
 
@@ -1640,6 +2064,9 @@ void test_binding_wasi_stdio_is_policy_gated(const char* worker_path, const char
 
 void test_binding_sqlite_paths_and_extensions_are_gated(const char* worker_path,
                                                         const char* call_path) {
+    const std::string sqlite_dir = make_temp_dir("workerlet-binding-sqlite");
+    const std::string denied_ext = sqlite_dir + "/workerlet-no-extension";
+    const std::string denied_db = sqlite_dir + "/workerlet-sqlite-denied.db";
     const std::string memory = invoke_binding_method(
         worker_path, call_path,
         "import { Database } from 'workerlet:sqlite';"
@@ -1647,11 +2074,13 @@ void test_binding_sqlite_paths_and_extensions_are_gated(const char* worker_path,
         "  try {"
         "    const db = new Database(':memory:');"
         "    db.exec('CREATE TABLE ok(value INTEGER)');"
-        "    try { db.loadExtension('/tmp/workerlet-no-extension'); }"
-        "    catch (error) { db.close(); return 'extension:' + error.message; }"
-        "    db.close(); return 'extension-loaded';"
-        "  } catch (error) { return 'open:' + error.message; }"
-        "} });",
+        "    try { db.loadExtension('" +
+            denied_ext +
+            "'); }"
+            "    catch (error) { db.close(); return 'extension:' + error.message; }"
+            "    db.close(); return 'extension-loaded';"
+            "  } catch (error) { return 'open:' + error.message; }"
+            "} });",
         {}, {"sqlite"}, {"workerlet:internal/core", "workerlet:sqlite"}, 88);
     require(memory.find("result:extension:WORKERLET_SQLITE_EXTENSION_DENIED") == 0,
             "SQLite memory/extension boundary is wrong: " + memory);
@@ -1660,19 +2089,17 @@ void test_binding_sqlite_paths_and_extensions_are_gated(const char* worker_path,
         worker_path, call_path,
         "import { Database } from 'workerlet:sqlite';"
         "export default () => ({ find() {"
-        "  try { new Database('/tmp/workerlet-sqlite-denied.db').close();"
-        "    return 'opened'; }"
-        "  catch (error) { return 'denied:' + error.message; }"
-        "} });",
+        "  try { new Database('" +
+            denied_db +
+            "').close();"
+            "    return 'opened'; }"
+            "  catch (error) { return 'denied:' + error.message; }"
+            "} });",
         {}, {"filesystem-write", "sqlite"}, {"workerlet:internal/core", "workerlet:sqlite"}, 89);
     require(denied.find("result:denied:fs denied") == 0,
             "SQLite opened an undeclared database path: " + denied);
 
-    char path[] = "/tmp/workerlet-binding-sqlite-XXXXXX";
-    const int temporary_fd = mkstemp(path);
-    require(temporary_fd >= 0, "could not reserve SQLite test path");
-    close(temporary_fd);
-    unlink(path);
+    const std::string path = sqlite_dir + "/test.db";
     const std::string allowed = invoke_binding_method(
         worker_path, call_path,
         std::string("import { Database } from 'workerlet:sqlite';") +
@@ -1713,11 +2140,8 @@ void test_binding_sqlite_paths_and_extensions_are_gated(const char* worker_path,
           return new Response(name + '/' + await db.finish());
         }};
         )JS");
+    remove_tree(sqlite_dir);
     require(locked == "TimeoutError/reused", "SQLite busy deadline or reuse failed: " + locked);
-    unlink(path);
-    unlink((std::string(path) + "-journal").c_str());
-    unlink((std::string(path) + "-wal").c_str());
-    unlink((std::string(path) + "-shm").c_str());
     require(allowed == "result:sqlite-allowed",
             "SQLite rejected a declared database path: " + allowed);
 }
@@ -1726,7 +2150,7 @@ void test_binding_sqlite_paths_and_extensions_are_gated(const char* worker_path,
 // fails closed before any connection — the App sees the egress denial.
 void test_binding_egress_denial(const char* worker_path, const char* call_path) {
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
     workerlet::protocol::Frame binding;
     binding.type = workerlet::protocol::kLoadBinding;
@@ -1785,7 +2209,7 @@ void test_binding_egress_denial(const char* worker_path, const char* call_path) 
     require(ended, "egress binding request never terminated");
     require(body.find("egress") != std::string::npos,
             "egress binding error does not carry the denial: " + body);
-    finish_worker(fd, pid, true);
+    finish_worker(&worker, true);
 }
 
 // Binding v1 §7.7: exercise the actual raw core.TCP constructor and connect
@@ -1826,7 +2250,7 @@ void test_binding_raw_tcp_egress_gate(const char* worker_path, const char* call_
     const std::string allowed = invoke_binding_method(
         worker_path, call_path, source_prefix + std::to_string(allowed_port) + source_suffix, {},
         {"network-client"}, {"workerlet:internal/core"}, 93, {}, {}, {target});
-    close(listener);
+    close_fd(listener);
     require(allowed == "result:tcp-allowed",
             "raw TCP rejected an explicitly allowed target: " + allowed);
 }
@@ -1868,37 +2292,41 @@ void test_binding_http_async_owner_and_redirect_gate(const char* worker_path,
     const std::string ok_response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
                                     "Connection: close\r\n\r\nok";
 
+    const std::string missing_dir = make_temp_dir("workerlet-binding-http-owner");
+    const std::string missing_path = missing_dir + "/missing";
     uint16_t owner_port = 0;
     const int owner_listener = loopback_tcp_listener(&owner_port);
-    const pid_t owner_server = spawn_http_responder(owner_listener, ok_response);
+    std::unique_ptr<StubServer> owner_server = spawn_http_responder(owner_listener, ok_response);
     const std::string owner_source = "import core from 'workerlet:internal/core';"
                                      "export default () => ({ async find() {"
                                      " const response = await fetch('http://127.0.0.1:" +
                                      std::to_string(owner_port) +
                                      "/'); const body = await response.text();"
-                                     " try { await core.fs.open("
-                                     "'/tmp/workerlet-binding-http-owner-missing','r');"
+                                     " try { await core.fs.open('" +
+                                     missing_path +
+                                     "','r');"
                                      "  return 'unexpected-file'; }"
                                      " catch (error) { return error.message.includes('fs denied')"
                                      "  ? 'owner-lost' : 'http-owner-ok:' + body; }"
                                      "} });";
     const std::string owner_result = invoke_binding_method(
-        worker_path, call_path, owner_source, {"/tmp/workerlet-binding-http-owner-missing"},
-        {"network-client", "filesystem-read"}, {"workerlet:internal/core"}, 203, {}, {},
-        {"127.0.0.1:" + std::to_string(owner_port)});
-    finish_http_responder(owner_server, owner_listener, true);
+        worker_path, call_path, owner_source, {missing_path}, {"network-client", "filesystem-read"},
+        {"workerlet:internal/core"}, 203, {}, {}, {"127.0.0.1:" + std::to_string(owner_port)});
+    finish_http_responder(&owner_server, true);
+    remove_tree(missing_dir);
     require(owner_result == "result:http-owner-ok:ok",
             "HTTP continuation lost Binding identity: " + owner_result);
 
     uint16_t target_port = 0;
     const int target_listener = loopback_tcp_listener(&target_port);
-    const pid_t target_server = spawn_http_responder(target_listener, ok_response);
+    std::unique_ptr<StubServer> target_server = spawn_http_responder(target_listener, ok_response);
     uint16_t redirect_port = 0;
     const int redirect_listener = loopback_tcp_listener(&redirect_port);
     const std::string redirect_response =
         "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:" + std::to_string(target_port) +
         "/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    const pid_t redirect_server = spawn_http_responder(redirect_listener, redirect_response);
+    std::unique_ptr<StubServer> redirect_server =
+        spawn_http_responder(redirect_listener, redirect_response);
     const std::string redirect_source =
         "export default () => ({ async find() {"
         " try { const response = await fetch('http://127.0.0.1:" +
@@ -1909,21 +2337,22 @@ void test_binding_http_async_owner_and_redirect_gate(const char* worker_path,
     const std::string denied = invoke_binding_method(
         worker_path, call_path, redirect_source, {}, {"network-client"},
         {"workerlet:internal/core"}, 204, {}, {}, {"127.0.0.1:" + std::to_string(redirect_port)});
-    finish_http_responder(redirect_server, redirect_listener, true);
-    finish_http_responder(target_server, target_listener, false);
+    finish_http_responder(&redirect_server, true);
+    finish_http_responder(&target_server, false);
     require(denied.find("result:redirect-denied:") == 0 &&
                 denied.find("egress") != std::string::npos,
             "HTTP redirect escaped its second-hop egress gate: " + denied);
 
     uint16_t allowed_target_port = 0;
     const int allowed_target_listener = loopback_tcp_listener(&allowed_target_port);
-    const pid_t allowed_target_server = spawn_http_responder(allowed_target_listener, ok_response);
+    std::unique_ptr<StubServer> allowed_target_server =
+        spawn_http_responder(allowed_target_listener, ok_response);
     uint16_t allowed_redirect_port = 0;
     const int allowed_redirect_listener = loopback_tcp_listener(&allowed_redirect_port);
     const std::string allowed_redirect_response =
         "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:" + std::to_string(allowed_target_port) +
         "/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    const pid_t allowed_redirect_server =
+    std::unique_ptr<StubServer> allowed_redirect_server =
         spawn_http_responder(allowed_redirect_listener, allowed_redirect_response);
     const std::string allowed_redirect_source =
         "export default () => ({ async find() {"
@@ -1936,8 +2365,8 @@ void test_binding_http_async_owner_and_redirect_gate(const char* worker_path,
                               {"network-client"}, {"workerlet:internal/core"}, 205, {}, {},
                               {"127.0.0.1:" + std::to_string(allowed_redirect_port),
                                "127.0.0.1:" + std::to_string(allowed_target_port)});
-    finish_http_responder(allowed_redirect_server, allowed_redirect_listener, true);
-    finish_http_responder(allowed_target_server, allowed_target_listener, true);
+    finish_http_responder(&allowed_redirect_server, true);
+    finish_http_responder(&allowed_target_server, true);
     require(allowed == "result:redirect-allowed:ok",
             "HTTP redirect rejected its explicitly allowed second hop: " + allowed);
 }
@@ -1971,7 +2400,7 @@ void test_binding_websocket_egress_and_async_owner(const char* worker_path, cons
 
     uint16_t allowed_port = 0;
     const int listener = loopback_tcp_listener(&allowed_port);
-    const pid_t server = spawn_websocket_responder(listener);
+    std::unique_ptr<StubServer> server = spawn_websocket_responder(listener);
     const std::string target = "127.0.0.1:" + std::to_string(allowed_port);
     const std::string allowed_source =
         "import core from 'workerlet:internal/core';"
@@ -1991,7 +2420,7 @@ void test_binding_websocket_egress_and_async_owner(const char* worker_path, cons
     const std::string allowed =
         invoke_binding_method(worker_path, call_path, allowed_source, {}, {"network-client"},
                               {"workerlet:internal/core"}, 207, {}, {}, {target});
-    finish_websocket_responder(server, listener);
+    finish_websocket_responder(&server);
     require(allowed == "result:ws-allowed",
             "WebSocket rejected an allowed target or lost its async owner: " + allowed);
 }
@@ -2018,7 +2447,7 @@ void test_binding_raw_udp_egress_gate(const char* worker_path, const char* call_
     const std::string allowed = invoke_binding_method(
         worker_path, call_path, source_prefix + std::to_string(allowed_port) + source_suffix, {},
         {"network-client"}, {"workerlet:internal/core"}, 98, {}, {}, {target});
-    close(receiver);
+    close_fd(receiver);
     require(allowed == "result:udp-allowed",
             "raw UDP rejected an explicitly allowed target: " + allowed);
 }
@@ -2027,20 +2456,23 @@ void test_binding_raw_udp_egress_gate(const char* worker_path, const char* call_
 // outside its fs policy fails before the syscall, on the raw core.fs
 // path (not only through a workerlet facade).
 void test_binding_fs_native_gate(const char* worker_path, const char* call_path) {
+    const std::string probe_dir = make_temp_dir("workerlet-binding-fs-probe");
+    const std::string probe_path = probe_dir + "/probe.txt";
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
     workerlet::protocol::Frame binding;
     binding.type = workerlet::protocol::kLoadBinding;
     binding.flags = workerlet::protocol::kFlagStart | workerlet::protocol::kFlagEnd;
     binding.request_id = 0;
-    binding.payload =
-        mongo_binding_blob("import core from 'workerlet:internal/core';"
-                           "export default ({ config, secrets, log }) => {"
-                           "  return { find() {"
-                           "    return core.fs.open('/tmp/workerlet-binding-fs-probe', 'w');"
-                           "  } };"
-                           "};");
+    binding.payload = mongo_binding_blob("import core from 'workerlet:internal/core';"
+                                         "export default ({ config, secrets, log }) => {"
+                                         "  return { find() {"
+                                         "    return core.fs.open('" +
+                                         probe_path +
+                                         "', 'w');"
+                                         "  } };"
+                                         "};");
     send_frame(fd, binding);
     send_bundle(fd, read_file(call_path));
 
@@ -2087,17 +2519,16 @@ void test_binding_fs_native_gate(const char* worker_path, const char* call_path)
     require(body.find("fs denied") != std::string::npos ||
                 body.find("binding call failed") != std::string::npos,
             "fs-gate denial carries no failure text: " + body);
-    finish_worker(fd, pid, true);
+    finish_worker(&worker, true);
+    remove_tree(probe_dir);
 }
 
 // FSWatch is a separately declared syscall profile and a path-bearing read
 // operation. Because the OS sandbox is a process-wide union, both checks must
 // also happen in the active Binding policy before uv_fs_event_start.
 void test_binding_fswatch_profile_and_path_gate(const char* worker_path, const char* call_path) {
-    char path[] = "/tmp/workerlet-binding-fswatch-XXXXXX";
-    const int fixture = mkstemp(path);
-    require(fixture >= 0, "could not create FSWatch fixture");
-    close(fixture);
+    const std::string watch_dir = make_temp_dir("workerlet-binding-fswatch");
+    const std::string path = make_temp_file(watch_dir, "watch.txt");
     const std::string source =
         std::string("import core from 'workerlet:internal/core';") +
         "export default () => ({ find() { try {" + " const watcher = core.watch('" + path +
@@ -2119,7 +2550,7 @@ void test_binding_fswatch_profile_and_path_gate(const char* worker_path, const c
     const std::string allowed = invoke_binding_method(worker_path, call_path, source, {path},
                                                       {"filesystem-read", "filesystem-watch"},
                                                       {"workerlet:internal/core"}, 103);
-    unlink(path);
+    remove_tree(watch_dir);
     require(allowed == "result:watch-allowed",
             "FSWatch rejected an exact profile/path grant: " + allowed);
 }
@@ -2128,28 +2559,32 @@ void test_binding_fswatch_profile_and_path_gate(const char* worker_path, const c
 // a timer callback performing an authorized fs read still passes the
 // Native gate (the dispatch window alone would have closed).
 void test_binding_async_identity(const char* worker_path, const char* call_path) {
+    const std::string async_dir = make_temp_dir("workerlet-binding-async");
+    const std::string missing_root = async_dir + "/mongo";
+    const std::string missing_file = missing_root + "/ca.pem";
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
     workerlet::protocol::Frame binding;
     binding.type = workerlet::protocol::kLoadBinding;
     binding.flags = workerlet::protocol::kFlagStart | workerlet::protocol::kFlagEnd;
     binding.request_id = 0;
-    binding.payload =
-        mongo_binding_blob("import core from 'workerlet:internal/core';"
-                           "export default ({ config, secrets, log }) => {"
-                           "  return { find() {"
-                           "    return new Promise((resolve, reject) => {"
-                           "      setTimeout(() => {"
-                           "        core.fs.open('/etc/workerlet/mongo/ca.pem', 'r').then("
-                           "          () => resolve('unexpected-open'),"
-                           "          (e) => reject(e)"
-                           "        );"
-                           "      }, 0);"
-                           "    });"
-                           "  } };"
-                           "};",
-                           {"/etc/workerlet/mongo"}, {"network-client", "filesystem-read"});
+    binding.payload = mongo_binding_blob("import core from 'workerlet:internal/core';"
+                                         "export default ({ config, secrets, log }) => {"
+                                         "  return { find() {"
+                                         "    return new Promise((resolve, reject) => {"
+                                         "      setTimeout(() => {"
+                                         "        core.fs.open('" +
+                                             missing_file +
+                                             "', 'r').then("
+                                             "          () => resolve('unexpected-open'),"
+                                             "          (e) => reject(e)"
+                                             "        );"
+                                             "      }, 0);"
+                                             "    });"
+                                             "  } };"
+                                             "};",
+                                         {missing_root}, {"network-client", "filesystem-read"});
     send_frame(fd, binding);
     send_bundle(fd, read_file(call_path));
 
@@ -2198,24 +2633,28 @@ void test_binding_async_identity(const char* worker_path, const char* call_path)
     // denial.
     require(body.find("fs denied") == std::string::npos,
             "async continuation lost the binding identity: " + body);
-    finish_worker(fd, pid, true);
+    finish_worker(&worker, true);
+    remove_tree(async_dir);
 }
 
 // Binding v1 §7.9: the wasi profile runs a real WebAssembly workload
 // inside the Binding Runtime — the positive counterpart to the
 // not-implemented gate of earlier iterations.
 void test_binding_wasi_workload(const char* worker_path, const char* call_path) {
+    const std::string wasi_dir = make_temp_dir("workerlet-binding-wasi");
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
     workerlet::protocol::Frame binding;
     binding.type = workerlet::protocol::kLoadBinding;
     binding.flags = workerlet::protocol::kFlagStart | workerlet::protocol::kFlagEnd;
     binding.request_id = 0;
-    binding.payload = mongo_binding_blob(
-        wasi_fd_close_binding_source("{version:'wasi_snapshot_preview1',"
-                                     "preopens:{'/guest':'/tmp'}}"),
-        {}, {"filesystem-write", "wasi"}, {"workerlet:internal/core", "workerlet:wasi"}, {"/tmp"});
+    binding.payload =
+        mongo_binding_blob(wasi_fd_close_binding_source("{version:'wasi_snapshot_preview1',"
+                                                        "preopens:{'/guest':'" +
+                                                        wasi_dir + "'}}"),
+                           {}, {"filesystem-write", "wasi"},
+                           {"workerlet:internal/core", "workerlet:wasi"}, {wasi_dir});
     send_frame(fd, binding);
     send_bundle(fd, read_file(call_path));
 
@@ -2254,7 +2693,8 @@ void test_binding_wasi_workload(const char* worker_path, const char* call_path) 
     }
     require(ended, "wasi binding response never ended");
     require(body == "result:wasi-allowed", "wasi workload returned the wrong body: " + body);
-    finish_worker(fd, pid, true);
+    finish_worker(&worker, true);
+    remove_tree(wasi_dir);
 }
 
 // Binding v1 §3.3: every module the manifest schema can grant must
@@ -2262,7 +2702,7 @@ void test_binding_wasi_workload(const char* worker_path, const char* call_path) 
 // build must not drift.
 void test_binding_grantable_modules_exist(const char* worker_path, const char* call_path) {
     int fd = -1;
-    const pid_t pid = spawn_worker(worker_path, &fd);
+    WorkerHandle worker = spawn_worker(worker_path, &fd);
     send_hello(fd);
     workerlet::protocol::Frame binding;
     binding.type = workerlet::protocol::kLoadBinding;
@@ -2305,7 +2745,7 @@ void test_binding_grantable_modules_exist(const char* worker_path, const char* c
     }
     require(frame.type == workerlet::protocol::kReady,
             "grantable-modules binding worker did not report READY");
-    finish_worker(fd, pid, true);
+    finish_worker(&worker, true);
 }
 
 // Binding v1 §3.3 negative module matrix: private tjs:* names and every
@@ -2379,49 +2819,8 @@ void test_load_binding_abi_validation() {
 // Request/Response constructions accurately.
 void test_zero_binding_bridge_purity_and_counts(const char* worker_path) {
     auto run_diag_case = [&](bool with_binding, std::string* out_body, std::string* out_stderr) {
-        int sockets[2];
-        require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0, "socketpair diag");
-        int err_pipe[2];
-        require(pipe(err_pipe) == 0, "pipe stderr diag");
-
-        posix_spawn_file_actions_t actions;
-        require(posix_spawn_file_actions_init(&actions) == 0, "actions init");
-        posix_spawn_file_actions_addclose(&actions, sockets[0]);
-        posix_spawn_file_actions_adddup2(&actions, sockets[1], 3);
-        posix_spawn_file_actions_addclose(&actions, sockets[1]);
-        posix_spawn_file_actions_addclose(&actions, err_pipe[0]);
-        posix_spawn_file_actions_adddup2(&actions, err_pipe[1], STDERR_FILENO);
-        posix_spawn_file_actions_addclose(&actions, err_pipe[1]);
-
-        std::vector<std::string> env_store;
-        for (char** e = environ; e != NULL && *e != NULL; ++e) {
-            if (std::strncmp(*e, "WORKERLET_PERF_DIAG=", 20) != 0) {
-                env_store.push_back(*e);
-            }
-        }
-        env_store.push_back("WORKERLET_PERF_DIAG=1");
-        std::vector<char*> child_env;
-        for (size_t i = 0; i < env_store.size(); ++i) {
-            child_env.push_back(const_cast<char*>(env_store[i].c_str()));
-        }
-        child_env.push_back(NULL);
-
-        char fd_text[16];
-        std::snprintf(fd_text, sizeof(fd_text), "%d", 3);
-        char* arguments[] = {
-            const_cast<char*>(worker_path),
-            const_cast<char*>("--ipc-fd"),
-            fd_text,
-            NULL,
-        };
-        pid_t pid = -1;
-        require(posix_spawn(&pid, worker_path, &actions, NULL, arguments, child_env.data()) == 0,
-                "posix_spawn diag worker");
-        posix_spawn_file_actions_destroy(&actions);
-        close(sockets[1]);
-        close(err_pipe[1]);
-
-        const int fd = sockets[0];
+        WorkerHandle worker = spawn_worker_ex(worker_path, true, true);
+        const int fd = worker.ipc_fd;
         send_hello(fd);
         if (with_binding) {
             workerlet::protocol::Frame bf;
@@ -2605,22 +3004,11 @@ void test_zero_binding_bridge_purity_and_counts(const char* worker_path) {
         }
 
         // Close IPC fd cleanly so WorkerRuntime::shutdown() flushes BINDING_INIT_DIAG.
-        close(fd);
-        out_stderr->clear();
-        char buf[1024];
-        for (;;) {
-            const ssize_t n = read(err_pipe[0], buf, sizeof(buf));
-            if (n > 0) {
-                out_stderr->append(buf, static_cast<size_t>(n));
-            } else if (n < 0 && errno == EINTR) {
-                continue;
-            } else {
-                break;
-            }
-        }
-        close(err_pipe[0]);
-        int status = 0;
-        waitpid(pid, &status, 0);
+        close_fd(worker.ipc_fd);
+        worker.ipc_fd = -1;
+        drain_worker_stderr(&worker, out_stderr);
+        int exit_code = 0;
+        (void)wait_worker_exit(&worker, &exit_code);
     };
 
     std::string zero_body, zero_err;
@@ -2650,49 +3038,8 @@ void test_zero_binding_bridge_purity_and_counts(const char* worker_path) {
 }
 
 void test_fast_dispatch_signal_and_thenable_state_hygiene(const char* worker_path) {
-    int sockets[2];
-    int err_pipe[2];
-    require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0, "hygiene socketpair");
-    require(pipe(err_pipe) == 0, "hygiene stderr pipe");
-
-    posix_spawn_file_actions_t actions;
-    require(posix_spawn_file_actions_init(&actions) == 0, "hygiene actions init");
-    posix_spawn_file_actions_addclose(&actions, sockets[0]);
-    posix_spawn_file_actions_adddup2(&actions, sockets[1], 3);
-    posix_spawn_file_actions_addclose(&actions, sockets[1]);
-    posix_spawn_file_actions_addclose(&actions, err_pipe[0]);
-    posix_spawn_file_actions_adddup2(&actions, err_pipe[1], STDERR_FILENO);
-    posix_spawn_file_actions_addclose(&actions, err_pipe[1]);
-
-    std::vector<std::string> env_store;
-    for (char** e = environ; e != NULL && *e != NULL; ++e) {
-        if (std::strncmp(*e, "WORKERLET_PERF_DIAG=", 20) != 0) {
-            env_store.push_back(*e);
-        }
-    }
-    env_store.push_back("WORKERLET_PERF_DIAG=1");
-    std::vector<char*> child_env;
-    for (size_t i = 0; i < env_store.size(); ++i) {
-        child_env.push_back(const_cast<char*>(env_store[i].c_str()));
-    }
-    child_env.push_back(NULL);
-
-    char fd_text[16];
-    std::snprintf(fd_text, sizeof(fd_text), "%d", 3);
-    char* arguments[] = {
-        const_cast<char*>(worker_path),
-        const_cast<char*>("--ipc-fd"),
-        fd_text,
-        NULL,
-    };
-    pid_t pid = -1;
-    require(posix_spawn(&pid, worker_path, &actions, NULL, arguments, child_env.data()) == 0,
-            "posix_spawn hygiene worker");
-    posix_spawn_file_actions_destroy(&actions);
-    close(sockets[1]);
-    close(err_pipe[1]);
-
-    const int fd = sockets[0];
+    WorkerHandle worker = spawn_worker_ex(worker_path, true, true);
+    const int fd = worker.ipc_fd;
     send_hello(fd);
 
     const std::string app =
@@ -2992,23 +3339,12 @@ void test_fast_dispatch_signal_and_thenable_state_hygiene(const char* worker_pat
     require(read_response(check_evict_id) == "evict-cancel-ok",
             "cancelled Request lost AbortSignal state after tombstone eviction");
 
-    close(fd);
+    close_fd(worker.ipc_fd);
+    worker.ipc_fd = -1;
     std::string stderr_output;
-    char buf[1024];
-    for (;;) {
-        const ssize_t n = read(err_pipe[0], buf, sizeof(buf));
-        if (n > 0) {
-            stderr_output.append(buf, static_cast<size_t>(n));
-        } else if (n < 0 && errno == EINTR) {
-            continue;
-        } else {
-            break;
-        }
-    }
-    close(err_pipe[0]);
-    int status = 0;
-    waitpid(pid, &status, 0);
-    require(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+    drain_worker_stderr(&worker, &stderr_output);
+    int exit_code = 1;
+    require(wait_worker_exit(&worker, &exit_code) && exit_code == 0,
             "hygiene worker did not exit cleanly: " + stderr_output);
     require(stderr_output.find("BINDING_INIT_DIAG bridge_init=0 http_tracking=0 req_brands=0 "
                                "res_brands=0 active_js_requests=0") != std::string::npos,
@@ -3024,6 +3360,7 @@ int main(int argc, char** argv) {
              "binding-call fixture, binding-owner fixture and "
              "binding-lifecycle fixture");
     }
+    require(workerlet::win32::ensure_winsock(), "ensure_winsock");
     test_zero_binding_ready_baseline(argv[1], argv[2]);
     test_zero_binding_bridge_purity_and_counts(argv[1]);
     test_fast_dispatch_signal_and_thenable_state_hygiene(argv[1]);

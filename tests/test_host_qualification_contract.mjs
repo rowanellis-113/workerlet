@@ -32,6 +32,7 @@ const portable = [
   'host_cli_unknown_arguments',
   'worker_watchdog_active_deadline',
   'worker_watchdog_late_first_observation',
+  'host_generation_pool_contract',
   'host_generation_quarantine_callback_lock',
   'host_generation_retired_exit_barrier',
   'host_worker_supervisor_local',
@@ -72,6 +73,8 @@ const portable = [
   'host_managed_quarantine_stale_handles',
   'worker_binding_ready_zero',
   'host_managed_listener_contract',
+  'host_elastic_pool_cold_cycles_release_descriptors',
+  'host_elastic_pool_disk_backed_generation_tamper_fails',
   'host_elastic_pool_scale_to_zero_burst_and_reclaim',
   'host_elastic_pool_active_stream_and_ws_protected',
   'host_elastic_pool_cold_start_permit_refusal',
@@ -195,11 +198,7 @@ const portable = [
   'workerd_ws_gate_support_controls',
 ];
 const linuxOnly = [];
-const posixOnly = [
-  'host_elastic_pool_cold_cycles_release_descriptors',
-  'host_elastic_pool_disk_backed_generation_tamper_fails',
-  'host_eviction_admin_deploy_tenant_and_persistence',
-];
+const posixOnly = ['host_eviction_admin_deploy_tenant_and_persistence'];
 const wptNames = [
   'wpt_source_integrity',
   'gb18030_ranges_generated',
@@ -229,7 +228,6 @@ for (const system of ['Linux', 'Windows', 'Darwin'])
         ...portable,
         ...(system === 'Linux' ? linuxOnly : []),
         ...(['Linux', 'Darwin'].includes(system) ? posixOnly : []),
-        ...(['Linux', 'Windows'].includes(system) ? ['host_generation_pool_contract'] : []),
         'worker_binding_ready_finite',
         ...(wptConfigured ? wptNames : []),
       ].sort();
@@ -550,7 +548,6 @@ for (const system of ['Linux', 'Windows', 'Darwin']) {
       ),
       ...(system === 'Linux' ? linuxOnly : []),
       ...(['Linux', 'Darwin'].includes(system) ? posixOnly : []),
-      ...(['Linux', 'Windows'].includes(system) ? ['host_generation_pool_contract'] : []),
       ...(system === 'Windows' ? ['worker_binding_ready_finite'] : []),
     ].sort();
     assert.deepEqual(specs.map((spec) => spec.name).sort(), expected, 'reviewed TSan case list');
@@ -580,7 +577,6 @@ for (const system of ['Linux', 'Windows', 'Darwin']) {
       ...portable,
       ...(system === 'Linux' ? linuxOnly : []),
       ...(['Linux', 'Darwin'].includes(system) ? posixOnly : []),
-      ...(['Linux', 'Windows'].includes(system) ? ['host_generation_pool_contract'] : []),
       ...(system === 'Windows' ? ['worker_binding_ready_finite'] : []),
     ].sort();
     assert.deepEqual(specs.map((spec) => spec.name).sort(), expected, 'reviewed ASan case list');

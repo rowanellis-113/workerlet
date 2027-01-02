@@ -53,6 +53,7 @@ bool tjs_top_level_timer_denied(JSContext* ctx);
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -1659,68 +1660,77 @@ JSValue js_cipher_update(JSContext* ctx, JSValueConst, int argc, JSValueConst* a
         return make_ab(ctx, nullptr, 0);
     c->data_started = true;
 
-    if (c->spec.kind == CipherKind::kAesGcm) {
-        std::vector<uint8_t> out(in_len + 16);
+    try {
+        if (c->spec.kind == CipherKind::kAesGcm) {
+            std::vector<uint8_t> out(in_len + 16);
+            size_t out_len = 0;
+            if (mbedtls_gcm_update(&c->gcm_ctx, in, in_len, out.data(), out.size(), &out_len) !=
+                0) {
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                         "AES-GCM update failed");
+            }
+            return make_ab(ctx, out.data(), out_len);
+        }
+        if (c->spec.kind == CipherKind::kChaChaPoly) {
+            std::vector<uint8_t> out(in_len);
+            if (mbedtls_chachapoly_update(&c->chacha_ctx, in_len, in, out.data()) != 0) {
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                         "ChaCha20-Poly1305 update failed");
+            }
+            return make_ab(ctx, out.data(), out.size());
+        }
+        if (c->spec.kind == CipherKind::kAesKw) {
+            if (in_len > 16u * 1024u * 1024u) {
+                return throw_coded(ctx, "ERR_OUT_OF_RANGE", "AES-KW input exceeds limit", true);
+            }
+            std::vector<uint8_t> out;
+            const bool ok =
+                c->encrypt ? aes_kw_wrap_impl(c->kw_key.data(), c->kw_key.size(),
+                                              c->kw_iv.empty() ? nullptr : c->kw_iv.data(),
+                                              c->kw_iv.size(), c->spec.is_kwp, in, in_len, &out)
+                           : aes_kw_unwrap_impl(c->kw_key.data(), c->kw_key.size(),
+                                                c->kw_iv.empty() ? nullptr : c->kw_iv.data(),
+                                                c->kw_iv.size(), c->spec.is_kwp, in, in_len, &out);
+            if (!ok) {
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                         c->encrypt ? "AES-KW wrap failed"
+                                                    : "AES-KW unwrap failed");
+            }
+            return make_ab(ctx, out.data(), out.size());
+        }
+        if (c->spec.is_ecb) {
+            // Buffer ECB blocks so multi-block update + PKCS#7 padding match Node.js
+            c->ecb_buf.insert(c->ecb_buf.end(), in, in + in_len);
+            size_t ready = (c->ecb_buf.size() / 16u) * 16u;
+            if (!c->encrypt && c->auto_padding && ready > 0 && ready == c->ecb_buf.size()) {
+                // Keep final block for PKCS#7 unpadding in final()
+                ready -= 16u;
+            }
+            if (ready == 0)
+                return make_ab(ctx, nullptr, 0);
+            std::vector<uint8_t> out(ready);
+            for (size_t off = 0; off < ready; off += 16u) {
+                size_t olen = 0;
+                if (mbedtls_cipher_update(&c->cipher_ctx, c->ecb_buf.data() + off, 16u,
+                                          out.data() + off, &olen) != 0 ||
+                    olen != 16u) {
+                    return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                             "ECB update failed");
+                }
+            }
+            c->ecb_buf.erase(c->ecb_buf.begin(),
+                             c->ecb_buf.begin() + static_cast<ptrdiff_t>(ready));
+            return make_ab(ctx, out.data(), out.size());
+        }
+        std::vector<uint8_t> out(in_len + 32);
         size_t out_len = 0;
-        if (mbedtls_gcm_update(&c->gcm_ctx, in, in_len, out.data(), out.size(), &out_len) != 0) {
-            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "AES-GCM update failed");
+        if (mbedtls_cipher_update(&c->cipher_ctx, in, in_len, out.data(), &out_len) != 0) {
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Cipher update failed");
         }
         return make_ab(ctx, out.data(), out_len);
+    } catch (const std::bad_alloc&) {
+        return JS_ThrowOutOfMemory(ctx);
     }
-    if (c->spec.kind == CipherKind::kChaChaPoly) {
-        std::vector<uint8_t> out(in_len);
-        if (mbedtls_chachapoly_update(&c->chacha_ctx, in_len, in, out.data()) != 0) {
-            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
-                                     "ChaCha20-Poly1305 update failed");
-        }
-        return make_ab(ctx, out.data(), out.size());
-    }
-    if (c->spec.kind == CipherKind::kAesKw) {
-        if (in_len > 16u * 1024u * 1024u) {
-            return throw_coded(ctx, "ERR_OUT_OF_RANGE", "AES-KW input exceeds limit", true);
-        }
-        std::vector<uint8_t> out;
-        const bool ok = c->encrypt
-                            ? aes_kw_wrap_impl(c->kw_key.data(), c->kw_key.size(),
-                                               c->kw_iv.empty() ? nullptr : c->kw_iv.data(),
-                                               c->kw_iv.size(), c->spec.is_kwp, in, in_len, &out)
-                            : aes_kw_unwrap_impl(c->kw_key.data(), c->kw_key.size(),
-                                                 c->kw_iv.empty() ? nullptr : c->kw_iv.data(),
-                                                 c->kw_iv.size(), c->spec.is_kwp, in, in_len, &out);
-        if (!ok) {
-            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
-                                     c->encrypt ? "AES-KW wrap failed" : "AES-KW unwrap failed");
-        }
-        return make_ab(ctx, out.data(), out.size());
-    }
-    if (c->spec.is_ecb) {
-        // Buffer ECB blocks so multi-block update + PKCS#7 padding match Node.js
-        c->ecb_buf.insert(c->ecb_buf.end(), in, in + in_len);
-        size_t ready = (c->ecb_buf.size() / 16u) * 16u;
-        if (!c->encrypt && c->auto_padding && ready > 0 && ready == c->ecb_buf.size()) {
-            // Keep final block for PKCS#7 unpadding in final()
-            ready -= 16u;
-        }
-        if (ready == 0)
-            return make_ab(ctx, nullptr, 0);
-        std::vector<uint8_t> out(ready);
-        for (size_t off = 0; off < ready; off += 16u) {
-            size_t olen = 0;
-            if (mbedtls_cipher_update(&c->cipher_ctx, c->ecb_buf.data() + off, 16u,
-                                      out.data() + off, &olen) != 0 ||
-                olen != 16u) {
-                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "ECB update failed");
-            }
-        }
-        c->ecb_buf.erase(c->ecb_buf.begin(), c->ecb_buf.begin() + static_cast<ptrdiff_t>(ready));
-        return make_ab(ctx, out.data(), out.size());
-    }
-    std::vector<uint8_t> out(in_len + 32);
-    size_t out_len = 0;
-    if (mbedtls_cipher_update(&c->cipher_ctx, in, in_len, out.data(), &out_len) != 0) {
-        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Cipher update failed");
-    }
-    return make_ab(ctx, out.data(), out_len);
 }
 
 JSValue js_cipher_final(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
@@ -4300,280 +4310,290 @@ bool ecdsa_p1363_to_der(const uint8_t* raw, size_t raw_len, size_t expected_coor
 JSValue js_sign(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 3)
         return JS_ThrowTypeError(ctx, "sign requires algorithm, data, key");
-    workerlet::qjs::JsCStringGuard raw_algo(ctx, argv[0]);
-    if (!raw_algo)
-        return JS_EXCEPTION;
-    const std::string algo = normalize_algo_name(raw_algo.c_str());
-    raw_algo.reset();
-
-    // R-06: Parse key AND read/coerce all RSA/DSA option properties BEFORE
-    // extracting raw byte pointers from argv[1] so user getters/valueOf()
-    // cannot detach argv[1]'s ArrayBuffer while C++ holds `data`.
-    NativeKeyObject key;
-    std::string key_err;
-    if (!parse_key_input_into(ctx, argv[2], true, &key, &key_err)) {
-        if (JS_HasException(ctx))
+    try {
+        workerlet::qjs::JsCStringGuard raw_algo(ctx, argv[0]);
+        if (!raw_algo)
             return JS_EXCEPTION;
-        return throw_error_coded(ctx, "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", key_err.c_str());
-    }
+        const std::string algo = normalize_algo_name(raw_algo.c_str());
+        raw_algo.reset();
 
-    int32_t padding = 1; // RSA_PKCS1_PADDING
-    int32_t salt_len = -2;
-    std::string dsa_enc = "der";
-    if (JS_IsObject(argv[2])) {
-        workerlet::qjs::JsValueGuard pv(ctx, JS_GetPropertyStr(ctx, argv[2], "padding"));
-        if (pv.is_exception())
-            return JS_EXCEPTION;
-        if (!pv.is_undefined() && !JS_IsNull(pv.get())) {
-            if (JS_ToInt32(ctx, &padding, pv.get()) < 0)
+        // R-06: Parse key AND read/coerce all RSA/DSA option properties BEFORE
+        // extracting raw byte pointers from argv[1] so user getters/valueOf()
+        // cannot detach argv[1]'s ArrayBuffer while C++ holds `data`.
+        NativeKeyObject key;
+        std::string key_err;
+        if (!parse_key_input_into(ctx, argv[2], true, &key, &key_err)) {
+            if (JS_HasException(ctx))
                 return JS_EXCEPTION;
+            return throw_error_coded(ctx, "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", key_err.c_str());
         }
-        workerlet::qjs::JsValueGuard sv(ctx, JS_GetPropertyStr(ctx, argv[2], "saltLength"));
-        if (sv.is_exception())
-            return JS_EXCEPTION;
-        if (!sv.is_undefined() && !JS_IsNull(sv.get())) {
-            if (JS_ToInt32(ctx, &salt_len, sv.get()) < 0)
+
+        int32_t padding = 1; // RSA_PKCS1_PADDING
+        int32_t salt_len = -2;
+        std::string dsa_enc = "der";
+        if (JS_IsObject(argv[2])) {
+            workerlet::qjs::JsValueGuard pv(ctx, JS_GetPropertyStr(ctx, argv[2], "padding"));
+            if (pv.is_exception())
                 return JS_EXCEPTION;
-        }
-        workerlet::qjs::JsValueGuard dv(ctx, JS_GetPropertyStr(ctx, argv[2], "dsaEncoding"));
-        if (dv.is_exception())
-            return JS_EXCEPTION;
-        if (!dv.is_undefined() && !JS_IsNull(dv.get())) {
-            workerlet::qjs::JsCStringGuard ds(ctx, dv.get());
-            if (!ds)
-                return JS_EXCEPTION;
-            dsa_enc.assign(ds.get(), ds.size());
-        }
-    }
-
-    const uint8_t* data = nullptr;
-    size_t data_len = 0;
-    if (!read_bytes_view(ctx, argv[1], &data, &data_len)) {
-        return JS_ThrowTypeError(ctx, "sign data must be a byte view");
-    }
-
-    if (key.family == KeyFamily::kEd25519) {
-        if (!algo.empty()) {
-            return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST",
-                               "Ed25519 signing requires null/empty digest algorithm");
-        }
-        static const uint8_t kEmpty = 0;
-        std::vector<uint8_t> sm(data_len + crypto_sign_ed25519_BYTES);
-        unsigned long long smlen = 0;
-        crypto_sign_ed25519(sm.data(), &smlen, data_len > 0 && data ? data : &kEmpty,
-                            static_cast<unsigned long long>(data_len), key.ed_sk);
-        return make_ab(ctx, sm.data(), crypto_sign_ed25519_BYTES);
-    }
-
-    const HashAlgoSpec hspec = lookup_hash_algo(algo);
-    if (hspec.kind != HashAlgoKind::kMbedMd) {
-        return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest algorithm");
-    }
-    uint8_t digest[64];
-    if (!compute_oneshot_hash(hspec, data, data_len, digest)) {
-        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Hash computation failed");
-    }
-
-    unsigned char sig[MBEDTLS_PK_SIGNATURE_MAX_SIZE];
-    size_t sig_len = 0;
-    const mbedtls_pk_type_t pk_type = mbedtls_pk_get_type(&key.pk);
-    int rc = 0;
-    if (pk_type == MBEDTLS_PK_RSA || pk_type == MBEDTLS_PK_RSASSA_PSS) {
-        // RA-P1-3: Reject unsupported RSA signing padding (never downgrade to PKCS#1 v1.5).
-        if (padding != 1 && padding != 6) {
-            return throw_coded(ctx, "ERR_INVALID_ARG_VALUE", "Unsupported RSA signing padding");
-        }
-        if (padding == 6) {
-            if (salt_len < -2) {
-                return throw_coded(ctx, "ERR_OUT_OF_RANGE", "Invalid RSA-PSS saltLength", true);
+            if (!pv.is_undefined() && !JS_IsNull(pv.get())) {
+                if (JS_ToInt32(ctx, &padding, pv.get()) < 0)
+                    return JS_EXCEPTION;
             }
-            mbedtls_rsa_context* rsa = mbedtls_pk_rsa(key.pk);
-            mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V21, hspec.md_type);
-            const size_t mod_bits = mbedtls_mpi_bitlen(&rsa->MBEDTLS_PRIVATE(N));
-            const size_t em_len = (mod_bits > 0) ? ((mod_bits - 1u + 7u) / 8u) : 0u;
-            if (em_len < hspec.digest_len + 2u) {
-                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
-                                         "RSA key too small for PSS digest");
+            workerlet::qjs::JsValueGuard sv(ctx, JS_GetPropertyStr(ctx, argv[2], "saltLength"));
+            if (sv.is_exception())
+                return JS_EXCEPTION;
+            if (!sv.is_undefined() && !JS_IsNull(sv.get())) {
+                if (JS_ToInt32(ctx, &salt_len, sv.get()) < 0)
+                    return JS_EXCEPTION;
             }
-            const int max_salt = static_cast<int>(em_len - hspec.digest_len - 2u);
-            int slen = 0;
-            if (salt_len == -2) {
-                // RSA_PSS_SALTLEN_MAX_SIGN: maximum salt length permitted by modulus & digest.
-                slen = max_salt;
-            } else if (salt_len == -1) {
-                // RSA_PSS_SALTLEN_DIGEST
-                slen = static_cast<int>(hspec.digest_len);
-            } else {
-                if (salt_len > max_salt) {
-                    return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
-                                             "RSA-PSS saltLength exceeds modulus limit");
+            workerlet::qjs::JsValueGuard dv(ctx, JS_GetPropertyStr(ctx, argv[2], "dsaEncoding"));
+            if (dv.is_exception())
+                return JS_EXCEPTION;
+            if (!dv.is_undefined() && !JS_IsNull(dv.get())) {
+                workerlet::qjs::JsCStringGuard ds(ctx, dv.get());
+                if (!ds)
+                    return JS_EXCEPTION;
+                dsa_enc.assign(ds.get(), ds.size());
+            }
+        }
+
+        const uint8_t* data = nullptr;
+        size_t data_len = 0;
+        if (!read_bytes_view(ctx, argv[1], &data, &data_len)) {
+            return JS_ThrowTypeError(ctx, "sign data must be a byte view");
+        }
+
+        if (key.family == KeyFamily::kEd25519) {
+            if (!algo.empty()) {
+                return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST",
+                                   "Ed25519 signing requires null/empty digest algorithm");
+            }
+            static const uint8_t kEmpty = 0;
+            std::vector<uint8_t> sm(data_len + crypto_sign_ed25519_BYTES);
+            unsigned long long smlen = 0;
+            crypto_sign_ed25519(sm.data(), &smlen, data_len > 0 && data ? data : &kEmpty,
+                                static_cast<unsigned long long>(data_len), key.ed_sk);
+            return make_ab(ctx, sm.data(), crypto_sign_ed25519_BYTES);
+        }
+
+        const HashAlgoSpec hspec = lookup_hash_algo(algo);
+        if (hspec.kind != HashAlgoKind::kMbedMd) {
+            return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest algorithm");
+        }
+        uint8_t digest[64];
+        if (!compute_oneshot_hash(hspec, data, data_len, digest)) {
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Hash computation failed");
+        }
+
+        unsigned char sig[MBEDTLS_PK_SIGNATURE_MAX_SIZE];
+        size_t sig_len = 0;
+        const mbedtls_pk_type_t pk_type = mbedtls_pk_get_type(&key.pk);
+        int rc = 0;
+        if (pk_type == MBEDTLS_PK_RSA || pk_type == MBEDTLS_PK_RSASSA_PSS) {
+            // RA-P1-3: Reject unsupported RSA signing padding (never downgrade to PKCS#1 v1.5).
+            if (padding != 1 && padding != 6) {
+                return throw_coded(ctx, "ERR_INVALID_ARG_VALUE", "Unsupported RSA signing padding");
+            }
+            if (padding == 6) {
+                if (salt_len < -2) {
+                    return throw_coded(ctx, "ERR_OUT_OF_RANGE", "Invalid RSA-PSS saltLength", true);
                 }
-                slen = salt_len;
+                mbedtls_rsa_context* rsa = mbedtls_pk_rsa(key.pk);
+                mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V21, hspec.md_type);
+                const size_t mod_bits = mbedtls_mpi_bitlen(&rsa->MBEDTLS_PRIVATE(N));
+                const size_t em_len = (mod_bits > 0) ? ((mod_bits - 1u + 7u) / 8u) : 0u;
+                if (em_len < hspec.digest_len + 2u) {
+                    return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                             "RSA key too small for PSS digest");
+                }
+                const int max_salt = static_cast<int>(em_len - hspec.digest_len - 2u);
+                int slen = 0;
+                if (salt_len == -2) {
+                    // RSA_PSS_SALTLEN_MAX_SIGN: maximum salt length permitted by modulus & digest.
+                    slen = max_salt;
+                } else if (salt_len == -1) {
+                    // RSA_PSS_SALTLEN_DIGEST
+                    slen = static_cast<int>(hspec.digest_len);
+                } else {
+                    if (salt_len > max_salt) {
+                        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                                 "RSA-PSS saltLength exceeds modulus limit");
+                    }
+                    slen = salt_len;
+                }
+                rc = mbedtls_rsa_rsassa_pss_sign_ext(rsa, mbedtls_os_rng, nullptr, hspec.md_type,
+                                                     static_cast<unsigned int>(hspec.digest_len),
+                                                     digest, slen, sig);
+                sig_len = mbedtls_rsa_get_len(rsa);
+            } else {
+                mbedtls_rsa_context* rsa = mbedtls_pk_rsa(key.pk);
+                mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE);
+                rc = mbedtls_pk_sign(&key.pk, hspec.md_type, digest, hspec.digest_len, sig,
+                                     sizeof(sig), &sig_len, mbedtls_os_rng, nullptr);
             }
-            rc = mbedtls_rsa_rsassa_pss_sign_ext(rsa, mbedtls_os_rng, nullptr, hspec.md_type,
-                                                 static_cast<unsigned int>(hspec.digest_len),
-                                                 digest, slen, sig);
-            sig_len = mbedtls_rsa_get_len(rsa);
         } else {
-            mbedtls_rsa_context* rsa = mbedtls_pk_rsa(key.pk);
-            mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE);
             rc = mbedtls_pk_sign(&key.pk, hspec.md_type, digest, hspec.digest_len, sig, sizeof(sig),
                                  &sig_len, mbedtls_os_rng, nullptr);
         }
-    } else {
-        rc = mbedtls_pk_sign(&key.pk, hspec.md_type, digest, hspec.digest_len, sig, sizeof(sig),
-                             &sig_len, mbedtls_os_rng, nullptr);
-    }
-    if (rc != 0) {
-        return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Signing failed");
-    }
-
-    if ((pk_type == MBEDTLS_PK_ECKEY || pk_type == MBEDTLS_PK_ECDSA) && dsa_enc == "ieee-p1363") {
-        const size_t coord_len = (mbedtls_pk_get_bitlen(&key.pk) + 7u) / 8u;
-        std::vector<uint8_t> p1363;
-        if (!ecdsa_der_to_p1363(sig, sig_len, coord_len, &p1363)) {
-            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
-                                     "Failed to convert ECDSA signature to ieee-p1363");
+        if (rc != 0) {
+            return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED", "Signing failed");
         }
-        return make_ab(ctx, p1363.data(), p1363.size());
+
+        if ((pk_type == MBEDTLS_PK_ECKEY || pk_type == MBEDTLS_PK_ECDSA) &&
+            dsa_enc == "ieee-p1363") {
+            const size_t coord_len = (mbedtls_pk_get_bitlen(&key.pk) + 7u) / 8u;
+            std::vector<uint8_t> p1363;
+            if (!ecdsa_der_to_p1363(sig, sig_len, coord_len, &p1363)) {
+                return throw_error_coded(ctx, "ERR_CRYPTO_OPERATION_FAILED",
+                                         "Failed to convert ECDSA signature to ieee-p1363");
+            }
+            return make_ab(ctx, p1363.data(), p1363.size());
+        }
+        return make_ab(ctx, sig, sig_len);
+    } catch (const std::bad_alloc&) {
+        return JS_ThrowOutOfMemory(ctx);
     }
-    return make_ab(ctx, sig, sig_len);
 }
 
 JSValue js_verify(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 4)
         return JS_ThrowTypeError(ctx, "verify requires algorithm, data, key, signature");
-    workerlet::qjs::JsCStringGuard raw_algo(ctx, argv[0]);
-    if (!raw_algo)
-        return JS_EXCEPTION;
-    const std::string algo = normalize_algo_name(raw_algo.c_str());
-    raw_algo.reset();
-
-    // R-06: Parse key AND read/coerce all RSA/DSA option properties BEFORE
-    // extracting raw byte pointers from argv[1] and argv[3].
-    NativeKeyObject key;
-    std::string key_err;
-    if (!parse_key_input_into(ctx, argv[2], false, &key, &key_err)) {
-        if (JS_HasException(ctx))
+    try {
+        workerlet::qjs::JsCStringGuard raw_algo(ctx, argv[0]);
+        if (!raw_algo)
             return JS_EXCEPTION;
-        return throw_error_coded(ctx, "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", key_err.c_str());
-    }
+        const std::string algo = normalize_algo_name(raw_algo.c_str());
+        raw_algo.reset();
 
-    int32_t padding = 1;
-    int32_t salt_len = -2;
-    std::string dsa_enc = "der";
-    if (JS_IsObject(argv[2])) {
-        workerlet::qjs::JsValueGuard pv(ctx, JS_GetPropertyStr(ctx, argv[2], "padding"));
-        if (pv.is_exception())
-            return JS_EXCEPTION;
-        if (!pv.is_undefined() && !JS_IsNull(pv.get())) {
-            if (JS_ToInt32(ctx, &padding, pv.get()) < 0)
+        // R-06: Parse key AND read/coerce all RSA/DSA option properties BEFORE
+        // extracting raw byte pointers from argv[1] and argv[3].
+        NativeKeyObject key;
+        std::string key_err;
+        if (!parse_key_input_into(ctx, argv[2], false, &key, &key_err)) {
+            if (JS_HasException(ctx))
                 return JS_EXCEPTION;
+            return throw_error_coded(ctx, "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", key_err.c_str());
         }
-        workerlet::qjs::JsValueGuard sv(ctx, JS_GetPropertyStr(ctx, argv[2], "saltLength"));
-        if (sv.is_exception())
-            return JS_EXCEPTION;
-        if (!sv.is_undefined() && !JS_IsNull(sv.get())) {
-            if (JS_ToInt32(ctx, &salt_len, sv.get()) < 0)
+
+        int32_t padding = 1;
+        int32_t salt_len = -2;
+        std::string dsa_enc = "der";
+        if (JS_IsObject(argv[2])) {
+            workerlet::qjs::JsValueGuard pv(ctx, JS_GetPropertyStr(ctx, argv[2], "padding"));
+            if (pv.is_exception())
                 return JS_EXCEPTION;
-        }
-        workerlet::qjs::JsValueGuard dv(ctx, JS_GetPropertyStr(ctx, argv[2], "dsaEncoding"));
-        if (dv.is_exception())
-            return JS_EXCEPTION;
-        if (!dv.is_undefined() && !JS_IsNull(dv.get())) {
-            workerlet::qjs::JsCStringGuard ds(ctx, dv.get());
-            if (!ds)
-                return JS_EXCEPTION;
-            dsa_enc.assign(ds.get(), ds.size());
-        }
-    }
-
-    const uint8_t* data = nullptr;
-    size_t data_len = 0;
-    const uint8_t* sig = nullptr;
-    size_t sig_len = 0;
-    if (!read_bytes_view(ctx, argv[1], &data, &data_len) ||
-        !read_bytes_view(ctx, argv[3], &sig, &sig_len)) {
-        return JS_ThrowTypeError(ctx, "verify data and signature must be byte views");
-    }
-
-    if (key.family == KeyFamily::kEd25519) {
-        if (!algo.empty()) {
-            return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST",
-                               "Ed25519 verify requires null/empty digest algorithm");
-        }
-        if (sig_len != crypto_sign_ed25519_BYTES || !sig)
-            return JS_FALSE;
-        std::vector<uint8_t> sm(crypto_sign_ed25519_BYTES + data_len);
-        std::memcpy(sm.data(), sig, crypto_sign_ed25519_BYTES);
-        if (data_len > 0 && data)
-            std::memcpy(sm.data() + crypto_sign_ed25519_BYTES, data, data_len);
-        std::vector<uint8_t> m(sm.size());
-        unsigned long long mlen = 0;
-        const int ok = crypto_sign_ed25519_open(
-            m.data(), &mlen, sm.data(), static_cast<unsigned long long>(sm.size()), key.ed_pk);
-        return JS_NewBool(ctx, ok == 0);
-    }
-
-    const HashAlgoSpec hspec = lookup_hash_algo(algo);
-    if (hspec.kind != HashAlgoKind::kMbedMd) {
-        return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest algorithm");
-    }
-    uint8_t digest[64];
-    if (!compute_oneshot_hash(hspec, data, data_len, digest)) {
-        return JS_FALSE;
-    }
-
-    const mbedtls_pk_type_t pk_type = mbedtls_pk_get_type(&key.pk);
-    std::vector<uint8_t> sig_der;
-    const uint8_t* verify_sig = sig;
-    size_t verify_sig_len = sig_len;
-    if ((pk_type == MBEDTLS_PK_ECKEY || pk_type == MBEDTLS_PK_ECDSA) && dsa_enc == "ieee-p1363") {
-        const size_t coord_len = (mbedtls_pk_get_bitlen(&key.pk) + 7u) / 8u;
-        if (!ecdsa_p1363_to_der(sig, sig_len, coord_len, &sig_der)) {
-            return JS_FALSE;
-        }
-        verify_sig = sig_der.data();
-        verify_sig_len = sig_der.size();
-    }
-
-    int rc = 0;
-    if (pk_type == MBEDTLS_PK_RSA || pk_type == MBEDTLS_PK_RSASSA_PSS) {
-        // RA-P1-3: Reject unsupported RSA verification padding (never downgrade to PKCS#1 v1.5).
-        if (padding != 1 && padding != 6) {
-            return throw_coded(ctx, "ERR_INVALID_ARG_VALUE",
-                               "Unsupported RSA verification padding");
-        }
-        if (padding == 6) {
-            if (salt_len < -2) {
-                return throw_coded(ctx, "ERR_OUT_OF_RANGE", "Invalid RSA-PSS saltLength", true);
+            if (!pv.is_undefined() && !JS_IsNull(pv.get())) {
+                if (JS_ToInt32(ctx, &padding, pv.get()) < 0)
+                    return JS_EXCEPTION;
             }
-            mbedtls_rsa_context* rsa = mbedtls_pk_rsa(key.pk);
-            // RA-P0-1: mbedtls_rsa_rsassa_pss_verify_ext takes no length and reads rsa_len bytes;
-            // enforce exact modulus byte length to prevent heap-buffer-overflow, NULL deref,
-            // and trailing-byte signature malleability.
-            const size_t rsa_len = mbedtls_rsa_get_len(rsa);
-            if (!verify_sig || verify_sig_len != rsa_len) {
+            workerlet::qjs::JsValueGuard sv(ctx, JS_GetPropertyStr(ctx, argv[2], "saltLength"));
+            if (sv.is_exception())
+                return JS_EXCEPTION;
+            if (!sv.is_undefined() && !JS_IsNull(sv.get())) {
+                if (JS_ToInt32(ctx, &salt_len, sv.get()) < 0)
+                    return JS_EXCEPTION;
+            }
+            workerlet::qjs::JsValueGuard dv(ctx, JS_GetPropertyStr(ctx, argv[2], "dsaEncoding"));
+            if (dv.is_exception())
+                return JS_EXCEPTION;
+            if (!dv.is_undefined() && !JS_IsNull(dv.get())) {
+                workerlet::qjs::JsCStringGuard ds(ctx, dv.get());
+                if (!ds)
+                    return JS_EXCEPTION;
+                dsa_enc.assign(ds.get(), ds.size());
+            }
+        }
+
+        const uint8_t* data = nullptr;
+        size_t data_len = 0;
+        const uint8_t* sig = nullptr;
+        size_t sig_len = 0;
+        if (!read_bytes_view(ctx, argv[1], &data, &data_len) ||
+            !read_bytes_view(ctx, argv[3], &sig, &sig_len)) {
+            return JS_ThrowTypeError(ctx, "verify data and signature must be byte views");
+        }
+
+        if (key.family == KeyFamily::kEd25519) {
+            if (!algo.empty()) {
+                return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST",
+                                   "Ed25519 verify requires null/empty digest algorithm");
+            }
+            if (sig_len != crypto_sign_ed25519_BYTES || !sig)
+                return JS_FALSE;
+            std::vector<uint8_t> sm(crypto_sign_ed25519_BYTES + data_len);
+            std::memcpy(sm.data(), sig, crypto_sign_ed25519_BYTES);
+            if (data_len > 0 && data)
+                std::memcpy(sm.data() + crypto_sign_ed25519_BYTES, data, data_len);
+            std::vector<uint8_t> m(sm.size());
+            unsigned long long mlen = 0;
+            const int ok = crypto_sign_ed25519_open(
+                m.data(), &mlen, sm.data(), static_cast<unsigned long long>(sm.size()), key.ed_pk);
+            return JS_NewBool(ctx, ok == 0);
+        }
+
+        const HashAlgoSpec hspec = lookup_hash_algo(algo);
+        if (hspec.kind != HashAlgoKind::kMbedMd) {
+            return throw_coded(ctx, "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest algorithm");
+        }
+        uint8_t digest[64];
+        if (!compute_oneshot_hash(hspec, data, data_len, digest)) {
+            return JS_FALSE;
+        }
+
+        const mbedtls_pk_type_t pk_type = mbedtls_pk_get_type(&key.pk);
+        std::vector<uint8_t> sig_der;
+        const uint8_t* verify_sig = sig;
+        size_t verify_sig_len = sig_len;
+        if ((pk_type == MBEDTLS_PK_ECKEY || pk_type == MBEDTLS_PK_ECDSA) &&
+            dsa_enc == "ieee-p1363") {
+            const size_t coord_len = (mbedtls_pk_get_bitlen(&key.pk) + 7u) / 8u;
+            if (!ecdsa_p1363_to_der(sig, sig_len, coord_len, &sig_der)) {
                 return JS_FALSE;
             }
-            mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V21, hspec.md_type);
-            const int slen = (salt_len == -1)
-                                 ? static_cast<int>(hspec.digest_len)
-                                 : (salt_len >= 0 ? salt_len : MBEDTLS_RSA_SALT_LEN_ANY);
-            rc = mbedtls_rsa_rsassa_pss_verify_ext(rsa, hspec.md_type,
-                                                   static_cast<unsigned int>(hspec.digest_len),
-                                                   digest, hspec.md_type, slen, verify_sig);
+            verify_sig = sig_der.data();
+            verify_sig_len = sig_der.size();
+        }
+
+        int rc = 0;
+        if (pk_type == MBEDTLS_PK_RSA || pk_type == MBEDTLS_PK_RSASSA_PSS) {
+            // RA-P1-3: Reject unsupported RSA verification padding (never downgrade to PKCS#1 v1.5).
+            if (padding != 1 && padding != 6) {
+                return throw_coded(ctx, "ERR_INVALID_ARG_VALUE",
+                                   "Unsupported RSA verification padding");
+            }
+            if (padding == 6) {
+                if (salt_len < -2) {
+                    return throw_coded(ctx, "ERR_OUT_OF_RANGE", "Invalid RSA-PSS saltLength", true);
+                }
+                mbedtls_rsa_context* rsa = mbedtls_pk_rsa(key.pk);
+                // RA-P0-1: mbedtls_rsa_rsassa_pss_verify_ext takes no length and reads rsa_len
+                // bytes; enforce exact modulus byte length to prevent heap-buffer-overflow, NULL
+                // deref, and trailing-byte signature malleability.
+                const size_t rsa_len = mbedtls_rsa_get_len(rsa);
+                if (!verify_sig || verify_sig_len != rsa_len) {
+                    return JS_FALSE;
+                }
+                mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V21, hspec.md_type);
+                const int slen = (salt_len == -1)
+                                     ? static_cast<int>(hspec.digest_len)
+                                     : (salt_len >= 0 ? salt_len : MBEDTLS_RSA_SALT_LEN_ANY);
+                rc = mbedtls_rsa_rsassa_pss_verify_ext(rsa, hspec.md_type,
+                                                       static_cast<unsigned int>(hspec.digest_len),
+                                                       digest, hspec.md_type, slen, verify_sig);
+            } else {
+                mbedtls_rsa_context* rsa = mbedtls_pk_rsa(key.pk);
+                mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE);
+                rc = mbedtls_pk_verify(&key.pk, hspec.md_type, digest, hspec.digest_len, verify_sig,
+                                       verify_sig_len);
+            }
         } else {
-            mbedtls_rsa_context* rsa = mbedtls_pk_rsa(key.pk);
-            mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE);
             rc = mbedtls_pk_verify(&key.pk, hspec.md_type, digest, hspec.digest_len, verify_sig,
                                    verify_sig_len);
         }
-    } else {
-        rc = mbedtls_pk_verify(&key.pk, hspec.md_type, digest, hspec.digest_len, verify_sig,
-                               verify_sig_len);
+        return JS_NewBool(ctx, rc == 0);
+    } catch (const std::bad_alloc&) {
+        return JS_ThrowOutOfMemory(ctx);
     }
-    return JS_NewBool(ctx, rc == 0);
 }
 
 // ---- Random & timingSafeEqual ----

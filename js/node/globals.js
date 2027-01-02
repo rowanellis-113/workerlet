@@ -332,7 +332,7 @@ export function initNodeCompatGlobals(native, bootBridge) {
   // ---- process object ----
   const versions = objectFreeze({
     node: '22.14.0',
-    workerlet: native.workerletVersion || '0.7.3',
+    workerlet: native.workerletVersion || '0.7.4',
   });
 
   const processFeatures = objectFreeze({

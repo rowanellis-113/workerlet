@@ -745,7 +745,7 @@ PreparedDeployment prepare_deployment(ManagedHostOptions* options, const std::st
 
     // ---- 5b. Binding v1 compilation ----
     std::string binding_set_digest;
-    if (!options->bindings_root.empty() && !binding_requests.empty()) {
+    if (!binding_requests.empty()) {
         const BindingRegistrySnapshot* registry = &options->binding_registry;
         BindingRegistrySnapshot fallback;
         if (!options->binding_registry_loaded) {

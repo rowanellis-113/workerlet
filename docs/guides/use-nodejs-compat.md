@@ -5,9 +5,9 @@ If an npm dependency imports `node:buffer`, `node:stream` or another
 that app. Bundle the package before deployment. QuickJS-Turbo runs the
 bundle inside the worker process.
 
-Use the [v0.7.3 SDK](install-packages.md) for all examples, including
+Use the [v0.7.4 SDK](install-packages.md) for all examples, including
 Brotli and Node timer handles. Check that `workerlet --version` and
-`workerlet-core --version` both report `0.7.3`.
+`workerlet-core --version` both report `0.7.4`.
 
 ## Run a Worker
 

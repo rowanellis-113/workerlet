@@ -29,6 +29,7 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <cerrno>
 #include <cctype>
 #include <cstring>
@@ -116,6 +117,31 @@ int connect_unix_fd(int fd, const struct sockaddr* address, socklen_t address_si
         workerlet::win32::map_winsock_errno();
     }
     return result;
+}
+
+bool query_win32_token_integrity_rid(HANDLE token, DWORD* out_rid) {
+    if (token == nullptr || out_rid == nullptr) {
+        return false;
+    }
+    DWORD il_needed = 0;
+    (void)GetTokenInformation(token, TokenIntegrityLevel, nullptr, 0, &il_needed);
+    if (il_needed == 0 || GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+        return false;
+    }
+    std::vector<std::uint8_t> il_buf(il_needed);
+    if (!GetTokenInformation(token, TokenIntegrityLevel, il_buf.data(), il_needed, &il_needed)) {
+        return false;
+    }
+    const auto* tml = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(il_buf.data());
+    if (tml->Label.Sid == nullptr || !IsValidSid(tml->Label.Sid)) {
+        return false;
+    }
+    const PUCHAR sub_count = GetSidSubAuthorityCount(tml->Label.Sid);
+    if (sub_count == nullptr || *sub_count == 0) {
+        return false;
+    }
+    *out_rid = *GetSidSubAuthority(tml->Label.Sid, static_cast<DWORD>(*sub_count - 1));
+    return true;
 }
 #endif
 
@@ -396,10 +422,71 @@ bool query_admin_peer_credentials(int fd, AdminPeerCredentials* peer, std::strin
     }
     CloseHandle(proc);
 
+    struct ScopedTokenHandle {
+        HANDLE handle = nullptr;
+        ~ScopedTokenHandle() {
+            if (handle != nullptr) {
+                CloseHandle(handle);
+            }
+        }
+    } token_guard{token};
+
+    // Reject same-user sandboxed peers: Restricted Tokens, AppContainers,
+    // and Low/Untrusted Integrity Level processes share the host's TokenUser
+    // SID and must never authorize against the Host Admin API.
+    if (IsTokenRestricted(token) != FALSE) {
+        if (error != nullptr) {
+            *error = "peer token is restricted";
+        }
+        return false;
+    }
+
+    DWORD is_app_container = 1;
+    DWORD ac_len = sizeof(is_app_container);
+    if (!GetTokenInformation(token, TokenIsAppContainer, &is_app_container,
+                             sizeof(is_app_container), &ac_len) ||
+        is_app_container != 0) {
+        if (error != nullptr) {
+            *error = "peer token is an AppContainer";
+        }
+        return false;
+    }
+
+    DWORD peer_il_rid = 0;
+    if (!query_win32_token_integrity_rid(token, &peer_il_rid)) {
+        if (error != nullptr) {
+            *error = "cannot query peer token integrity level";
+        }
+        return false;
+    }
+    HANDLE self_token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &self_token)) {
+        if (error != nullptr) {
+            *error = "cannot query host token integrity level";
+        }
+        return false;
+    }
+    DWORD host_il_rid = 0;
+    const bool have_host_il = query_win32_token_integrity_rid(self_token, &host_il_rid);
+    CloseHandle(self_token);
+    if (!have_host_il) {
+        if (error != nullptr) {
+            *error = "cannot query host token integrity level";
+        }
+        return false;
+    }
+    const DWORD min_il_rid =
+        std::min<DWORD>(host_il_rid, static_cast<DWORD>(SECURITY_MANDATORY_MEDIUM_RID));
+    if (peer_il_rid < min_il_rid) {
+        if (error != nullptr) {
+            *error = "peer token integrity level is too low";
+        }
+        return false;
+    }
+
     DWORD needed = 0;
     (void)GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
     if (needed == 0 || GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
-        CloseHandle(token);
         if (error != nullptr) {
             *error = "cannot query peer credentials";
         }
@@ -407,15 +494,19 @@ bool query_admin_peer_credentials(int fd, AdminPeerCredentials* peer, std::strin
     }
     std::vector<std::uint8_t> buf(needed);
     if (!GetTokenInformation(token, TokenUser, buf.data(), needed, &needed)) {
-        CloseHandle(token);
         if (error != nullptr) {
             *error = "cannot query peer credentials";
         }
         return false;
     }
-    CloseHandle(token);
 
     const TOKEN_USER* tu = reinterpret_cast<const TOKEN_USER*>(buf.data());
+    if ((tu->User.Attributes & SE_GROUP_USE_FOR_DENY_ONLY) != 0) {
+        if (error != nullptr) {
+            *error = "peer user SID is deny-only";
+        }
+        return false;
+    }
     LPSTR sid_str = nullptr;
     if (tu->User.Sid == nullptr || !IsValidSid(tu->User.Sid) ||
         !ConvertSidToStringSidA(tu->User.Sid, &sid_str) || sid_str == nullptr ||
@@ -463,15 +554,14 @@ bool query_admin_peer_credentials(int fd, AdminPeerCredentials* peer, std::strin
 bool admin_peer_authorized(const AdminAuthorization& authorization,
                            const AdminPeerCredentials& peer) {
 #if defined(_WIN32)
-    if (!authorization.allowed_user_sid.empty() || !peer.user_sid.empty()) {
-        return !authorization.allowed_user_sid.empty() &&
-               peer.user_sid == authorization.allowed_user_sid;
-    }
-#endif
+    return !authorization.allowed_user_sid.empty() &&
+           peer.user_sid == authorization.allowed_user_sid;
+#else
     if (peer.uid == authorization.allowed_uid) {
         return true;
     }
     return authorization.allowed_gid.has_value() && peer.gid == *authorization.allowed_gid;
+#endif
 }
 
 // Verifies the socket's parent directory before anything is created:

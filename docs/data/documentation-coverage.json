@@ -7,7 +7,7 @@
     "historical-plan-or-journal": 20,
     "historical-translation": 38,
     "immutable-evidence": 1,
-    "release-history": 23
+    "release-history": 24
   },
   "documents": [
     {
@@ -432,7 +432,7 @@
       "path": "docs/guides/build-from-source.md",
       "kind": "current-reference",
       "reviewed": true,
-      "review": "Build the v0.7.3 tag or check out the specific revision used for Linux performance measurements."
+      "review": "Build the v0.7.4 tag or check out the specific revision used for Linux performance measurements."
     },
     {
       "path": "docs/guides/build-on-windows.md",
@@ -462,7 +462,7 @@
       "path": "docs/guides/install-packages.md",
       "kind": "current-reference",
       "reviewed": true,
-      "review": "Install and verify v0.7.3 archives and select the matching Docker images for applications or benchmarks."
+      "review": "Install and verify v0.7.4 archives and select the matching Docker images for applications or benchmarks."
     },
     {
       "path": "docs/guides/run-application.md",
@@ -487,7 +487,7 @@
       "path": "docs/guides/use-nodejs-compat.md",
       "kind": "current-reference",
       "reviewed": true,
-      "review": "Use v0.7.3 to run Base64 and Brotli examples, select flags and bundle npm dependencies."
+      "review": "Use v0.7.4 to run Base64 and Brotli examples, select flags and bundle npm dependencies."
     },
     {
       "path": "docs/guides/use-websockets.md",
@@ -768,7 +768,7 @@
       "path": "docs/reference/release-status.md",
       "kind": "current-reference",
       "reviewed": true,
-      "review": "Install the v0.7.3 SDK, verify its version and distinguish the measured builds from release packages."
+      "review": "Install the v0.7.4 SDK, verify its version and distinguish the measured builds from release packages."
     },
     {
       "path": "docs/reference/runtime-behavior.md",
@@ -1003,6 +1003,12 @@
       "kind": "release-history",
       "reviewed": true,
       "review": "What changes for Web and Node.js applications, which Linux builds were measured and how to read the results."
+    },
+    {
+      "path": "release-notes/v0.7.4.md",
+      "kind": "release-history",
+      "reviewed": true,
+      "review": "Hardening, cross-platform strict-sandbox and managed-Host parity, modular seams, and 7-platform native package verification gate for v0.7.4."
     }
   ]
 }

@@ -511,11 +511,12 @@ try {
     elements.get('install-cmd').textContent,
     `docker pull ghcr.io/rowanellis-113/workerlet:${stableTag}`,
   );
+  const expectedContextTag = runtime.version === stableVer ? tag : stableTag;
   assert.ok(
     elements
       .get('release-context')
       .innerHTML.includes(
-        `href="https://github.com/rowanellis-113/workerlet/releases/tag/${tag}">${tag}</a>`,
+        `href="https://github.com/rowanellis-113/workerlet/releases/tag/${expectedContextTag}">${expectedContextTag}</a>`,
       ),
   );
   assert.match(

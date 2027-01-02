@@ -1125,6 +1125,34 @@ jobs:
               --output-junit macos-junit.xml \
               -E '^worker_package_reproducibility$'
 
+      - name: Verify macOS sandbox tests had zero skips
+        run: |
+          set -euo pipefail
+          python3 - build-macos/macos-junit.xml <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          required = [
+              "worker_sandbox_enforcement",
+              "embedded_worker_strict_sandbox",
+              "worker_binding_sandbox_write",
+              "worker_binding_sandbox_read",
+              "worker_binding_sandbox_watch",
+              "worker_binding_sandbox_sqlite",
+              "worker_binding_sandbox_network",
+              "worker_binding_sandbox_wasi",
+              "worker_binding_sandbox_union",
+              "worker_binding_sandbox_setup_error",
+          ]
+          root = ET.parse(sys.argv[1]).getroot()
+          by_name = {tc.get("name"): tc for tc in root.iter("testcase")}
+          for name in required:
+              tc = by_name.get(name)
+              assert tc is not None, f"missing mandatory macOS sandbox test: {name}"
+              assert tc.get("status") == "run", f"sandbox test did not run: {name} ({tc.attrib})"
+              assert tc.find("skipped") is None, f"sandbox test skipped on macOS: {name}"
+              assert tc.find("failure") is None and tc.find("error") is None, f"sandbox test failed: {name}"
+          print(f"PASS: macOS sandbox 0-skip gate verified ({len(required)} tests)")
+          PY
+
       - name: Verify the native macOS workerd compatibility gate
         run: |
           set -euo pipefail
@@ -1519,6 +1547,36 @@ jobs:
             Get-Content $ctest_log -Tail 120
             exit $ctest_exit
           }
+
+      - name: Verify Windows sandbox tests had zero skips
+        shell: pwsh
+        run: |
+          $junit_path = Join-Path (Resolve-Path build-windows).Path 'windows-junit.xml'
+          @'
+          import sys, xml.etree.ElementTree as ET
+          required = [
+              "worker_sandbox_enforcement",
+              "embedded_worker_strict_sandbox",
+              "worker_binding_sandbox_write",
+              "worker_binding_sandbox_read",
+              "worker_binding_sandbox_watch",
+              "worker_binding_sandbox_sqlite",
+              "worker_binding_sandbox_network",
+              "worker_binding_sandbox_wasi",
+              "worker_binding_sandbox_union",
+              "worker_binding_sandbox_setup_error",
+          ]
+          root = ET.parse(sys.argv[1]).getroot()
+          by_name = {tc.get("name"): tc for tc in root.iter("testcase")}
+          for name in required:
+              tc = by_name.get(name)
+              assert tc is not None, f"missing mandatory Windows sandbox test: {name}"
+              assert tc.get("status") == "run", f"sandbox test did not run: {name} ({tc.attrib})"
+              assert tc.find("skipped") is None, f"sandbox test skipped on Windows: {name}"
+              assert tc.find("failure") is None and tc.find("error") is None, f"sandbox test failed: {name}"
+          print(f"PASS: Windows sandbox 0-skip gate verified ({len(required)} tests)")
+          '@ | python - $junit_path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify the native Windows workerd compatibility gate
         shell: pwsh

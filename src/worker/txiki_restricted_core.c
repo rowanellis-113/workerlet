@@ -268,15 +268,59 @@ static JSValue workerlet_is_immutable_array_buffer(JSContext* ctx, JSValueConst 
     return JS_NewBool(ctx, JS_IsImmutableArrayBuffer(argv[0]) == 1);
 }
 
+static JSValue workerlet_is_non_detachable_array_buffer(JSContext* ctx, JSValueConst this_val,
+                                                        int argc, JSValueConst* argv) {
+    (void)this_val;
+    (void)argc;
+    return JS_NewBool(ctx, JS_IsNonDetachableArrayBuffer(argv[0]) == 1);
+}
+
+static JSValue workerlet_is_length_tracking_array_buffer_view(JSContext* ctx, JSValueConst this_val,
+                                                              int argc, JSValueConst* argv) {
+    (void)this_val;
+    if (argc < 1) {
+        return JS_FALSE;
+    }
+    return JS_NewBool(ctx, JS_IsLengthTrackingArrayBufferView(argv[0]) == 1);
+}
+
+static JSValue workerlet_mark_non_detachable_array_buffer(JSContext* ctx, JSValueConst this_val,
+                                                          int argc, JSValueConst* argv) {
+    (void)this_val;
+    (void)argc;
+    if (JS_SetNonDetachableArrayBuffer(argv[0], true) != 0) {
+        return JS_ThrowTypeError(ctx, "Expected an ArrayBuffer");
+    }
+    return JS_UNDEFINED;
+}
+
 static JSValue workerlet_detach_array_buffer(JSContext* ctx, JSValueConst this_val, int argc,
                                              JSValueConst* argv) {
     (void)this_val;
     (void)argc;
-    /* A buffer pinned by an in-flight native request is marked immutable;
-     * JS_DetachArrayBuffer ignores that flag and would free memory the
-     * request still reads. */
+    /* A buffer pinned by an in-flight native request is marked immutable, and
+     * WebAssembly.Memory buffers are non-detachable per WebAssembly JS API. */
     if (JS_IsImmutableArrayBuffer(argv[0]) == 1) {
         return JS_ThrowTypeError(ctx, "Cannot transfer an immutable ArrayBuffer");
+    }
+    if (JS_IsNonDetachableArrayBuffer(argv[0]) == 1) {
+        return JS_ThrowTypeError(ctx, "ArrayBuffer is not detachable");
+    }
+    JS_DetachArrayBuffer(ctx, argv[0]);
+    return JS_UNDEFINED;
+}
+
+static JSValue workerlet_detach_wasm_memory_buffer(JSContext* ctx, JSValueConst this_val, int argc,
+                                                   JSValueConst* argv) {
+    (void)this_val;
+    (void)argc;
+    /* Internal helper for WebAssembly.Memory bindMemory/grow on standalone
+     * JS-owned buffers: never detach immutable or external WAMR-owned buffers. */
+    if (JS_IsImmutableArrayBuffer(argv[0]) == 1) {
+        return JS_ThrowTypeError(ctx, "Cannot detach an immutable ArrayBuffer");
+    }
+    if (JS_IsExternalArrayBuffer(argv[0]) == 1) {
+        return JS_ThrowTypeError(ctx, "Cannot detach an external ArrayBuffer");
     }
     JS_DetachArrayBuffer(ctx, argv[0]);
     return JS_UNDEFINED;
@@ -428,7 +472,13 @@ void tjs__mod_sys_init(JSContext* ctx, JSValue ns) {
         TJS_CFUNC_DEF("objectClass", 1, workerlet_object_class),
         TJS_CFUNC_DEF("isArrayBuffer", 1, workerlet_is_array_buffer),
         TJS_CFUNC_DEF("isImmutableArrayBuffer", 1, workerlet_is_immutable_array_buffer),
+        TJS_CFUNC_DEF("isNonDetachableArrayBuffer", 1, workerlet_is_non_detachable_array_buffer),
+        TJS_CFUNC_DEF("isLengthTrackingArrayBufferView", 1,
+                      workerlet_is_length_tracking_array_buffer_view),
+        TJS_CFUNC_DEF("markNonDetachableArrayBuffer", 1,
+                      workerlet_mark_non_detachable_array_buffer),
         TJS_CFUNC_DEF("detachArrayBuffer", 1, workerlet_detach_array_buffer),
+        TJS_CFUNC_DEF("detachWasmMemoryBuffer", 1, workerlet_detach_wasm_memory_buffer),
         TJS_CFUNC_DEF("legacyDecode", 3, workerlet_legacy_decode),
     };
     JS_SetPropertyFunctionList(ctx, ns, functions, countof(functions));

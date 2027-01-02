@@ -1,8 +1,12 @@
 #include "worker/sandbox.h"
+#include "worker/worker_runtime.h"
 #include "workerlet/runtime.h"
+#include "workerlet/worker_embed.h"
+#include "common/protocol.h"
 #include "win32_sandbox_test_helpers.h"
 
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +28,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -42,6 +47,7 @@
 
 #if defined(_WIN32)
 #include "common/sandbox_win32_token.h"
+#include <afunix.h>
 #include <bcrypt.h>
 #endif
 
@@ -74,6 +80,272 @@ void require(bool condition, const char* message) {
         fail(message);
     }
 }
+
+#if defined(__APPLE__) || defined(_WIN32)
+struct FsPolicyRuleSpec {
+    workerlet_permission_action action;
+    uint32_t rule_id;
+    std::string resource;
+};
+
+void append_proto_str16(std::vector<uint8_t>* out, const std::string& s) {
+    workerlet::protocol::append_u16(out, static_cast<uint16_t>(s.size()));
+    out->insert(out->end(), s.begin(), s.end());
+}
+
+void append_proto_str32(std::vector<uint8_t>* out, const std::string& s) {
+    workerlet::protocol::append_u32(out, static_cast<uint32_t>(s.size()));
+    out->insert(out->end(), s.begin(), s.end());
+}
+
+void send_proto_frame(int fd, const workerlet::protocol::Frame& frame) {
+    std::vector<uint8_t> wire;
+    require(workerlet::protocol::encode(frame, &wire), "encode sandbox fs probe frame");
+    size_t offset = 0;
+    while (offset < wire.size()) {
+        const ssize_t n =
+            workerlet::win32::send_fd(fd, wire.data() + offset, wire.size() - offset, 0);
+        require(n > 0, "send sandbox fs probe frame");
+        offset += static_cast<size_t>(n);
+    }
+}
+
+bool read_proto_frame(int fd, workerlet::protocol::Parser* parser,
+                      workerlet::protocol::Frame* frame, int timeout_ms) {
+    const std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    for (;;) {
+        const workerlet::protocol::ParseResult parsed = parser->next(frame);
+        if (parsed == workerlet::protocol::kParseFrame) {
+            return true;
+        }
+        if (parsed == workerlet::protocol::kParseError) {
+            fail("sandbox fs probe protocol parse error");
+        }
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            fail("timed out waiting for sandbox fs probe frame");
+        }
+        const int remaining = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        workerlet_pollfd pfd = {};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        const int prc = workerlet::win32::workerlet_poll(&pfd, 1, remaining > 0 ? remaining : 1);
+        if (prc < 0 && errno == EINTR) {
+            continue;
+        }
+        if (prc < 0) {
+            fail("poll failed in sandbox fs probe");
+        }
+        if (prc == 0) {
+            continue;
+        }
+        uint8_t buf[4096];
+        const ssize_t n = workerlet::win32::read_fd(fd, buf, sizeof(buf));
+        if (n == 0) {
+            return false;
+        }
+        require(n > 0, "read failed in sandbox fs probe");
+        require(parser->append(buf, static_cast<size_t>(n)), "append sandbox fs probe frame");
+    }
+}
+
+workerlet::protocol::Frame make_fs_strict_hello(const std::vector<FsPolicyRuleSpec>& rules) {
+    workerlet::protocol::Frame hello;
+    hello.type = workerlet::protocol::kHello;
+    hello.flags = 0;
+    hello.request_id = 0;
+    workerlet::protocol::append_u32(&hello.payload, WORKERLET_ABI_VERSION);
+    workerlet::protocol::append_u64(&hello.payload, 64u * 1024u * 1024u);
+    workerlet::protocol::append_u64(&hello.payload, 0);
+    workerlet::protocol::append_u32(&hello.payload, 64);
+    workerlet::protocol::append_u64(&hello.payload, 5000);
+    workerlet::protocol::append_u32(&hello.payload, 1024u * 1024u);
+    workerlet::protocol::append_u32(&hello.payload, 4);
+    workerlet::protocol::append_u32(&hello.payload, 64u * 1024u);
+    workerlet::protocol::append_u32(&hello.payload, 64u * 1024u);
+    workerlet::protocol::append_u32(&hello.payload, 4u * 1024u * 1024u);
+    hello.payload.push_back(1); // strict_sandbox = true
+    workerlet::protocol::append_u32(&hello.payload,
+                                    workerlet::platform_strict_base_features(false));
+    workerlet::protocol::append_u32(&hello.payload, 0); // preinstalled_sandbox_features
+    workerlet::protocol::append_u16(&hello.payload, 0); // tls_ca_bundle_path
+    workerlet::protocol::append_u64(&hello.payload, 0); // max_fetch_request_body_bytes
+    workerlet::protocol::append_u64(&hello.payload, 0); // max_fetch_response_body_bytes
+    workerlet::protocol::append_u32(&hello.payload, WORKERLET_EGRESS_DENY);
+    workerlet::protocol::append_u32(&hello.payload, 0); // legacy egress rules
+    hello.payload.push_back(0);                         // legacy_egress_configured
+    // Capability policy v1 with workerlet:fs allowed and explicit read rules.
+    workerlet::protocol::append_u32(&hello.payload, WORKERLET_CAPABILITY_POLICY_VERSION);
+    append_proto_str16(&hello.payload, "sandbox-fs-regression");
+    workerlet::protocol::append_u16(&hello.payload, 1); // allowed_module_count
+    append_proto_str16(&hello.payload, "workerlet:fs");
+    workerlet::protocol::append_u16(&hello.payload, static_cast<uint16_t>(rules.size()));
+    for (size_t i = 0; i < rules.size(); ++i) {
+        workerlet::protocol::append_u32(&hello.payload, static_cast<uint32_t>(rules[i].action));
+        workerlet::protocol::append_u32(&hello.payload,
+                                        static_cast<uint32_t>(WORKERLET_PERMISSION_READ));
+        workerlet::protocol::append_u32(&hello.payload, rules[i].rule_id);
+        append_proto_str16(&hello.payload, rules[i].resource);
+    }
+    workerlet::protocol::append_u32(&hello.payload, WORKERLET_EGRESS_DENY);
+    workerlet::protocol::append_u32(&hello.payload, 0); // net rules
+    workerlet::protocol::append_u16(&hello.payload, 0); // env entries
+    workerlet::protocol::append_u32(&hello.payload, 0); // capabilities
+    workerlet::protocol::append_u32(&hello.payload, 0); // reserved
+    return hello;
+}
+
+std::string run_strict_fs_worker_probe(const std::vector<FsPolicyRuleSpec>& rules,
+                                       const std::string& js_bundle) {
+    int fds[2] = {-1, -1};
+    require(workerlet::win32::create_socket_pair(fds, true),
+            "create_socket_pair for strict fs probe");
+#if defined(_WIN32)
+    std::wstring self_exe;
+    require(workerlet::win32::current_module_path_w(&self_exe),
+            "current_module_path_w for strict fs probe");
+    const HANDLE child_ipc = reinterpret_cast<HANDLE>(_get_osfhandle(fds[1]));
+    require(child_ipc != NULL && child_ipc != INVALID_HANDLE_VALUE,
+            "extract child IPC handle for strict fs probe");
+    std::wstring cmd;
+    workerlet::win32::append_windows_quoted_arg_w(&cmd, self_exe);
+    cmd += L" --ipc-fd ";
+    cmd += std::to_wstring(static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(child_ipc)));
+    cmd += L" --close-stdio";
+    std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
+    cmd_buf.push_back(L'\0');
+
+    std::vector<wchar_t> env_block;
+    require(workerlet::win32::build_system_root_env_block_w(&env_block),
+            "build_system_root_env_block_w for strict fs probe");
+
+    STARTUPINFOEXW si;
+    std::memset(&si, 0, sizeof(si));
+    si.StartupInfo.cb = sizeof(si);
+    SIZE_T attr_size = 0;
+    (void)InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
+    si.lpAttributeList =
+        reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(), 0, attr_size));
+    HANDLE inherited[1] = {child_ipc};
+    require(si.lpAttributeList != NULL &&
+                InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attr_size) != FALSE &&
+                UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                          inherited, sizeof(inherited), NULL, NULL) != FALSE,
+            "setup handle list for strict fs probe");
+
+    workerlet::win32_sandbox::StrictTokenOptions tok_opts;
+    tok_opts.keep_current_user = true;
+    HANDLE primary = NULL;
+    HANDLE outer_job = NULL;
+    std::string win_err;
+    require(workerlet::win32_sandbox::create_strict_primary_token(tok_opts, &primary, &win_err),
+            "create_strict_primary_token for strict fs probe");
+    require(workerlet::win32_sandbox::create_strict_job_object(256ULL * 1024ULL * 1024ULL, true,
+                                                               &outer_job, &win_err),
+            "create_strict_job_object for strict fs probe");
+
+    PROCESS_INFORMATION pi;
+    std::memset(&pi, 0, sizeof(pi));
+    const BOOL created =
+        CreateProcessAsUserW(primary, self_exe.c_str(), &cmd_buf[0], NULL, NULL, TRUE,
+                             EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT |
+                                 DETACHED_PROCESS | CREATE_SUSPENDED,
+                             &env_block[0], NULL, &si.StartupInfo, &pi);
+    CloseHandle(primary);
+    DeleteProcThreadAttributeList(si.lpAttributeList);
+    HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
+    _close(fds[1]);
+    require(created != FALSE, "CreateProcessAsUserW for strict fs probe");
+    require(AssignProcessToJobObject(outer_job, pi.hProcess) != FALSE,
+            "AssignProcessToJobObject for strict fs probe");
+    require(ResumeThread(pi.hThread) != static_cast<DWORD>(-1), "ResumeThread for strict fs probe");
+    CloseHandle(pi.hThread);
+#else
+    const pid_t pid = fork();
+    require(pid >= 0, "fork for strict fs probe");
+    if (pid == 0) {
+        close(fds[0]);
+        char fd_arg[32];
+        std::snprintf(fd_arg, sizeof(fd_arg), "%d", fds[1]);
+        char arg0[] = "test-sandbox";
+        char arg1[] = "--ipc-fd";
+        char* child_argv[] = {arg0, arg1, fd_arg, NULL};
+        _exit(workerlet_worker_main(3, child_argv, NULL));
+    }
+    close(fds[1]);
+#endif
+
+    const int parent_fd = fds[0];
+    send_proto_frame(parent_fd, make_fs_strict_hello(rules));
+    workerlet::protocol::Frame load;
+    load.type = workerlet::protocol::kLoadBundle;
+    load.flags = workerlet::protocol::kFlagStart | workerlet::protocol::kFlagEnd;
+    load.request_id = 0;
+    load.payload.assign(js_bundle.begin(), js_bundle.end());
+    send_proto_frame(parent_fd, load);
+
+    workerlet::protocol::Parser parser;
+    workerlet::protocol::Frame frame;
+    bool ready = false;
+    for (int i = 0; i < 32; ++i) {
+        require(read_proto_frame(parent_fd, &parser, &frame, 10000),
+                "strict fs probe worker closed before READY");
+        if (frame.type == workerlet::protocol::kReady) {
+            ready = true;
+            break;
+        }
+        if (frame.type == workerlet::protocol::kError) {
+            const std::string msg(reinterpret_cast<const char*>(frame.payload.data()),
+                                  frame.payload.size());
+            fail("strict fs probe startup error: " + msg);
+        }
+    }
+    require(ready, "strict fs probe worker did not report READY");
+
+    workerlet::protocol::Frame req;
+    req.type = workerlet::protocol::kRequestHead;
+    req.flags = workerlet::protocol::kFlagRequestEnd;
+    req.request_id = 1;
+    append_proto_str16(&req.payload, "GET");
+    append_proto_str32(&req.payload, "https://sandbox-fs.test/");
+    workerlet::protocol::append_u16(&req.payload, 0);
+    send_proto_frame(parent_fd, req);
+
+    std::string body;
+    bool ended = false;
+    for (int i = 0; i < 64; ++i) {
+        require(read_proto_frame(parent_fd, &parser, &frame, 10000),
+                "strict fs probe response ended prematurely");
+        if (frame.type == workerlet::protocol::kError && frame.request_id == 1) {
+            const std::string msg(reinterpret_cast<const char*>(frame.payload.data()),
+                                  frame.payload.size());
+            fail("strict fs probe request error: " + msg);
+        }
+        if (frame.type == workerlet::protocol::kResponseBody && frame.request_id == 1) {
+            body.append(reinterpret_cast<const char*>(frame.payload.data()), frame.payload.size());
+        }
+        if (frame.type == workerlet::protocol::kResponseEnd && frame.request_id == 1) {
+            ended = true;
+            break;
+        }
+    }
+    require(ended, "strict fs probe request never ended");
+
+#if defined(_WIN32)
+    _close(parent_fd);
+    WaitForSingleObject(pi.hProcess, 10000);
+    CloseHandle(pi.hProcess);
+    CloseHandle(outer_job);
+#else
+    close(parent_fd);
+    int st = 0;
+    waitpid(pid, &st, 0);
+#endif
+    return body;
+}
+#endif
 
 #if defined(_WIN32)
 std::wstring to_win32_wide_path(const std::string& utf8) {
@@ -1281,6 +1553,9 @@ int binding_probe_listener_port = 0;
 } // namespace
 
 int main(int argc, char** argv) {
+    if (workerlet_is_worker_cli(argc, argv)) {
+        return workerlet_worker_cli_main(argc, argv);
+    }
 #if defined(__linux__)
 #if defined(WORKERLET_SANITIZER_SANDBOX)
     std::cout << "Sandbox probe profile: sanitizer (not production)" << std::endl;
@@ -2097,6 +2372,22 @@ int main(int argc, char** argv) {
             "getsockname loopback listener");
     const uint16_t listen_port = ntohs(laddr.sin_port);
 
+    // Host AF_UNIX listener for strict-sandbox AF_UNIX connect denial checks (WL-TC-P1-4).
+    const std::string darwin_unix_sock =
+        "/tmp/wl-sb-unix-" + std::to_string(static_cast<long long>(getpid())) + ".sock";
+    unlink(darwin_unix_sock.c_str());
+    const int unix_listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    require(unix_listener >= 0, "create darwin AF_UNIX listener");
+    struct sockaddr_un unix_laddr = {};
+    unix_laddr.sun_family = AF_UNIX;
+    require(darwin_unix_sock.size() < sizeof(unix_laddr.sun_path),
+            "darwin AF_UNIX socket path fits sockaddr_un");
+    std::memcpy(unix_laddr.sun_path, darwin_unix_sock.c_str(), darwin_unix_sock.size() + 1);
+    require(bind(unix_listener, reinterpret_cast<struct sockaddr*>(&unix_laddr),
+                 sizeof(unix_laddr)) == 0,
+            "bind darwin AF_UNIX listener");
+    require(listen(unix_listener, 4) == 0, "listen darwin AF_UNIX listener");
+
     // 1. Serving strict sandbox (zero network, RO file, RW dir):
     {
         int sv[2] = {-1, -1};
@@ -2106,6 +2397,7 @@ int main(int argc, char** argv) {
         if (pid == 0) {
             close(sv[0]);
             close(listener);
+            close(unix_listener);
             workerlet::SandboxConfig cfg;
             cfg.strict = true;
             cfg.allow_network_client = false;
@@ -2221,6 +2513,21 @@ int main(int argc, char** argv) {
                     _exit(21);
                 }
             }
+            // AF_UNIX connect to host socket denied under Seatbelt (WL-TC-P1-4).
+            const int us = socket(AF_UNIX, SOCK_STREAM, 0);
+            if (us >= 0) {
+                struct sockaddr_un uaddr = {};
+                uaddr.sun_family = AF_UNIX;
+                std::memcpy(uaddr.sun_path, darwin_unix_sock.c_str(), darwin_unix_sock.size() + 1);
+                errno = 0;
+                const int urc =
+                    connect(us, reinterpret_cast<struct sockaddr*>(&uaddr), sizeof(uaddr));
+                const int uerr = errno;
+                close(us);
+                if (urc == 0 || (uerr != EPERM && uerr != EACCES)) {
+                    _exit(22);
+                }
+            }
             _exit(0);
         }
         close(sv[1]);
@@ -2242,6 +2549,7 @@ int main(int argc, char** argv) {
         require(pid >= 0, "fork darwin net probe");
         if (pid == 0) {
             close(listener);
+            close(unix_listener);
             workerlet::SandboxConfig cfg;
             cfg.strict = true;
             cfg.allow_network_client = true;
@@ -2287,6 +2595,21 @@ int main(int argc, char** argv) {
                     _exit(34);
                 }
             }
+            // Arbitrary host AF_UNIX connect STILL denied even with allow_network_client == true.
+            const int us = socket(AF_UNIX, SOCK_STREAM, 0);
+            if (us >= 0) {
+                struct sockaddr_un uaddr = {};
+                uaddr.sun_family = AF_UNIX;
+                std::memcpy(uaddr.sun_path, darwin_unix_sock.c_str(), darwin_unix_sock.size() + 1);
+                errno = 0;
+                const int urc =
+                    connect(us, reinterpret_cast<struct sockaddr*>(&uaddr), sizeof(uaddr));
+                const int uerr = errno;
+                close(us);
+                if (urc == 0 || (uerr != EPERM && uerr != EACCES)) {
+                    _exit(35);
+                }
+            }
             _exit(0);
         }
         int st = 0;
@@ -2304,6 +2627,7 @@ int main(int argc, char** argv) {
         require(pid >= 0, "fork darwin compile probe");
         if (pid == 0) {
             close(listener);
+            close(unix_listener);
             std::string err;
             if (!workerlet::apply_compile_sandbox(true, &err)) {
                 std::cerr << "darwin apply_compile_sandbox failed: " << err << std::endl;
@@ -2337,6 +2661,7 @@ int main(int argc, char** argv) {
         require(pid >= 0, "fork darwin inspector probe");
         if (pid == 0) {
             close(listener);
+            close(unix_listener);
             workerlet::SandboxConfig cfg;
             cfg.strict = true;
             cfg.inspector_enabled = true;
@@ -2372,11 +2697,73 @@ int main(int argc, char** argv) {
         }
     }
 
+    close(unix_listener);
+    unlink(darwin_unix_sock.c_str());
     close(listener);
     unlink(allowed_file);
     unlink(denied_file);
     unlink(sqlite_file);
     rmdir(rw_dir);
+
+    // 5. macOS workerlet:fs /tmp <-> /private/tmp canonicalization & cross-alias DENY (WL-WM-P1-2):
+    {
+        const std::string alias_dir =
+            "/tmp/wl-darwin-fs-" + std::to_string(static_cast<long long>(getpid()));
+        const std::string private_dir = "/private" + alias_dir;
+        workerlet_sandbox_test::remove_test_tree(private_dir);
+        require(mkdir(alias_dir.c_str(), 0700) == 0, "create darwin /tmp fs probe dir");
+        require(mkdir((alias_dir + "/secret").c_str(), 0700) == 0,
+                "create darwin /tmp fs secret subdir");
+        write_darwin_file(alias_dir + "/hello.txt", "hello-darwin");
+        write_darwin_file(alias_dir + "/secret/token.txt", "top-secret");
+
+        const std::string fs_probe_js =
+            "import { fs } from 'workerlet:fs';\n"
+            "const aliasDir = '" +
+            alias_dir +
+            "';\n"
+            "const privateDir = '" +
+            private_dir +
+            "';\n"
+            "export default { fetch() {\n"
+            "  const readAlias = fs.readText(aliasDir + '/hello.txt');\n"
+            "  const readPrivate = fs.readText(privateDir + '/hello.txt');\n"
+            "  const statDirAlias = fs.stat(aliasDir);\n"
+            "  const statFileAlias = fs.stat(aliasDir + '/hello.txt');\n"
+            "  let denyAlias = false;\n"
+            "  try { fs.readText(aliasDir + '/secret/token.txt'); }\n"
+            "  catch (e) { denyAlias = String(e).includes('filesystem access denied'); }\n"
+            "  let denyPrivate = false;\n"
+            "  try { fs.readText(privateDir + '/secret/token.txt'); }\n"
+            "  catch (e) { denyPrivate = String(e).includes('filesystem access denied'); }\n"
+            "  return new Response([\n"
+            "    readAlias === 'hello-darwin',\n"
+            "    readPrivate === 'hello-darwin',\n"
+            "    statDirAlias.type === 'directory',\n"
+            "    statFileAlias.type === 'file' && statFileAlias.size === 12,\n"
+            "    denyAlias,\n"
+            "    denyPrivate\n"
+            "  ].join('|'));\n"
+            "} };\n";
+
+        const std::string res_alias_allow =
+            run_strict_fs_worker_probe({{WORKERLET_PERMISSION_ALLOW, 1, alias_dir},
+                                        {WORKERLET_PERMISSION_DENY, 2, private_dir + "/secret"}},
+                                       fs_probe_js);
+        if (res_alias_allow != "true|true|true|true|true|true") {
+            workerlet_sandbox_test::remove_test_tree(private_dir);
+            fail("darwin /tmp allow + /private/tmp deny failed: " + res_alias_allow);
+        }
+
+        const std::string res_private_allow =
+            run_strict_fs_worker_probe({{WORKERLET_PERMISSION_ALLOW, 1, private_dir},
+                                        {WORKERLET_PERMISSION_DENY, 2, alias_dir + "/secret"}},
+                                       fs_probe_js);
+        workerlet_sandbox_test::remove_test_tree(private_dir);
+        if (res_private_allow != "true|true|true|true|true|true") {
+            fail("darwin /private/tmp allow + /tmp deny failed: " + res_private_allow);
+        }
+    }
 #elif defined(_WIN32)
     if (argc == 2 && std::string(argv[1]) == "--namespaces") {
         return 77;
@@ -2583,8 +2970,9 @@ int main(int argc, char** argv) {
 #endif
         return 0;
     }
-    if (argc == 3 && std::string(argv[1]) == "--win32-child") {
+    if (argc == 4 && std::string(argv[1]) == "--win32-child") {
         const std::string secret_path = argv[2];
+        const std::string unix_sock_path = argv[3];
         workerlet::SandboxConfig cfg;
         cfg.strict = true;
         cfg.address_space_limit = 256ULL * 1024ULL * 1024ULL;
@@ -2656,6 +3044,31 @@ int main(int argc, char** argv) {
             CloseHandle(cpi.hProcess);
             return 19;
         }
+        // Verify strict sandbox (Restricted Token + Low-IL) cannot connect to a
+        // host AF_UNIX socket protected by owner-only DACL (WL-TC-P1-4).
+        if (!workerlet::win32::ensure_winsock()) {
+            return 20;
+        }
+        const SOCKET us = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (us != INVALID_SOCKET) {
+            SOCKADDR_UN uaddr = {};
+            uaddr.sun_family = AF_UNIX;
+            if (unix_sock_path.size() >= sizeof(uaddr.sun_path)) {
+                closesocket(us);
+                return 21;
+            }
+            std::memcpy(uaddr.sun_path, unix_sock_path.c_str(), unix_sock_path.size() + 1);
+            const int urc = connect(us, reinterpret_cast<struct sockaddr*>(&uaddr), sizeof(uaddr));
+            const int wsa_err = WSAGetLastError();
+            closesocket(us);
+            if (urc == 0) {
+                return 22;
+            }
+            if (wsa_err != WSAEACCES && wsa_err != WSAECONNREFUSED) {
+                std::cerr << "win32 AF_UNIX connect unexpected wsa_err=" << wsa_err << std::endl;
+                return 23;
+            }
+        }
         return 0;
     }
     if (argc != 1) {
@@ -2674,6 +3087,22 @@ int main(int argc, char** argv) {
         require(WriteFile(f, "secret", 6, &w, NULL) && w == 6, "write secret fixture");
         CloseHandle(f);
     }
+    require(workerlet::win32::ensure_winsock(), "ensure_winsock for win32 AF_UNIX probe");
+    const std::string unix_sock_path =
+        std::string(up) + "\\wl_sb_" + std::to_string(GetCurrentProcessId()) + ".sock";
+    DeleteFileA(unix_sock_path.c_str());
+    const SOCKET unix_listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    require(unix_listener != INVALID_SOCKET, "create win32 AF_UNIX listener");
+    {
+        SOCKADDR_UN uaddr = {};
+        uaddr.sun_family = AF_UNIX;
+        require(unix_sock_path.size() < sizeof(uaddr.sun_path),
+                "win32 AF_UNIX socket path fits SOCKADDR_UN");
+        std::memcpy(uaddr.sun_path, unix_sock_path.c_str(), unix_sock_path.size() + 1);
+        require(bind(unix_listener, reinterpret_cast<struct sockaddr*>(&uaddr), sizeof(uaddr)) == 0,
+                "bind win32 AF_UNIX listener");
+        require(listen(unix_listener, 4) == 0, "listen win32 AF_UNIX listener");
+    }
     char self_exe[MAX_PATH] = {};
     require(GetModuleFileNameA(NULL, self_exe, MAX_PATH) > 0, "GetModuleFileNameA");
     workerlet::win32_sandbox::StrictTokenOptions tok_opts;
@@ -2691,7 +3120,8 @@ int main(int argc, char** argv) {
     HANDLE err_rd = NULL, err_wr = NULL;
     require(CreatePipe(&err_rd, &err_wr, &psa, 0) != FALSE, "CreatePipe");
     SetHandleInformation(err_rd, HANDLE_FLAG_INHERIT, 0);
-    std::string cmd = std::string("\"") + self_exe + "\" --win32-child \"" + secret_path + "\"";
+    std::string cmd = std::string("\"") + self_exe + "\" --win32-child \"" + secret_path + "\" \"" +
+                      unix_sock_path + "\"";
     STARTUPINFOA si;
     std::memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
@@ -2744,9 +3174,159 @@ int main(int argc, char** argv) {
                 "path_requires_current_user_read must fail closed for nonexistent path");
     }
     DeleteFileA(secret_path.c_str());
+    closesocket(unix_listener);
+    DeleteFileA(unix_sock_path.c_str());
     if (ec != 0) {
         fail(std::string("win32 sandbox probe failed with code ") + std::to_string(ec) +
              (child_err.empty() ? "" : (": " + child_err)));
+    }
+    // Windows workerlet:fs directory stat, NTFS 8.3 short-name DENY, and ADS/trailing
+    // space/dot validation regressions (WL-WM-P1-1 & WL-WM-P2-3).
+    {
+        const std::string fs_dir = workerlet_sandbox_test::make_unique_test_dir("workerlet-win-fs");
+        require(!fs_dir.empty(), "create win32 fs regression dir");
+        const std::string sub_dir = fs_dir + "/sub";
+        const std::string secret_dir = fs_dir + "/secret-directory";
+        require(workerlet_sandbox_test::make_test_subdir(sub_dir) &&
+                    workerlet_sandbox_test::make_test_subdir(secret_dir),
+                "create win32 fs regression subdirs");
+        write_test_file_bytes(fs_dir + "/hello.txt", "hello-win");
+        write_test_file_bytes(sub_dir + "/nested.txt", "nested");
+        write_test_file_bytes(secret_dir + "/api.key", "top-secret-key");
+
+        std::string short_leaf_name;
+        std::string short_secret_dir;
+        const std::wstring secret_dir_w = to_win32_wide_path(secret_dir);
+        const DWORD short_needed = GetShortPathNameW(secret_dir_w.c_str(), NULL, 0);
+        if (short_needed > 0) {
+            std::wstring short_w(static_cast<size_t>(short_needed), L'\0');
+            const DWORD short_written =
+                GetShortPathNameW(secret_dir_w.c_str(), &short_w[0], short_needed);
+            if (short_written > 0 && short_written < short_needed) {
+                short_w.resize(static_cast<size_t>(short_written));
+                const size_t last_sep = short_w.find_last_of(L"\\/");
+                const std::wstring short_leaf_w =
+                    (last_sep == std::wstring::npos) ? short_w : short_w.substr(last_sep + 1);
+                std::string short_leaf;
+                if (workerlet::win32::wide_to_utf8(short_leaf_w, &short_leaf) &&
+                    !short_leaf.empty() && short_leaf != "secret-directory") {
+                    // Combine the long granted parent with ONLY the 8.3 short
+                    // leaf name so lexical policy matches ALLOW fs_dir and
+                    // GetFinalPathNameByHandleW re-verification is what blocks it.
+                    short_leaf_name = short_leaf;
+                    short_secret_dir = fs_dir + "/" + short_leaf;
+                }
+            }
+        }
+
+        const std::string fs_probe_js =
+            "import { fs } from 'workerlet:fs';\n"
+            "const root = '" +
+            fs_dir +
+            "';\n"
+            "const shortSecretDir = '" +
+            short_secret_dir +
+            "';\n"
+            "export default { fetch() {\n"
+            "  const rootStat = fs.stat(root);\n"
+            "  const subStat = fs.stat(root + '/sub');\n"
+            "  const fileStat = fs.stat(root + '/hello.txt');\n"
+            "  const text = fs.readText(root + '/hello.txt');\n"
+            "  let denyDir = false;\n"
+            "  try { fs.stat(root + '/secret-directory'); }\n"
+            "  catch (e) { denyDir = String(e).includes('filesystem access denied'); }\n"
+            "  let denyFile = false;\n"
+            "  try { fs.readText(root + '/secret-directory/api.key'); }\n"
+            "  catch (e) { denyFile = String(e).includes('filesystem access denied'); }\n"
+            "  let denyShort = true;\n"
+            "  if (shortSecretDir.length > 0) {\n"
+            "    let shortStatBlocked = false;\n"
+            "    try { fs.stat(shortSecretDir); } catch (_) { shortStatBlocked = true; }\n"
+            "    let shortReadBlocked = false;\n"
+            "    try { fs.readText(shortSecretDir + '/api.key'); } catch (_) { shortReadBlocked = true; }\n"
+            "    let shortListBlocked = false;\n"
+            "    try { fs.list(shortSecretDir); } catch (_) { shortListBlocked = true; }\n"
+            "    denyShort = shortStatBlocked && shortReadBlocked && shortListBlocked;\n"
+            "  }\n"
+            "  let adsRejected = false;\n"
+            "  try { fs.readText(root + '/hello.txt:stream'); }\n"
+            "  catch (e) { adsRejected = String(e).includes('invalid filesystem path'); }\n"
+            "  let spaceRejected = false;\n"
+            "  try { fs.readText(root + '/hello.txt '); }\n"
+            "  catch (e) { spaceRejected = String(e).includes('invalid filesystem path'); }\n"
+            "  let dotRejected = false;\n"
+            "  try { fs.readText(root + '/hello.txt.'); }\n"
+            "  catch (e) { dotRejected = String(e).includes('invalid filesystem path'); }\n"
+            "  return new Response([\n"
+            "    rootStat.type === 'directory' && rootStat.size === 0,\n"
+            "    subStat.type === 'directory',\n"
+            "    fileStat.type === 'file' && fileStat.size === 9,\n"
+            "    text === 'hello-win',\n"
+            "    denyDir && denyFile && denyShort,\n"
+            "    adsRejected && spaceRejected && dotRejected\n"
+            "  ].join('|'));\n"
+            "} };\n";
+
+        const std::string fs_res = run_strict_fs_worker_probe(
+            {{WORKERLET_PERMISSION_ALLOW, 1, fs_dir}, {WORKERLET_PERMISSION_DENY, 2, secret_dir}},
+            fs_probe_js);
+        if (fs_res != "true|true|true|true|true|true") {
+            workerlet_sandbox_test::remove_test_tree(fs_dir);
+            fail("win32 workerlet:fs directory stat / short-name / path check failed: " + fs_res);
+        }
+
+        // R3-P1-1: lowercase/mixed-case ALLOW rule must still succeed after
+        // GetFinalPathNameByHandleW returns canonical NTFS on-disk casing,
+        // while DENY (including 8.3 short-name bypass) remains blocked.
+        std::string mixed_fs_dir = fs_dir;
+        for (size_t i = 3; i < mixed_fs_dir.size(); ++i) {
+            mixed_fs_dir[i] =
+                static_cast<char>(std::tolower(static_cast<unsigned char>(mixed_fs_dir[i])));
+        }
+        if (mixed_fs_dir == fs_dir) {
+            const size_t leaf_pos = mixed_fs_dir.rfind('/');
+            if (leaf_pos != std::string::npos && leaf_pos + 1 < mixed_fs_dir.size()) {
+                mixed_fs_dir[leaf_pos + 1] = static_cast<char>(
+                    std::toupper(static_cast<unsigned char>(mixed_fs_dir[leaf_pos + 1])));
+            }
+        }
+        const std::string mixed_short_secret_dir =
+            short_leaf_name.empty() ? std::string() : (mixed_fs_dir + "/" + short_leaf_name);
+        const std::string mixed_probe_js =
+            "import { fs } from 'workerlet:fs';\n"
+            "const root = '" +
+            mixed_fs_dir +
+            "';\n"
+            "const shortSecretDir = '" +
+            mixed_short_secret_dir +
+            "';\n"
+            "export default { fetch() {\n"
+            "  const rootStat = fs.stat(root);\n"
+            "  const text = fs.readText(root + '/hello.txt');\n"
+            "  let denyDir = false;\n"
+            "  try { fs.stat(root + '/secret-directory'); } catch (_) { denyDir = true; }\n"
+            "  let denyShort = true;\n"
+            "  if (shortSecretDir.length > 0) {\n"
+            "    let shortStatBlocked = false;\n"
+            "    try { fs.stat(shortSecretDir); } catch (_) { shortStatBlocked = true; }\n"
+            "    let shortReadBlocked = false;\n"
+            "    try { fs.readText(shortSecretDir + '/api.key'); } catch (_) { shortReadBlocked = true; }\n"
+            "    denyShort = shortStatBlocked && shortReadBlocked;\n"
+            "  }\n"
+            "  return new Response([\n"
+            "    rootStat.type === 'directory' && rootStat.size === 0,\n"
+            "    text === 'hello-win',\n"
+            "    denyDir && denyShort\n"
+            "  ].join('|'));\n"
+            "} };\n";
+        const std::string mixed_res =
+            run_strict_fs_worker_probe({{WORKERLET_PERMISSION_ALLOW, 1, mixed_fs_dir},
+                                        {WORKERLET_PERMISSION_DENY, 2, secret_dir}},
+                                       mixed_probe_js);
+        workerlet_sandbox_test::remove_test_tree(fs_dir);
+        if (mixed_res != "true|true|true") {
+            fail("win32 workerlet:fs mixed-case ALLOW / 8.3 DENY check failed: " + mixed_res);
+        }
     }
     // Negative control (NEW-P1-1): launching without CreateProcessAsUserA
     // restricted token must fail closed in apply_sandbox(strict=true).

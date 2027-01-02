@@ -15,7 +15,7 @@
 //       and tampering with bundle.bin causes replacement/scale-out spawn to fail
 //       closed on SHA-256 digest mismatch.
 
-#include "common/win32_compat.h"
+#include "host_win32_test_fs.h"
 #include "host/channel_ledger.h"
 #include "host/generation_pool.h"
 #include "host/host_config_model.h"
@@ -453,7 +453,10 @@ void run_scale_to_zero_burst_and_reclaim(const std::string& worker_path) {
     require(wait_for([&] { return pool->ready_workers() == 0 && ledger.elastic_used() == 0; },
                      std::chrono::milliseconds(5000)),
             "pool did not scale back to 0 within idleTimeout (probes kept it alive or leaked)");
-    require(idle_evictions.load() >= 1, "idle_timeout eviction callback never fired");
+    // The pool invokes on_eviction after releasing the worker slot and ledger
+    // capacity, so wait briefly for the callback thread to record the event.
+    require(wait_for([&] { return idle_evictions.load() >= 1; }, std::chrono::milliseconds(5000)),
+            "idle_timeout eviction callback never fired");
 
     // Re-wake after scaling back to 0, then verify scale back to 0 once more.
     const HttpResponse rewoke = do_http_get(port, "/@workerlet/elastic-app/");
@@ -979,16 +982,22 @@ void run_drain_during_worker_start(const std::string& worker_path) {
     ledger.release_elastic("peer");
 }
 
-#if defined(__linux__) || defined(__APPLE__)
 void run_cold_cycles_release_descriptors(const std::string& worker_path) {
-    const auto open_fds = [] {
-#if defined(__APPLE__)
+    const auto open_fds = []() -> std::ptrdiff_t {
+#if defined(_WIN32)
+        DWORD handle_count = 0;
+        require(GetProcessHandleCount(GetCurrentProcess(), &handle_count) != FALSE,
+                "GetProcessHandleCount failed");
+        return static_cast<std::ptrdiff_t>(handle_count);
+#elif defined(__APPLE__)
         const char* fd_dir = "/dev/fd";
-#else
-        const char* fd_dir = "/proc/self/fd";
-#endif
         return std::distance(std::filesystem::directory_iterator(fd_dir),
                              std::filesystem::directory_iterator());
+#else
+        const char* fd_dir = "/proc/self/fd";
+        return std::distance(std::filesystem::directory_iterator(fd_dir),
+                             std::filesystem::directory_iterator());
+#endif
     };
     auto opts = cold_pool_options();
     opts.factory = spawn_factory(worker_path, 5000, kBurstBundle);
@@ -1029,41 +1038,23 @@ void run_cold_cycles_release_descriptors(const std::string& worker_path) {
                     ": before=" + std::to_string(baseline) + " after=" + std::to_string(remaining));
     }
 }
-#endif
-
-#if !defined(_WIN32)
-std::string create_temp_dir(const char* prefix) {
-    std::string tmpl = std::string("/tmp/") + prefix + "-XXXXXX";
-    require(mkdtemp(&tmpl[0]) != nullptr, "cannot create temp directory");
-    return tmpl;
-}
-
-void write_text_file(const std::string& path, const std::string& content) {
-    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    require(fd >= 0, "cannot create file: " + path);
-    require(content.empty() ||
-                write(fd, content.data(), content.size()) == static_cast<ssize_t>(content.size()),
-            "cannot write file: " + path);
-    close(fd);
-}
-#endif
 
 void run_disk_backed_generation_tamper_fails(const std::string& worker_path) {
-#if defined(_WIN32)
-    (void)worker_path;
-    std::cout << "SKIP: disk_backed_generation_tamper_fails requires POSIX managed_host"
-              << std::endl;
-    std::exit(77);
-#else
-    const std::string apps_root = create_temp_dir("workerlet-elastic-apps");
-    const std::string state_root = create_temp_dir("workerlet-elastic-state");
-    require(mkdir((apps_root + "/coldapp").c_str(), 0700) == 0, "mkdir coldapp failed");
+    const std::string apps_root =
+        workerlet::test_fs::create_secure_temp_dir("workerlet-elastic-apps");
+    const std::string state_root =
+        workerlet::test_fs::create_secure_temp_dir("workerlet-elastic-state");
+    require(!apps_root.empty() && !state_root.empty(), "cannot create secure temp directories");
+    require(workerlet::test_fs::mkdir_owner_only(apps_root + "/coldapp"), "mkdir coldapp failed");
     const std::string v1 = apps_root + "/coldapp/v1";
-    require(mkdir(v1.c_str(), 0700) == 0, "mkdir v1 failed");
-    write_text_file(
-        v1 + "/workerlet.json",
-        R"json({"apiVersion":"workerlet/app-v4","entry":"bundle.mjs","pool":{"minReady":0,"maxWorkers":2,"idleTimeout":"60s"}})json");
-    write_text_file(v1 + "/bundle.mjs", kBurstBundle);
+    require(workerlet::test_fs::mkdir_owner_only(v1), "mkdir v1 failed");
+    require(
+        workerlet::test_fs::write_file_owner_only(
+            v1 + "/workerlet.json",
+            R"json({"apiVersion":"workerlet/app-v4","entry":"bundle.mjs","pool":{"minReady":0,"maxWorkers":2,"idleTimeout":"60s"}})json"),
+        "cannot write workerlet.json");
+    require(workerlet::test_fs::write_file_owner_only(v1 + "/bundle.mjs", kBurstBundle),
+            "cannot write bundle.mjs");
 
     workerlet::host::ManagedDir apps_dir;
     require(workerlet::host::ManagedDir::open_verified_root(apps_root, &apps_dir),
@@ -1109,8 +1100,9 @@ void run_disk_backed_generation_tamper_fails(const std::string& worker_path) {
     const std::string bundle_path =
         state_root + "/apps/coldapp/generations/" +
         workerlet::host::generation_storage_dir_name(deployed.generation_digest) + "/bundle.bin";
-    write_text_file(bundle_path,
-                    "export default { fetch() { return new Response('tampered'); } };");
+    require(workerlet::test_fs::write_file_owner_only(
+                bundle_path, "export default { fetch() { return new Response('tampered'); } };"),
+            "cannot tamper bundle.bin");
 
     workerlet_worker* spawned = nullptr;
     std::string factory_error;
@@ -1119,8 +1111,10 @@ void run_disk_backed_generation_tamper_fails(const std::string& worker_path) {
     require(factory_error.find("digest mismatch") != std::string::npos,
             "unexpected factory error for tampered bundle: " + factory_error);
 
+    apps_dir.reset();
+    workerlet::test_fs::remove_tree_best_effort(apps_root);
+    workerlet::test_fs::remove_tree_best_effort(state_root);
     std::cout << "PASS: disk_backed_generation_tamper_fails" << std::endl;
-#endif
 }
 
 void run_dispatch_lease_blocks_eviction(const std::string& worker_path) {
@@ -2023,12 +2017,10 @@ int main(int argc, char** argv) {
         run_ws_upgrade_pumps_parked_queue(worker_path);
         return 0;
     }
-#if defined(__linux__) || defined(__APPLE__)
     if (mode == "cold_cycles_release_descriptors") {
         run_cold_cycles_release_descriptors(worker_path);
         return 0;
     }
-#endif
     if (mode == "scale_to_zero_burst_and_reclaim") {
         run_scale_to_zero_burst_and_reclaim(worker_path);
         return 0;

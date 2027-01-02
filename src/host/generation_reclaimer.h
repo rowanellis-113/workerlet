@@ -6,7 +6,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
-#include <thread>
+#include "common/host_thread.h"
 
 namespace workerlet::host {
 // Completed pools must be joined and released away from their pump thread,
@@ -65,7 +65,7 @@ class GenerationReclaimer {
     std::deque<std::shared_ptr<GenerationPool>> pending_;
     bool stopping_ = false;
     std::once_flag stop_once_;
-    std::thread thread_;
+    workerlet::HostThread thread_;
 };
 } // namespace workerlet::host
 

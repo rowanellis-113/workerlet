@@ -767,8 +767,9 @@ inline ssize_t read_fd(int fd, void* buffer, size_t size) {
     return static_cast<ssize_t>(received);
 }
 
-// SO_REUSEADDR on a CRT fd (Windows takes the option value as a char
-// pointer; POSIX as an int pointer).
+// Exclusive listening bind on Windows (Winsock SO_REUSEADDR allows port
+// hijacking by unprivileged local processes and silences duplicate binds;
+// SO_EXCLUSIVEADDRUSE prevents both).
 inline int setsockopt_reuseaddr_fd(int fd) {
     if (!ensure_winsock()) {
         errno = EIO;
@@ -779,9 +780,9 @@ inline int setsockopt_reuseaddr_fd(int fd) {
         errno = EBADF;
         return -1;
     }
-    const int reuse = 1;
-    const int result = setsockopt(socket_handle, SOL_SOCKET, SO_REUSEADDR,
-                                  reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+    const BOOL exclusive = TRUE;
+    const int result = setsockopt(socket_handle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                                  reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
     if (result != 0) {
         map_winsock_errno();
     }
@@ -836,14 +837,38 @@ inline int setsockopt_recv_timeout_fd(int fd, unsigned timeout_ms) {
 namespace workerlet {
 namespace win32 {
 
-inline bool create_socket_pair(int fds[2], bool inherit_second = false) {
-    (void)inherit_second;
-    return socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0;
+inline void set_socket_nosigpipe(int fd) {
+#ifdef SO_NOSIGPIPE
+    if (fd >= 0) {
+        const int one = 1;
+        (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    }
+#else
+    (void)fd;
+#endif
 }
 
-inline int create_socket_fd(int family) { return socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0); }
+inline bool create_socket_pair(int fds[2], bool inherit_second = false) {
+    (void)inherit_second;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+        return false;
+    }
+    set_socket_nosigpipe(fds[0]);
+    set_socket_nosigpipe(fds[1]);
+    return true;
+}
 
-inline int create_tcp_socket_fd() { return socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0); }
+inline int create_socket_fd(int family) {
+    const int fd = socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    set_socket_nosigpipe(fd);
+    return fd;
+}
+
+inline int create_tcp_socket_fd() {
+    const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    set_socket_nosigpipe(fd);
+    return fd;
+}
 
 inline int connect_fd(int fd, const struct sockaddr* address, socklen_t address_size) {
     return connect(fd, address, address_size);
@@ -895,7 +920,11 @@ inline ssize_t send_fd(int fd, const void* data, size_t size, int flags) {
 
 inline ssize_t write_any_fd(int fd, const void* data, size_t size) { return write(fd, data, size); }
 
-inline int accept_fd(int listener) { return accept(listener, NULL, NULL); }
+inline int accept_fd(int listener) {
+    const int fd = accept(listener, NULL, NULL);
+    set_socket_nosigpipe(fd);
+    return fd;
+}
 
 inline int shutdown_fd(int fd) { return shutdown(fd, SHUT_RDWR); }
 

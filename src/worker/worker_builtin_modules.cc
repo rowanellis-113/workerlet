@@ -23,37 +23,82 @@ const size_t kFsFileLimit = 1024u * 1024u;
 const size_t kFsDirectoryEntryLimit = 1024u;
 
 #if defined(_WIN32)
+struct Win32StatInfo {
+    bool is_directory = false;
+    uint64_t size = 0;
+};
+
 std::string windows_fs_utf8(const std::wstring& wide) {
-    const int size =
-        WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (size <= 0) {
+    std::string utf8;
+    if (!workerlet::win32::wide_to_utf8(wide, &utf8)) {
         return {};
     }
-    std::string utf8(static_cast<std::size_t>(size - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, &utf8[0], size, nullptr, nullptr);
     return utf8;
 }
 
-// Opens a canonical Windows fs path without following any reparse point.
-// directory=true opens a directory handle, otherwise a read-only file
-// handle. On success the returned CRT fd owns the handle.
-int open_windows_read_path(const std::string& canonical_path, bool directory) {
+bool win32_normalized_final_path(HANDLE handle, std::string* out_path) {
+    if (!out_path || handle == NULL || handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    const DWORD needed =
+        GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (needed == 0) {
+        return false;
+    }
+    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+    const DWORD written =
+        GetFinalPathNameByHandleW(handle, &wide[0], needed, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (written == 0 || written >= needed) {
+        return false;
+    }
+    wide.resize(static_cast<std::size_t>(written));
+    // Reject UNC final paths and strip \\?\ DOS device prefix.
+    if (wide.compare(0, 8, L"\\\\?\\UNC\\") == 0) {
+        return false;
+    }
+    if (wide.compare(0, 4, L"\\\\?\\") == 0) {
+        wide.erase(0, 4);
+    }
+    std::string utf8;
+    if (!workerlet::win32::wide_to_utf8(wide, &utf8) || utf8.empty()) {
+        return false;
+    }
     std::string normalized;
-    if (!normalize_windows_fs_path(canonical_path, &normalized)) {
+    if (!normalize_windows_fs_path(utf8, &normalized)) {
+        return false;
+    }
+    *out_path = std::move(normalized);
+    return true;
+}
+
+// Walks a canonical Windows fs path without following any reparse point,
+// opens the leaf with the requested access/flags, and re-verifies the opened
+// handle's normalized final path (GetFinalPathNameByHandleW) against
+// CapabilityPolicy to defeat NTFS 8.3 short-name DENY bypasses.
+bool open_win32_handle_no_reparse(const std::string& canonical_path, DWORD leaf_access,
+                                  DWORD leaf_flags, const workerlet::CapabilityPolicy& policy,
+                                  HANDLE* out_handle) {
+    if (!out_handle) {
         errno = EINVAL;
-        return -1;
+        return false;
+    }
+    *out_handle = INVALID_HANDLE_VALUE;
+    std::string normalized;
+    if (!normalize_windows_fs_path(canonical_path, &normalized) ||
+        !workerlet::is_valid_policy_fs_path(normalized)) {
+        errno = EINVAL;
+        return false;
     }
     std::wstring wide;
-    if (!workerlet::win32::utf8_to_wide(normalized, &wide) || wide.empty()) {
+    if (!workerlet::win32::utf8_to_wide(normalized, &wide) || wide.size() < 3) {
         errno = EINVAL;
-        return -1;
+        return false;
     }
     for (wchar_t& character : wide) {
         if (character == L'/') {
             character = L'\\';
         }
     }
-    std::wstring current = wide.substr(0, 3);
     const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     const auto reject_reparse = [](HANDLE handle) -> bool {
         FILE_ATTRIBUTE_TAG_INFO attributes = {};
@@ -63,20 +108,25 @@ int open_windows_read_path(const std::string& canonical_path, bool directory) {
         }
         return (attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
     };
-    HANDLE dir_handle =
-        CreateFileW(current.c_str(), FILE_LIST_DIRECTORY, share, nullptr, OPEN_EXISTING,
-                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    const bool is_root_only = (wide.size() == 3);
+    const DWORD root_access = is_root_only ? leaf_access : FILE_READ_ATTRIBUTES;
+    const DWORD root_flags =
+        (is_root_only ? (leaf_flags | FILE_FLAG_BACKUP_SEMANTICS) : FILE_FLAG_BACKUP_SEMANTICS) |
+        FILE_FLAG_OPEN_REPARSE_POINT;
+    std::wstring current = wide.substr(0, 3);
+    HANDLE dir_handle = CreateFileW(current.c_str(), root_access, share, nullptr, OPEN_EXISTING,
+                                    root_flags, nullptr);
     if (dir_handle == INVALID_HANDLE_VALUE) {
-        errno = GetLastError() == ERROR_PATH_NOT_FOUND || GetLastError() == ERROR_FILE_NOT_FOUND
-                    ? ENOENT
-                    : EACCES;
-        return -1;
+        const DWORD saved = GetLastError();
+        errno = saved == ERROR_PATH_NOT_FOUND || saved == ERROR_FILE_NOT_FOUND ? ENOENT : EACCES;
+        return false;
     }
     if (reject_reparse(dir_handle)) {
         CloseHandle(dir_handle);
         errno = ELOOP;
-        return -1;
+        return false;
     }
+    HANDLE leaf_handle = dir_handle;
     std::size_t begin = 3;
     while (begin < wide.size()) {
         const std::size_t end = wide.find(L'\\', begin);
@@ -89,52 +139,109 @@ int open_windows_read_path(const std::string& canonical_path, bool directory) {
             current.push_back(L'\\');
         }
         current += component;
+        const DWORD access = last ? leaf_access : FILE_READ_ATTRIBUTES;
+        const DWORD flags =
+            (last ? leaf_flags : FILE_FLAG_BACKUP_SEMANTICS) | FILE_FLAG_OPEN_REPARSE_POINT;
         const HANDLE next =
-            CreateFileW(current.c_str(), last && !directory ? GENERIC_READ : FILE_LIST_DIRECTORY,
-                        share, nullptr, OPEN_EXISTING,
-                        (last && !directory ? FILE_ATTRIBUTE_NORMAL : FILE_FLAG_BACKUP_SEMANTICS) |
-                            FILE_FLAG_OPEN_REPARSE_POINT,
-                        nullptr);
+            CreateFileW(current.c_str(), access, share, nullptr, OPEN_EXISTING, flags, nullptr);
         if (next == INVALID_HANDLE_VALUE) {
             const DWORD saved = GetLastError();
             CloseHandle(dir_handle);
             errno =
                 saved == ERROR_PATH_NOT_FOUND || saved == ERROR_FILE_NOT_FOUND ? ENOENT : EACCES;
-            return -1;
+            return false;
         }
         if (reject_reparse(next)) {
             CloseHandle(next);
             CloseHandle(dir_handle);
             errno = ELOOP;
-            return -1;
+            return false;
         }
+        CloseHandle(dir_handle);
         if (!last) {
-            CloseHandle(dir_handle);
             dir_handle = next;
             begin = end + 1;
             continue;
         }
-        CloseHandle(dir_handle);
-        const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(next), _O_RDONLY | _O_BINARY);
-        if (fd < 0) {
-            CloseHandle(next);
-            errno = EMFILE;
-            return -1;
-        }
-        return fd;
+        leaf_handle = next;
+        break;
     }
-    // The canonical path was a drive root.
-    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(dir_handle), _O_RDONLY | _O_BINARY);
+    std::string final_path;
+    if (!win32_normalized_final_path(leaf_handle, &final_path) ||
+        policy.evaluate_final_path(WORKERLET_PERMISSION_READ, final_path).state !=
+            WORKERLET_PERMISSION_STATE_GRANTED) {
+        CloseHandle(leaf_handle);
+        errno = EACCES;
+        return false;
+    }
+    *out_handle = leaf_handle;
+    return true;
+}
+
+// Opens a canonical Windows fs path without following any reparse point.
+// directory=true opens a directory handle, otherwise a read-only file
+// handle. On success the returned CRT fd owns the handle.
+int open_win32_path_no_reparse(const std::string& canonical_path, bool directory,
+                               const workerlet::CapabilityPolicy& policy) {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    if (!open_win32_handle_no_reparse(
+            canonical_path, directory ? FILE_LIST_DIRECTORY : GENERIC_READ,
+            directory ? FILE_FLAG_BACKUP_SEMANTICS : FILE_ATTRIBUTE_NORMAL, policy, &handle)) {
+        return -1;
+    }
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_RDONLY | _O_BINARY);
     if (fd < 0) {
-        CloseHandle(dir_handle);
+        CloseHandle(handle);
         errno = EMFILE;
         return -1;
     }
     return fd;
 }
 
-bool list_windows_directory(const std::string& canonical_path, std::vector<std::string>* entries) {
-    const int fd = open_windows_read_path(canonical_path, true);
+bool stat_win32_path_no_reparse(const std::string& canonical_path,
+                                const workerlet::CapabilityPolicy& policy,
+                                Win32StatInfo* out_stat) {
+    if (!out_stat) {
+        errno = EINVAL;
+        return false;
+    }
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    if (!open_win32_handle_no_reparse(canonical_path, FILE_READ_ATTRIBUTES,
+                                      FILE_FLAG_BACKUP_SEMANTICS, policy, &handle)) {
+        return false;
+    }
+    const DWORD file_type = GetFileType(handle);
+    if (file_type != FILE_TYPE_DISK) {
+        CloseHandle(handle);
+        errno = EINVAL;
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION info = {};
+    if (!GetFileInformationByHandle(handle, &info)) {
+        CloseHandle(handle);
+        errno = EIO;
+        return false;
+    }
+    CloseHandle(handle);
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        errno = ELOOP;
+        return false;
+    }
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_DEVICE) != 0) {
+        errno = EINVAL;
+        return false;
+    }
+    out_stat->is_directory = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    out_stat->size = out_stat->is_directory ? 0u
+                                            : ((static_cast<uint64_t>(info.nFileSizeHigh) << 32) |
+                                               static_cast<uint64_t>(info.nFileSizeLow));
+    return true;
+}
+
+bool list_windows_directory(const std::string& canonical_path,
+                            const workerlet::CapabilityPolicy& policy,
+                            std::vector<std::string>* entries) {
+    const int fd = open_win32_path_no_reparse(canonical_path, true, policy);
     if (fd < 0) {
         return false;
     }
@@ -149,7 +256,7 @@ bool list_windows_directory(const std::string& canonical_path, std::vector<std::
     std::wstring directory(needed, L'\0');
     const DWORD written = GetFinalPathNameByHandleW(handle, &directory[0], needed,
                                                     FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (written == 0 || written > needed) {
+    if (written == 0 || written >= needed) {
         _close(fd);
         errno = EIO;
         return false;
@@ -752,24 +859,24 @@ int WorkerRuntime::open_read_path(const std::string& path, int flags) {
     how.resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
     return static_cast<int>(syscall(SYS_openat2, AT_FDCWD, path.c_str(), &how, sizeof(how)));
 #elif defined(__APPLE__)
-    // macOS has no openat2: enforce no-symlink component traversal while
-    // respecting Seatbelt's metadata-only ancestor grants (file-read-metadata
-    // on traversal prefixes outside the granted root, file-read* at and under
-    // the granted root) and macOS's read-only system root symlinks (/tmp,
-    // /var, /etc -> /private/{tmp,var,etc}).
-    if (path.empty() || path[0] != '/') {
+    // macOS has no openat2: canonicalize macOS's read-only system root
+    // symlinks (/tmp, /var, /etc -> /private/{tmp,var,etc}) first via the
+    // shared policy helper, then enforce no-symlink component traversal while
+    // respecting Seatbelt's metadata-only ancestor grants.
+    const std::string canonical_path = workerlet::canonicalize_darwin_system_symlink_path(path);
+    if (canonical_path.empty() || canonical_path[0] != '/') {
         errno = EINVAL;
         return -1;
     }
-    if (path == "/") {
+    if (canonical_path == "/") {
         return open("/", flags | O_CLOEXEC | O_NONBLOCK);
     }
     std::vector<std::string> components;
     std::size_t begin = 1;
-    while (begin <= path.size()) {
-        const std::size_t end = path.find('/', begin);
-        const std::string component =
-            path.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+    while (begin <= canonical_path.size()) {
+        const std::size_t end = canonical_path.find('/', begin);
+        const std::string component = canonical_path.substr(
+            begin, end == std::string::npos ? std::string::npos : end - begin);
         if (component.empty() || component == "." || component == "..") {
             errno = EINVAL;
             return -1;
@@ -783,9 +890,6 @@ int WorkerRuntime::open_read_path(const std::string& path, int flags) {
     if (components.empty()) {
         errno = EINVAL;
         return -1;
-    }
-    if (components[0] == "tmp" || components[0] == "var" || components[0] == "etc") {
-        components.insert(components.begin(), "private");
     }
 
     int dir_fd = -1;
@@ -857,7 +961,11 @@ int WorkerRuntime::open_read_path(const std::string& path, int flags) {
     // Drive-letter canonical path opened without following any
     // reparse point. O_DIRECTORY is handled by list_windows_directory.
     (void)flags;
-    return open_windows_read_path(path, false);
+    if (!g_worker) {
+        errno = EACCES;
+        return -1;
+    }
+    return open_win32_path_no_reparse(path, false, g_worker->config_.capability_policy);
 #else
     (void)path;
     (void)flags;
@@ -882,7 +990,8 @@ bool WorkerRuntime::fs_path(JSContext* ctx, int argc, JSValueConst* argv, std::s
 #if defined(_WIN32)
     {
         std::string normalized;
-        if (!normalize_windows_fs_path(*path, &normalized)) {
+        if (!normalize_windows_fs_path(*path, &normalized) ||
+            !workerlet::is_valid_policy_fs_path(normalized)) {
             g_worker->emit_audit(WORKERLET_AUDIT_STAGE_OPERATION, WORKERLET_AUDIT_DENY,
                                  g_worker->active_request_id(), 0, "workerlet:fs", "read", "path",
                                  "<invalid>");
@@ -890,6 +999,23 @@ bool WorkerRuntime::fs_path(JSContext* ctx, int argc, JSValueConst* argv, std::s
             return false;
         }
         *path = std::move(normalized);
+    }
+#elif defined(__APPLE__)
+    if (!workerlet::is_valid_policy_fs_path(*path)) {
+        g_worker->emit_audit(WORKERLET_AUDIT_STAGE_OPERATION, WORKERLET_AUDIT_DENY,
+                             g_worker->active_request_id(), 0, "workerlet:fs", "read", "path",
+                             "<invalid>");
+        JS_ThrowRangeError(ctx, "invalid filesystem path");
+        return false;
+    }
+    *path = workerlet::canonicalize_darwin_system_symlink_path(*path);
+#else
+    if (!workerlet::is_valid_policy_fs_path(*path)) {
+        g_worker->emit_audit(WORKERLET_AUDIT_STAGE_OPERATION, WORKERLET_AUDIT_DENY,
+                             g_worker->active_request_id(), 0, "workerlet:fs", "read", "path",
+                             "<invalid>");
+        JS_ThrowRangeError(ctx, "invalid filesystem path");
+        return false;
     }
 #endif
     *decision = g_worker->config_.capability_policy.query(WORKERLET_PERMISSION_READ, *path, 0);
@@ -998,11 +1124,21 @@ JSValue WorkerRuntime::js_fs_stat(JSContext* ctx, JSValueConst, int argc, JSValu
     if (!fs_path(ctx, argc, argv, &path, &decision)) {
         return JS_EXCEPTION;
     }
+    bool is_directory = false;
+    int64_t file_size = 0;
 #if defined(_WIN32)
     if (!g_worker->win32_handle_quota_allows(1u)) {
         return fs_open_error(ctx, path, decision, EMFILE);
     }
-#endif
+    Win32StatInfo win_info;
+    if (!stat_win32_path_no_reparse(path, g_worker->config_.capability_policy, &win_info)) {
+        return fs_open_error(ctx, path, decision, errno);
+    }
+    is_directory = win_info.is_directory;
+    file_size = win_info.size > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())
+                    ? (std::numeric_limits<int64_t>::max)()
+                    : static_cast<int64_t>(win_info.size);
+#else
     const int descriptor = open_read_path(path, O_RDONLY);
     if (descriptor < 0) {
         return fs_open_error(ctx, path, decision, errno);
@@ -1015,15 +1151,17 @@ JSValue WorkerRuntime::js_fs_stat(JSContext* ctx, JSValueConst, int argc, JSValu
         return fs_open_error(ctx, path, decision, saved);
     }
     close(descriptor);
+    is_directory = WORKERLET_FS_ISDIR(info.st_mode);
+    file_size = static_cast<int64_t>(info.st_size);
+#endif
     JSValue result = JS_NewObject(ctx);
     if (JS_IsException(result)) {
         return result;
     }
-    const char* type = WORKERLET_FS_ISDIR(info.st_mode) ? "directory" : "file";
+    const char* type = is_directory ? "directory" : "file";
     if (JS_DefinePropertyValueStr(ctx, result, "type", JS_NewString(ctx, type),
                                   JS_PROP_ENUMERABLE) <= 0 ||
-        JS_DefinePropertyValueStr(ctx, result, "size",
-                                  JS_NewInt64(ctx, static_cast<int64_t>(info.st_size)),
+        JS_DefinePropertyValueStr(ctx, result, "size", JS_NewInt64(ctx, file_size),
                                   JS_PROP_ENUMERABLE) <= 0 ||
         JS_FreezeObject(ctx, result) < 0) {
         JS_FreeValue(ctx, result);
@@ -1043,7 +1181,7 @@ JSValue WorkerRuntime::js_fs_list(JSContext* ctx, JSValueConst, int argc, JSValu
     if (!g_worker->win32_handle_quota_allows(1u)) {
         return fs_open_error(ctx, path, decision, EMFILE);
     }
-    if (!list_windows_directory(path, &entries)) {
+    if (!list_windows_directory(path, g_worker->config_.capability_policy, &entries)) {
         if (errno == 0) {
             entries.clear();
         } else {

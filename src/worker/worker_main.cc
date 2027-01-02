@@ -23,6 +23,7 @@ extern "C" {
 #include "common/sandbox_win32_token.h"
 #include <io.h>
 #else
+#include <csignal>
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -450,6 +451,11 @@ bool parse_non_negative_fd(const char* raw, int* out) {
 } // namespace
 
 int workerlet_worker_main(int argc, char** argv, const WorkerCoreIo* io) {
+#if !defined(_WIN32)
+    // Ignore SIGPIPE at earliest POSIX startup so closed --ready-fd, stderr,
+    // or peer sockets surface as EPIPE instead of killing the worker process.
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     if (argc == 2 && argv[1] != nullptr &&
         (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0)) {
         std::cout << "Usage: workerlet-core --ipc-fd <fd> [--network-namespace-fd <fd>] "
@@ -718,7 +724,47 @@ int workerlet_is_worker_cli(int argc, char** argv) {
 }
 
 int workerlet_worker_cli_main(int argc, char** argv) {
+#if defined(_WIN32)
+    std::vector<std::string> utf8_storage;
+    std::vector<char*> utf8_argv;
+    if (!workerlet::win32::parse_wide_command_line_utf8(&utf8_storage, &utf8_argv)) {
+        std::fputs("workerlet-core: invalid UTF-16 command line\n", stderr);
+        return 2;
+    }
+    // Only substitute the process's UTF-16 command line when the caller
+    // forwarded an unmodified main(argc, argv). Embedded callers that
+    // synthesize or append flags (e.g., --source-fd probes) pass a modified
+    // argv whose count or pure-ASCII arguments differ from GetCommandLineW().
+    bool matches_process_cmdline =
+        (argc == static_cast<int>(utf8_storage.size()) && (argc == 0 || argv != nullptr));
+    if (matches_process_cmdline) {
+        for (int i = 0; i < argc; ++i) {
+            if (argv[i] == nullptr) {
+                matches_process_cmdline = false;
+                break;
+            }
+            const std::string& wide_arg = utf8_storage[static_cast<size_t>(i)];
+            bool pure_ascii = true;
+            for (size_t j = 0; j < wide_arg.size(); ++j) {
+                if (static_cast<unsigned char>(wide_arg[j]) >= 0x80u) {
+                    pure_ascii = false;
+                    break;
+                }
+            }
+            if (pure_ascii && wide_arg != argv[i]) {
+                matches_process_cmdline = false;
+                break;
+            }
+        }
+    }
+    if (matches_process_cmdline) {
+        return workerlet_worker_main(static_cast<int>(utf8_storage.size()), utf8_argv.data(),
+                                     nullptr);
+    }
     return workerlet_worker_main(argc, argv, nullptr);
+#else
+    return workerlet_worker_main(argc, argv, nullptr);
+#endif
 }
 
 } // extern "C"

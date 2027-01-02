@@ -140,6 +140,12 @@ ReadFdStatus read_regular_fd_bounded_from_stat(int fd, const FileStatIdentity& b
 
     const std::size_t expected = static_cast<std::size_t>(before.size);
     out->resize(expected);
+#if defined(_WIN32)
+    if (_lseeki64(fd, 0, SEEK_SET) != 0) {
+        out->clear();
+        return ReadFdStatus::kReadFailed;
+    }
+#endif
     std::size_t offset = 0;
     while (offset < expected) {
 #if defined(_WIN32)
@@ -248,11 +254,99 @@ Win32OpenStatus open_regular_file_no_reparse(const std::string& path, bool allow
     if (!utf8_to_wide(path, &wide_path)) {
         return Win32OpenStatus::kInvalidEncoding;
     }
+    // Walk ancestor directory components to reject junctions/symlinks anywhere
+    // above the leaf file before opening the leaf with FILE_FLAG_OPEN_REPARSE_POINT.
+    std::wstring normalized_wide = wide_path;
+    for (wchar_t& ch : normalized_wide) {
+        if (ch == L'/') {
+            ch = L'\\';
+        }
+    }
+    // Reject any ".." segment before GetFullPathNameW can collapse
+    // "junction\\.." past a reparse point.
+    {
+        std::size_t seg_pos = 0;
+        while (seg_pos <= normalized_wide.size()) {
+            const std::size_t sep = normalized_wide.find(L'\\', seg_pos);
+            const std::size_t seg_end = sep == std::wstring::npos ? normalized_wide.size() : sep;
+            if (seg_end - seg_pos == 2 && normalized_wide[seg_pos] == L'.' &&
+                normalized_wide[seg_pos + 1] == L'.') {
+                return Win32OpenStatus::kOpenFailed;
+            }
+            if (sep == std::wstring::npos) {
+                break;
+            }
+            seg_pos = sep + 1;
+        }
+    }
+    const DWORD full_needed = GetFullPathNameW(normalized_wide.c_str(), 0, nullptr, nullptr);
+    if (full_needed == 0) {
+        return Win32OpenStatus::kOpenFailed;
+    }
+    std::wstring full(full_needed, L'\0');
+    const DWORD full_written =
+        GetFullPathNameW(normalized_wide.c_str(), full_needed, full.data(), nullptr);
+    if (full_written == 0 || full_written >= full_needed) {
+        return Win32OpenStatus::kOpenFailed;
+    }
+    full.resize(full_written);
+    if (full.compare(0, 4, L"\\\\?\\") == 0) {
+        full.erase(0, 4);
+    }
+    while (full.size() > 3 && full.back() == L'\\') {
+        full.pop_back();
+    }
+    std::size_t scan_start = 0;
+    if (full.size() >= 3 && full[1] == L':' && full[2] == L'\\') {
+        scan_start = 3;
+    } else if (full.size() >= 2 && full[0] == L'\\' && full[1] == L'\\') {
+        const std::size_t share_slash = full.find(L'\\', 2);
+        if (share_slash != std::wstring::npos) {
+            const std::size_t after_share = full.find(L'\\', share_slash + 1);
+            scan_start = after_share == std::wstring::npos ? full.size() : after_share + 1;
+        } else {
+            scan_start = full.size();
+        }
+    }
+    const std::size_t last_sep = full.find_last_of(L'\\');
+    if (last_sep != std::wstring::npos && last_sep >= scan_start) {
+        std::size_t pos = scan_start;
+        while (pos < last_sep) {
+            std::size_t slash = full.find(L'\\', pos);
+            if (slash == std::wstring::npos || slash > last_sep) {
+                slash = last_sep;
+            }
+            if (slash > pos) {
+                const std::wstring prefix = full.substr(0, slash);
+                const std::wstring probe =
+                    (prefix.size() >= 3 && prefix[1] == L':' && prefix[2] == L'\\')
+                        ? (L"\\\\?\\" + prefix)
+                        : prefix;
+                const DWORD ancestor_attrs = GetFileAttributesW(probe.c_str());
+                if (ancestor_attrs == INVALID_FILE_ATTRIBUTES) {
+                    const DWORD saved = GetLastError();
+                    if (saved == ERROR_FILE_NOT_FOUND || saved == ERROR_PATH_NOT_FOUND) {
+                        return Win32OpenStatus::kMissing;
+                    }
+                    return Win32OpenStatus::kOpenFailed;
+                }
+                if ((ancestor_attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                    return Win32OpenStatus::kReparsePoint;
+                }
+            }
+            if (slash == last_sep) {
+                break;
+            }
+            pos = slash + 1;
+        }
+    }
+    const std::wstring open_target =
+        (full.size() >= 3 && full[1] == L':' && full[2] == L'\\') ? (L"\\\\?\\" + full) : full;
     const DWORD share = allow_shared_write
                             ? (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
                             : FILE_SHARE_READ;
     const HANDLE handle =
-        CreateFileW(wide_path.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING,
+        CreateFileW(open_target.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING,
                     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (handle == INVALID_HANDLE_VALUE) {
         const DWORD saved = GetLastError();

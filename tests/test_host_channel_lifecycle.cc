@@ -1,3 +1,4 @@
+#include "host_win32_test_fs.h"
 #include "host/generation_pool.h"
 #include "host/protocol_launch.h"
 #include "host/channel_ledger.h"
@@ -9,11 +10,6 @@
 #include <mutex>
 #include <set>
 #include <sstream>
-#ifdef __linux__
-#include <filesystem>
-#include <signal.h>
-#include <unistd.h>
-#endif
 
 using namespace workerlet_test;
 using namespace workerlet::host;
@@ -325,27 +321,6 @@ void shared_service_budget(const char* worker) {
     std::puts(
         "shared service channel quota across generations and replacement, pre-connect refusal and metrics PASS");
 }
-#ifdef __linux__
-pid_t child_worker() {
-    for (const auto& entry : std::filesystem::directory_iterator("/proc")) {
-        const auto name = entry.path().filename().string();
-        if (name.empty() || name.find_first_not_of("0123456789") != std::string::npos)
-            continue;
-        std::ifstream file(entry.path() / "stat");
-        std::string line;
-        std::getline(file, line);
-        auto end = line.rfind(')');
-        if (end == std::string::npos)
-            continue;
-        std::istringstream stat(line.substr(end + 2));
-        char state;
-        pid_t parent;
-        stat >> state >> parent;
-        if (stat && parent == getpid())
-            return static_cast<pid_t>(std::stoi(name));
-    }
-    return -1;
-}
 void replace_live(const char* worker, bool crash) {
     Peer peer;
     Responses responses;
@@ -358,8 +333,10 @@ void replace_live(const char* worker, bool crash) {
         require(previous != nullptr, "active executor before replacement");
         responses.expect_exit = true;
         if (crash) {
-            const auto pid = child_worker();
-            require(pid > 0 && kill(pid, SIGKILL) == 0, "kill worker with live socket");
+            const auto children =
+                workerlet::test_fs::live_worker_children(workerlet::test_fs::current_pid());
+            require(!children.empty() && workerlet::test_fs::kill_process_hard(children.front()),
+                    "kill worker with live socket");
         } else
             require(pool->recycle_worker(previous.get()),
                     "health recycle with live socket accepted");
@@ -394,7 +371,6 @@ void replace_live(const char* worker, bool crash) {
         "worker replacement, crash=%d, old socket reclaimed and new connection healthy PASS\n",
         int(crash));
 }
-#endif
 }
 int main(int argc, char** argv) {
     require(argc == 2, "worker path required");
@@ -402,8 +378,6 @@ int main(int argc, char** argv) {
     retire_live(argv[1]);
     retire_deadline(argv[1], false);
     retire_deadline(argv[1], true);
-#ifdef __linux__
     replace_live(argv[1], true);
     replace_live(argv[1], false);
-#endif
 }

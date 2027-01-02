@@ -110,10 +110,17 @@ install(FILES
 # beyond the libc family. INSTALL_RPATH is set explicitly so a future
 # switch to a shared workerlet_runtime keeps $ORIGIN/../lib working, and the
 # package smoke scans the dynamic sections to prove the policy holds.
-foreach(WORKERLET_RPATH_TARGET IN LISTS WORKERLET_INSTALL_BINARIES)
-    set_target_properties(${WORKERLET_RPATH_TARGET} PROPERTIES
-        INSTALL_RPATH "$ORIGIN/../lib")
-endforeach()
+if(APPLE)
+    set(WORKERLET_INSTALL_RPATH "@loader_path/../lib")
+elseif(UNIX)
+    set(WORKERLET_INSTALL_RPATH "$ORIGIN/../lib")
+endif()
+if(DEFINED WORKERLET_INSTALL_RPATH)
+    foreach(WORKERLET_RPATH_TARGET IN LISTS WORKERLET_INSTALL_BINARIES)
+        set_target_properties(${WORKERLET_RPATH_TARGET} PROPERTIES
+            INSTALL_RPATH "${WORKERLET_INSTALL_RPATH}")
+    endforeach()
+endif()
 
 # ---- §12.3 package naming ---------------------------------------------------
 # Linux names include both libc and architecture: linux-musl-x86_64 and
@@ -137,7 +144,12 @@ if(WORKERLET_PACKAGE_SYSTEM STREQUAL "linux")
     endif()
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/workerlet-package-platform.cmake")
-workerlet_package_platform("${CMAKE_SYSTEM_NAME}" "${CMAKE_SYSTEM_PROCESSOR}"
+if(DEFINED WORKERLET_TARGET_ARCHITECTURE AND NOT WORKERLET_TARGET_ARCHITECTURE STREQUAL "")
+    set(WORKERLET_PACKAGE_PROCESSOR "${WORKERLET_TARGET_ARCHITECTURE}")
+else()
+    set(WORKERLET_PACKAGE_PROCESSOR "${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+workerlet_package_platform("${CMAKE_SYSTEM_NAME}" "${WORKERLET_PACKAGE_PROCESSOR}"
     "${WORKERLET_PACKAGE_LIBC}" WORKERLET_PACKAGE_PLATFORM WORKERLET_PACKAGE_ARCH)
 set(WORKERLET_PACKAGE_BASENAME "workerlet-${PROJECT_VERSION}-${WORKERLET_PACKAGE_PLATFORM}")
 set(WORKERLET_SBOM_NAME "${WORKERLET_PACKAGE_BASENAME}")

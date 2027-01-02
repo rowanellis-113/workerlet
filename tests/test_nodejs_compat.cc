@@ -3441,6 +3441,9 @@ void test_r05_unified_timing_scopes_and_console_isolation(const char* worker_pat
                         const ph = process.getBuiltinModule('node:perf_hooks');
                         const seenByNode = ph.performance.getEntriesByName('boot-mark', 'mark');
 
+                        let hostileSetterCalls = 0;
+                        let hostileSetIterCalls = 0;
+                        const origSetIter = Set.prototype[Symbol.iterator];
                         const bufferedSeen = [];
                         const obs = new ph.PerformanceObserver((list) => {
                             for (const e of list.getEntries()) {
@@ -3449,10 +3452,27 @@ void test_r05_unified_timing_scopes_and_console_isolation(const char* worker_pat
                             }
                         });
                         obs.observe({ type: 'mark', buffered: true });
+                        Object.defineProperty(obs, '_connected', {
+                            configurable: true,
+                            set() {
+                                hostileSetterCalls++;
+                                throw new Error('hostile-_connected-setter');
+                            },
+                        });
                         ph.performance.mark('node-mark', { startTime: 25.0 });
                         ph.performance.measure('boot-to-node', 'boot-mark', 'node-mark');
                         await Promise.resolve();
                         const measures = ph.performance.getEntriesByName('boot-to-node', 'measure');
+                        Set.prototype[Symbol.iterator] = function() {
+                            hostileSetIterCalls++;
+                            throw new Error('hostile-set-iterator');
+                        };
+                        globalThis.__r05Audit = {
+                            restore() {
+                                Set.prototype[Symbol.iterator] = origSetIter;
+                                return { hostileSetterCalls, hostileSetIterCalls };
+                            },
+                        };
                         return new Response(JSON.stringify({
                             seenPreLoad: seenByNode.length === 1 && seenByNode[0].startTime === 12.5,
                             bufferedHasBoth:
@@ -3462,6 +3482,7 @@ void test_r05_unified_timing_scopes_and_console_isolation(const char* worker_pat
                         }));
                     }
                     if (u.pathname === '/req2') {
+                        const audit = globalThis.__r05Audit.restore();
                         const entriesAtStart = performance.getEntries().length;
                         performance.mark('req2-mark');
                         await Promise.resolve();
@@ -3469,6 +3490,8 @@ void test_r05_unified_timing_scopes_and_console_isolation(const char* worker_pat
                             entriesAtStart,
                             afterMark: performance.getEntriesByType('mark').length,
                             leakedObserverHits,
+                            hostileSetterCalls: audit.hostileSetterCalls,
+                            hostileSetIterCalls: audit.hostileSetIterCalls,
                         }));
                     }
                     return new Response('not-found', { status: 404 });
@@ -3485,8 +3508,11 @@ void test_r05_unified_timing_scopes_and_console_isolation(const char* worker_pat
                     b1 == R"({"seenPreLoad":true,"bufferedHasBoth":true,"measureDuration":12.5})",
                 "R-05 req1 perf_hooks sharing failed: " + b1);
         auto [st2, b2] = node_sess.send_request(2, "GET", "http://local/req2");
-        require(st2 == 200 && b2 == R"({"entriesAtStart":0,"afterMark":1,"leakedObserverHits":0})",
-                "R-05 req2 perf_hooks purge failed: " + b2);
+        require(
+            st2 == 200 &&
+                b2 ==
+                    R"({"entriesAtStart":0,"afterMark":1,"leakedObserverHits":0,"hostileSetterCalls":0,"hostileSetIterCalls":0})",
+            "R-05 req2 perf_hooks purge failed: " + b2);
         graceful_shutdown_and_verify_clean_exit(&node_sess, "R-05-node");
     }
 }

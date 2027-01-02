@@ -60,7 +60,7 @@ WorkerSupervisor::WorkerSupervisor(WorkerSupervisorOptions options) : options_(s
             return managed_read_health_check(managed, generation);
         };
     }
-    thread_ = std::thread(&WorkerSupervisor::run, this);
+    thread_ = workerlet::HostThread(&WorkerSupervisor::run, this);
 }
 
 WorkerSupervisor::~WorkerSupervisor() {

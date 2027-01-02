@@ -48,6 +48,7 @@ struct RequestToken {
     RequestToken* retired_previous = nullptr;
     RequestToken* retired_next = nullptr;
     uint64_t origin_generation = 0;
+    uint64_t state_origin_generation = 0;
     uint64_t generation;
     uint64_t request_id;
     uint64_t deadline_ns;
@@ -123,6 +124,7 @@ struct RequestToken {
         retired_previous = nullptr;
         retired_next = nullptr;
         origin_generation = 0;
+        state_origin_generation = 0;
         generation = gen;
         request_id = id;
         deadline_ns = deadline;

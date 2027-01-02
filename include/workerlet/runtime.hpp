@@ -242,6 +242,75 @@ class Worker {
             throw Error(result);
         return info;
     }
+
+    workerlet_result load_bundle(const uint8_t* bundle, size_t bundle_size) {
+        return workerlet_worker_load_bundle(handle_, bundle, bundle_size);
+    }
+    workerlet_result load_bundle(const std::string& source) {
+        return workerlet_worker_load_bundle(
+            handle_, reinterpret_cast<const uint8_t*>(source.data()), source.size());
+    }
+    workerlet_result load_bundle_named(const uint8_t* bundle, size_t bundle_size,
+                                       const char* source_name) {
+        return workerlet_worker_load_bundle_named(handle_, bundle, bundle_size, source_name);
+    }
+    workerlet_result load_bundle_ex(const uint8_t* bundle, size_t bundle_size,
+                                    const char* source_name = NULL) {
+        if (source_name != NULL) {
+            return workerlet_worker_load_bundle_named(handle_, bundle, bundle_size, source_name);
+        }
+        return workerlet_worker_load_bundle(handle_, bundle, bundle_size);
+    }
+    workerlet_result load_trusted_bytecode_named(const uint8_t* bytecode, size_t bytecode_size,
+                                                 const char* source_name) {
+        return workerlet_worker_load_trusted_bytecode_named(handle_, bytecode, bytecode_size,
+                                                            source_name);
+    }
+    workerlet_result load_binding(const workerlet_binding_descriptor& binding) {
+        return workerlet_worker_load_binding(handle_, &binding);
+    }
+
+    workerlet_result begin_request(uint64_t request_id, const char* method, const char* url,
+                                   const workerlet_header* headers = NULL,
+                                   size_t header_count = 0) {
+        return workerlet_worker_begin_request(handle_, request_id, method, url, headers,
+                                              header_count);
+    }
+    workerlet_result begin_request_ex(uint64_t request_id, const char* method, const char* url,
+                                      const workerlet_header* headers = NULL,
+                                      size_t header_count = 0, bool bodyless = false) {
+        if (bodyless) {
+            return workerlet_worker_begin_bodyless_request(handle_, request_id, method, url,
+                                                           headers, header_count);
+        }
+        return workerlet_worker_begin_request(handle_, request_id, method, url, headers,
+                                              header_count);
+    }
+    workerlet_result begin_bodyless_request(uint64_t request_id, const char* method,
+                                            const char* url, const workerlet_header* headers = NULL,
+                                            size_t header_count = 0) {
+        return workerlet_worker_begin_bodyless_request(handle_, request_id, method, url, headers,
+                                                       header_count);
+    }
+    workerlet_result write_request(uint64_t request_id, const uint8_t* data, size_t size) {
+        return workerlet_worker_write_request(handle_, request_id, data, size);
+    }
+    workerlet_result end_request(uint64_t request_id) {
+        return workerlet_worker_end_request(handle_, request_id);
+    }
+    workerlet_result grant_response_credit(uint64_t request_id, uint32_t credit) {
+        return workerlet_worker_grant_response_credit(handle_, request_id, credit);
+    }
+    workerlet_result request_memory_metrics() {
+        return workerlet_worker_request_memory_metrics(handle_);
+    }
+    workerlet_result flush() { return workerlet_worker_flush(handle_); }
+    workerlet_result next_event(workerlet_event* event) {
+        return workerlet_worker_next_event(handle_, event);
+    }
+    workerlet_result shutdown() { return workerlet_worker_shutdown(handle_); }
+    workerlet_result terminate() { return workerlet_worker_terminate(handle_); }
+
     // Pressure consumes nothing; callers integrate WOULD_BLOCK with their
     // event pump. RAII still owns the process and all outstanding channels.
     workerlet_result upgrade(uint64_t request, uint32_t channel, uint64_t maximum) {
@@ -253,8 +322,20 @@ class Worker {
     workerlet_result grant(uint32_t channel, uint64_t credit) {
         return workerlet_worker_channel_grant(handle_, channel, credit);
     }
+    workerlet_result half_close(uint32_t channel) {
+        return workerlet_worker_channel_half_close(handle_, channel);
+    }
     workerlet_result close(uint32_t channel, uint16_t code = 0, const char* reason = "") {
         return workerlet_worker_channel_close(handle_, channel, code, reason);
+    }
+    workerlet_result close_ex(uint32_t channel, uint32_t kind, uint16_t code = 0,
+                              const char* reason = "") {
+        return workerlet_worker_channel_close_ex(handle_, channel, kind, code, reason);
+    }
+    workerlet_result close_bytes(uint32_t channel, uint32_t kind, uint16_t code,
+                                 const uint8_t* reason, size_t reason_size) {
+        return workerlet_worker_channel_close_bytes(handle_, channel, kind, code, reason,
+                                                    reason_size);
     }
     workerlet_result cancel(uint32_t channel, uint32_t reason = WORKERLET_CANCEL_REASON_LOCAL) {
         return workerlet_worker_channel_cancel(handle_, channel, reason);
@@ -264,6 +345,21 @@ class Worker {
     }
     workerlet_result confirm(uint32_t channel, uint64_t dial, uint32_t kind) {
         return workerlet_worker_channel_confirm(handle_, channel, dial, kind);
+    }
+    workerlet_result dial_accept(uint64_t dial_id, uint32_t channel_id, uint64_t max_message_bytes,
+                                 const char* selected_protocol = "") {
+        return workerlet_worker_dial_accept(handle_, dial_id, channel_id, max_message_bytes,
+                                            selected_protocol);
+    }
+    workerlet_result dial_accept_http(uint64_t dial_id, uint32_t channel_id,
+                                      uint64_t max_message_bytes,
+                                      const workerlet_fetch_upgrade_response& response) {
+        return workerlet_worker_dial_accept_http(handle_, dial_id, channel_id, max_message_bytes,
+                                                 &response);
+    }
+    workerlet_result dial_reject(uint64_t dial_id, uint32_t reason_code,
+                                 const char* diagnostic = "") {
+        return workerlet_worker_dial_reject(handle_, dial_id, reason_code, diagnostic);
     }
 
     ~Worker() {

@@ -107,8 +107,8 @@ async function nodeReference(bundle) {
   }
 }
 
-async function hostPort(child) {
-  const lines = createInterface({ input: child.stdout });
+async function hostPort(readyStream) {
+  const lines = createInterface({ input: readyStream });
   try {
     const [line] = await once(lines, 'line');
     const ready = JSON.parse(line);
@@ -119,7 +119,7 @@ async function hostPort(child) {
   }
 }
 
-async function checkServer(child, label, expected, getPort) {
+async function checkServer(child, label, expected, getPort, stop) {
   const closed = once(child, 'close');
   const timeout = setTimeout(() => child.kill('SIGKILL'), 30000);
   try {
@@ -139,11 +139,17 @@ async function checkServer(child, label, expected, getPort) {
       assert.deepEqual(checkResponse(result, test, label), expected[i], label);
     }
   } finally {
-    child.kill();
+    if (stop) {
+      stop(child);
+    } else {
+      child.kill();
+    }
     await closed.finally(() => clearTimeout(timeout));
   }
-  // Windows terminates the process directly instead of delivering SIGTERM.
-  if (process.platform !== 'win32') assert.equal(child.exitCode, 0, label + ' shutdown');
+  // workerlet uses --stop-fd for graceful shutdown on all platforms including Windows.
+  if (stop || process.platform !== 'win32') {
+    assert.equal(child.exitCode, 0, label + ' shutdown');
+  }
   console.log(`${label}: ${cases.length} requests passed`);
 }
 
@@ -162,10 +168,34 @@ async function run(conditions) {
     );
     const child = spawn(
       host,
-      ['--app-dir', dir, '--worker', worker, '--listen', '127.0.0.1:0', '--ready-fd', '1'],
-      { stdio: ['ignore', 'pipe', 'inherit'] },
+      [
+        '--app-dir',
+        dir,
+        '--worker',
+        worker,
+        '--strict-sandbox',
+        'on',
+        '--listen',
+        '127.0.0.1:0',
+        '--ready-fd',
+        '3',
+        '--stop-fd',
+        '4',
+      ],
+      { stdio: ['ignore', 'ignore', 'inherit', 'pipe', 'pipe'] },
     );
-    await checkServer(child, 'workerlet nodejs_compat', expected, hostPort);
+    child.stdio[4].on('error', () => {});
+    await checkServer(
+      child,
+      'workerlet nodejs_compat',
+      expected,
+      (server) => hostPort(server.stdio[3]),
+      (server) => {
+        if (server.exitCode === null && server.signalCode === null) {
+          server.stdio[4].end(Buffer.from([1]));
+        }
+      },
+    );
 
     if (lock) {
       const config = join(dir, 'config.capnp');

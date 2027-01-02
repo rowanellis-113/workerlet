@@ -1,5 +1,10 @@
 import core from 'tjs:internal/core';
-import { isStreamInstance, streamGlobals } from './stream-globals.js';
+import {
+  captureStreamAccessors,
+  isStreamInstance,
+  streamGlobals,
+  withCleanLazyLoadIntrinsics,
+} from './stream-globals.js';
 import { toDOMString, toUSVString } from './internal-webidl.js';
 import {
   setResponseWebSocket,
@@ -120,6 +125,7 @@ const strToLowerCase = stringPrototype.toLowerCase;
 const strToUpperCase = stringPrototype.toUpperCase;
 const strCharCodeAt = stringPrototype.charCodeAt;
 const strSlice = stringPrototype.slice;
+const strTrim = stringPrototype.trim;
 const u8Subarray = Uint8Array.prototype.subarray;
 const u8Slice = Uint8Array.prototype.slice;
 const bodyByteArray = Uint8Array;
@@ -260,7 +266,7 @@ function installBindingStreams(hook) {
     if (streamsReady) {
       const desc = bodyProperty(globalThis, name);
       if (desc?.configurable && desc.value === streamGlobals[name]) {
-        defineBodyProperty(globalThis, name, { ...desc, value: ctor });
+        defineBodyProperty(globalThis, name, { __proto__: null, ...desc, value: ctor });
       }
     }
     streamGlobals[name] = ctor;
@@ -278,11 +284,14 @@ export function loadStreamGlobal(name) {
     if (installingStreams) throw new TypeError('recursive stream initialization');
     installingStreams = true;
     try {
-      installStreams();
-      if (streamInstallHook) {
-        installBindingStreams(streamInstallHook);
-        streamInstallHook = undefined;
-      }
+      withCleanLazyLoadIntrinsics(() => {
+        installStreams();
+        if (streamInstallHook) {
+          installBindingStreams(streamInstallHook);
+          streamInstallHook = undefined;
+        }
+        captureStreamAccessors(true);
+      });
       streamsReady = true;
     } finally {
       installingStreams = false;
@@ -296,6 +305,7 @@ function installStreams() {
   const readableLocked = bodyProperty(streamGlobals.ReadableStream.prototype, 'locked').get;
   const streamTee = streamGlobals.ReadableStream.prototype.tee;
   defineBodyProperty(streamGlobals.ReadableStream.prototype, 'tee', {
+    __proto__: null,
     ...bodyProperty(streamGlobals.ReadableStream.prototype, 'tee'),
     value: function tee() {
       if (
@@ -2149,11 +2159,79 @@ const crlfBytes = new Uint8Array([0x0d, 0x0a]);
 const doubleCrlfBytes = new Uint8Array([0x0d, 0x0a, 0x0d, 0x0a]);
 
 function extractBoundary(contentType) {
-  const match = /boundary\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;]+))/i.exec(contentType);
+  const match = /(?:^|;)\s*boundary\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;]+))/i.exec(contentType);
   if (!match) {
-    throw new TypeError('multipart/form-data missing boundary');
+    throw new bodyTypeError('multipart/form-data missing boundary');
   }
-  return match[1] || match[2] || match[3];
+  const boundary = match[1] || match[2] || strTrim.call(match[3]);
+  if (!boundary) {
+    throw new bodyTypeError('multipart/form-data missing boundary');
+  }
+  return boundary;
+}
+
+function parseContentDispositionParams(disposition) {
+  const params = { __proto__: null };
+  const len = disposition.length;
+  let i = 0;
+  // Skip disposition-type (e.g. "form-data") up to the first ';'.
+  while (i < len && disposition[i] !== ';') {
+    i += 1;
+  }
+  while (i < len) {
+    if (disposition[i] === ';') {
+      i += 1;
+    }
+    while (i < len && (disposition[i] === ' ' || disposition[i] === '\t')) {
+      i += 1;
+    }
+    if (i >= len) {
+      break;
+    }
+    const keyStart = i;
+    while (i < len && disposition[i] !== '=' && disposition[i] !== ';') {
+      i += 1;
+    }
+    const key = strToLowerCase.call(strTrim.call(strSlice.call(disposition, keyStart, i)));
+    if (i >= len || disposition[i] === ';') {
+      continue;
+    }
+    // Skip '=' and optional whitespace before the parameter value.
+    i += 1;
+    while (i < len && (disposition[i] === ' ' || disposition[i] === '\t')) {
+      i += 1;
+    }
+    let value = '';
+    if (i < len && disposition[i] === '"') {
+      i += 1;
+      while (i < len) {
+        const ch = disposition[i];
+        if (ch === '\\' && i + 1 < len) {
+          value += disposition[i + 1];
+          i += 2;
+        } else if (ch === '"') {
+          i += 1;
+          break;
+        } else {
+          value += ch;
+          i += 1;
+        }
+      }
+      while (i < len && disposition[i] !== ';') {
+        i += 1;
+      }
+    } else {
+      const valStart = i;
+      while (i < len && disposition[i] !== ';') {
+        i += 1;
+      }
+      value = strTrim.call(strSlice.call(disposition, valStart, i));
+    }
+    if (key && !(key in params)) {
+      params[key] = value;
+    }
+  }
+  return params;
 }
 
 function buildDelimiter(boundary) {
@@ -2239,12 +2317,11 @@ async function parseMultipartFormData(request) {
     const partBody = u8Subarray.call(bytes, offset, bodyEnd);
 
     const disposition = partHeaders['content-disposition'] || '';
-    const nameMatch = /name="([^"]*)"/.exec(disposition);
-    const filenameMatch = /filename="([^"]*)"/.exec(disposition);
-    const fieldName = nameMatch ? nameMatch[1] : '';
+    const dispositionParams = parseContentDispositionParams(disposition);
+    const fieldName = dispositionParams.name !== undefined ? dispositionParams.name : '';
 
-    if (filenameMatch) {
-      const filename = filenameMatch[1];
+    if (dispositionParams.filename !== undefined) {
+      const filename = dispositionParams.filename;
       const partContentType = partHeaders['content-type'] || 'application/octet-stream';
       const file = new File([u8Slice.call(partBody)], filename, {
         type: partContentType,

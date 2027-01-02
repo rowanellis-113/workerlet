@@ -1,9 +1,9 @@
 # Getting started
 
-Run one app at `127.0.0.1:8080` with the [v0.7.3 SDK](install-packages.md)
-or [build v0.7.3 from source](build-from-source.md#build-v073). The example
+Run one app at `127.0.0.1:8080` with the [v0.7.4 SDK](install-packages.md)
+or [build v0.7.4 from source](build-from-source.md#build-v074). The example
 needs two files. Check that `workerlet --version` and `workerlet-core --version`
-both report `0.7.3` before starting.
+both report `0.7.4` before starting.
 
 For several apps on one listener, use [managed mode](deploy-managed.md).
 For local debugging, use the [Docker image](#debug-with-chrome-devtools-ghcriorowanellis-113workerlet).
@@ -81,7 +81,7 @@ check the platform prerequisites and the Host and worker versions.
 For a bundle that imports `node:buffer` or `node:stream`, add
 `--compat-flag nodejs_compat` or set the [app flag](use-nodejs-compat.md#choose-the-flags).
 The same sandbox and permission rules apply. For Brotli or Zstandard,
-use [v0.7.3 with `nodejs_compat`](use-nodejs-compat.md#stream-a-brotli-response).
+use [v0.7.4 with `nodejs_compat`](use-nodejs-compat.md#stream-a-brotli-response).
 
 The managed Host always runs strict workers on Linux, macOS and Windows.
 For untrusted multi-tenant production workloads, use
@@ -90,7 +90,7 @@ The Docker debugger below disables strict mode. Use it only with trusted code.
 
 ## Debug with Chrome DevTools (`ghcr.io/rowanellis-113/workerlet`)
 
-The v0.7.3 Docker image includes the inspector. Stop the previous Host
+The v0.7.4 Docker image includes the inspector. Stop the previous Host
 and run Docker from your app directory. Publish both ports on loopback.
 For native debugging, [build with CDP](build-from-source.md#optional-single-worker-cdp-debugger).
 The SDK ships with the inspector disabled.
@@ -105,7 +105,7 @@ docker network create workerlet-dev
 docker run --rm -it --network workerlet-dev -u "$(id -u):$(id -g)" \
   -e WORKERLET_CONTAINER_INSPECT_BRIDGE=1 \
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:9229:9229 \
-  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.3 \
+  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.4 \
   --app-dir /app --listen 0.0.0.0:8080 --strict-sandbox off --inspect-brk on
 ```
 
@@ -116,7 +116,7 @@ docker network create workerlet-dev
 docker run --rm -it --network workerlet-dev `
     -e WORKERLET_CONTAINER_INSPECT_BRIDGE=1 `
     -p 127.0.0.1:8080:8080 -p 127.0.0.1:9229:9229 `
-    -v "${PWD}:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.3 `
+    -v "${PWD}:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.4 `
     --app-dir /app --listen 0.0.0.0:8080 --strict-sandbox off --inspect-brk on
 ```
 

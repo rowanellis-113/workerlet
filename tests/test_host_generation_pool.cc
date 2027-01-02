@@ -34,6 +34,10 @@
 #endif
 #if !defined(_WIN32)
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/proc.h>
+#include <sys/sysctl.h>
+#endif
 #endif
 
 #include <atomic>
@@ -343,7 +347,35 @@ void kill_worker_child() {
     require(worker_pid > 0, "cannot find the live worker child process");
     require(kill(worker_pid, SIGKILL) == 0, "cannot SIGKILL the worker");
 }
-#endif // __linux__
+#elif defined(__APPLE__)
+std::vector<pid_t> darwin_worker_children() {
+    const pid_t self = getpid();
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+    std::size_t size = 0;
+    require(sysctl(mib, 3, nullptr, &size, nullptr, 0) == 0 && size > 0,
+            "query macOS process table size");
+    std::vector<struct kinfo_proc> procs(size / sizeof(struct kinfo_proc) + 16U);
+    size = procs.size() * sizeof(struct kinfo_proc);
+    require(sysctl(mib, 3, procs.data(), &size, nullptr, 0) == 0, "read macOS process table");
+    const std::size_t count = size / sizeof(struct kinfo_proc);
+    std::vector<pid_t> result;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& p = procs[i];
+        if (p.kp_eproc.e_ppid == self && p.kp_proc.p_stat != SZOMB && p.kp_proc.p_pid > 0) {
+            result.push_back(p.kp_proc.p_pid);
+        }
+    }
+    return result;
+}
+
+std::size_t worker_child_count() { return darwin_worker_children().size(); }
+
+void kill_worker_child() {
+    const auto children = darwin_worker_children();
+    require(!children.empty(), "cannot find a live macOS worker child process");
+    require(kill(children.front(), SIGKILL) == 0, "cannot SIGKILL the macOS worker");
+}
+#endif // __linux__ / __APPLE__
 
 void test_create_and_drain(const std::string& worker_path) {
     std::string error;
@@ -391,18 +423,54 @@ void test_startup_failure_reaps(const std::string& worker_path) {
     require(pool == nullptr, "create must fail on a partial barrier");
     require(spawn_calls == 2, "the factory must be called exactly twice");
     require(error.find("2/2") != std::string::npos, "error names the failing slot: " + error);
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
     // The reaped first worker's process must be gone.
-    require(worker_child_count() == 0, "no worker child survives a failed barrier");
+    require(wait_for([] { return worker_child_count() == 0; }, std::chrono::seconds(3)),
+            "no worker child survives a failed barrier");
 #endif
     std::cout << "PASS: startup failure reaps the started workers" << std::endl;
 }
 
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
+// Deterministic replacement barrier so fast runners (e.g., macOS Apple Silicon)
+// cannot finish spawning a replacement worker after the 20 ms backoff before
+// the test observes the intermediate N-1 / 0 ready count.
+struct ReplacementGate {
+    std::mutex mutex;
+    std::condition_variable cv;
+    int allowed_spawns = 0;
+    int total_spawns = 0;
+
+    explicit ReplacementGate(int initial_allowed) : allowed_spawns(initial_allowed) {}
+
+    void allow_next() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            ++allowed_spawns;
+        }
+        cv.notify_all();
+    }
+
+    static WorkerExecutor::WorkerFactory wrap(const std::shared_ptr<ReplacementGate>& self,
+                                              WorkerExecutor::WorkerFactory inner) {
+        return [inner = std::move(inner), self](workerlet_worker** out,
+                                                std::string* factory_error) -> bool {
+            {
+                std::unique_lock<std::mutex> lock(self->mutex);
+                const int my_turn = ++self->total_spawns;
+                self->cv.wait(lock, [&] { return self->allowed_spawns >= my_turn; });
+            }
+            return inner(out, factory_error);
+        };
+    }
+};
+
 void test_n_to_n_minus_1_to_n(const std::string& worker_path) {
     std::string error;
-    std::shared_ptr<GenerationPool> pool =
-        GenerationPool::create(pool_options(worker_path, 2), &error);
+    auto gate = std::make_shared<ReplacementGate>(2);
+    GenerationPoolOptions options = pool_options(worker_path, 2);
+    options.factory = ReplacementGate::wrap(gate, std::move(options.factory));
+    std::shared_ptr<GenerationPool> pool = GenerationPool::create(options, &error);
     require(pool != nullptr, "create N=2: " + error);
     round_trip(*pool, 20);
     // Fault injection: SIGKILL one worker (poisoned exit, exactly what the
@@ -414,7 +482,9 @@ void test_n_to_n_minus_1_to_n(const std::string& worker_path) {
             "ready set must drop to N-1 after the kill");
     require(pool->state() == GenerationPool::State::kActive, "the generation stays active at N-1");
     round_trip(*pool, 21); // the survivor serves
-    // Replacement: the fleet returns to N (§8.3), then serves again.
+    // Replacement: release the gated replacement so the fleet returns to N
+    // (§8.3), then serves again.
+    gate->allow_next();
     require(wait_for([&] { return pool->ready_workers() == 2; }, std::chrono::seconds(15)),
             "replacement must bring the fleet back to N");
     round_trip(*pool, 22);
@@ -425,8 +495,10 @@ void test_n_to_n_minus_1_to_n(const std::string& worker_path) {
 
 void test_zero_ready_503_point(const std::string& worker_path) {
     std::string error;
-    std::shared_ptr<GenerationPool> pool =
-        GenerationPool::create(pool_options(worker_path, 1), &error);
+    auto gate = std::make_shared<ReplacementGate>(1);
+    GenerationPoolOptions options = pool_options(worker_path, 1);
+    options.factory = ReplacementGate::wrap(gate, std::move(options.factory));
+    std::shared_ptr<GenerationPool> pool = GenerationPool::create(options, &error);
     require(pool != nullptr, "create N=1: " + error);
     WorkerExecutor* original = pool->pick_worker();
     require(original != nullptr, "initial pick returns the worker");
@@ -441,6 +513,7 @@ void test_zero_ready_503_point(const std::string& worker_path) {
     require(pool->state() == GenerationPool::State::kActive, "active with a replacement pending");
     // The replacement comes READY and becomes the ONLY routing target —
     // new requests enter the replacement, never the dead worker.
+    gate->allow_next();
     require(wait_for([&] { return pool->ready_workers() == 1; }, std::chrono::seconds(15)),
             "replacement must reach READY");
     WorkerExecutor* replacement = pool->pick_worker();
@@ -455,8 +528,10 @@ void test_zero_ready_503_point(const std::string& worker_path) {
 
 void test_crash_budget_quarantine(const std::string& worker_path) {
     std::string error;
-    std::shared_ptr<GenerationPool> pool =
-        GenerationPool::create(pool_options(worker_path, 1), &error);
+    auto gate = std::make_shared<ReplacementGate>(1);
+    GenerationPoolOptions options = pool_options(worker_path, 1);
+    options.factory = ReplacementGate::wrap(gate, std::move(options.factory));
+    std::shared_ptr<GenerationPool> pool = GenerationPool::create(options, &error);
     require(pool != nullptr, "create N=1: " + error);
     // Two kills fit the budget (max_events=2): each is replaced.
     for (int round = 0; round < 2; ++round) {
@@ -465,9 +540,13 @@ void test_crash_budget_quarantine(const std::string& worker_path) {
         kill_worker_child();
         require(wait_for([&] { return pool->ready_workers() == 0; }, std::chrono::seconds(15)),
                 "kill must drop the ready set");
+        gate->allow_next();
         require(wait_for([&] { return pool->ready_workers() == 1; }, std::chrono::seconds(15)),
                 "within-budget exit must be replaced");
     }
+    // Ungate any further spawn so quarantine suppression on the third kill is
+    // proven by the recovery policy itself rather than by the test gate.
+    gate->allow_next();
     // The third exit exceeds the budget: quarantine suppresses the
     // replacement — a bounded negative probe (well beyond the 20ms backoff
     // plus a full spawn) must observe no recovery.
@@ -613,7 +692,7 @@ void test_notification_does_not_own_pool(const std::string& worker_path, bool ad
               << " notification vs final owner release reaps pool/factory" << std::endl;
 }
 
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
 void test_final_owner_during_replacement(const std::string& worker_path) {
     struct Gate {
         std::mutex mutex;
@@ -1161,7 +1240,7 @@ int main(int argc, char** argv) {
 #if defined(_WIN32)
     native_no_worker_children();
 #endif
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
     test_final_owner_during_replacement(worker_path);
 #if defined(_WIN32)
     native_no_worker_children();

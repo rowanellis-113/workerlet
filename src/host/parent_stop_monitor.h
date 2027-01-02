@@ -7,7 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
+#include "common/host_thread.h"
 
 namespace workerlet::host {
 
@@ -31,7 +31,7 @@ class ParentStopMonitor {
     std::atomic<bool> cancelled_{false};
     std::mutex mutex_;
     std::condition_variable cv_;
-    std::thread thread_;
+    workerlet::HostThread thread_;
     std::string error_;
 };
 

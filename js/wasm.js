@@ -1,6 +1,7 @@
 import core from 'tjs:internal/core';
 import { nativeWebAssembly as NativeWebAssembly } from 'txiki-polyfills/wasm.js';
 import { runtimeIntrinsics } from './runtime-intrinsics.js';
+import { registerNonCloneablePlatformPrototype } from './structured-clone.js';
 export { NativeWebAssembly as WebAssembly };
 
 if (NativeWebAssembly) {
@@ -296,5 +297,15 @@ if (NativeWebAssembly) {
   if (typeof nativeCompileStreaming === 'function') {
     NativeWebAssembly.compileStreaming = compileStreaming;
     NativeWebAssembly.instantiateStreaming = instantiateStreaming;
+  }
+
+  for (const ctor of [
+    Module,
+    NativeInstance,
+    Memory,
+    NativeWebAssembly.Table,
+    NativeWebAssembly.Global,
+  ]) {
+    registerNonCloneablePlatformPrototype(ctor?.prototype);
   }
 }

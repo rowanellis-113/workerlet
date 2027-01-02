@@ -177,7 +177,11 @@ export function initNodeUrlModules(P, _native, globalsState) {
   querystringModule.default = querystringModule;
 
   // ---- node:url ----
-  function fileURLToPath(url) {
+  function isAsciiAlpha(cc) {
+    return (cc >= 65 && cc <= 90) || (cc >= 97 && cc <= 122);
+  }
+
+  function fileURLToPath(url, options) {
     const u = typeof url === 'string' ? new URLCtor(url) : url;
     if (!(u instanceof URLCtor) || u.protocol !== 'file:') {
       throw createNodeError(
@@ -186,6 +190,56 @@ export function initNodeUrlModules(P, _native, globalsState) {
         TypeErrorCtor,
       );
     }
+    const isWin = Boolean(options && typeof options === 'object' && P.getOpt(options, 'windows'));
+    const pathname = u.pathname;
+    if (isWin) {
+      // Reject percent-encoded '/' (%2f/%2F) and '\' (%5c/%5C) per Node.js contract.
+      for (let i = 0; i < pathname.length; i++) {
+        if (P.stringCharCodeAt(pathname, i) === 37 && i + 2 < pathname.length) {
+          const c1 = P.stringCharCodeAt(pathname, i + 1);
+          const c2 = P.stringCharCodeAt(pathname, i + 2);
+          if ((c1 === 50 && (c2 === 102 || c2 === 70)) || (c1 === 53 && (c2 === 99 || c2 === 67))) {
+            const err = createNodeError(
+              'ERR_INVALID_FILE_URL_PATH',
+              'File URL path must not include encoded \\ or / characters',
+              TypeErrorCtor,
+            );
+            err.input = u;
+            throw err;
+          }
+        }
+      }
+      const decoded = intrinsicDecodeURIComponent(pathname);
+      if (stringIndexOf(decoded, '\0') !== -1) {
+        const err = createNodeError(
+          'ERR_INVALID_FILE_URL_PATH',
+          'File URL path must not contain NUL bytes',
+          TypeErrorCtor,
+        );
+        err.input = u;
+        throw err;
+      }
+      const winPath = stringReplace(decoded, /\//g, '\\');
+      if (u.hostname !== '' && u.hostname !== 'localhost') {
+        const host = domainToUnicode(u.hostname) || u.hostname;
+        return `\\\\${host}${winPath}`;
+      }
+      if (
+        winPath.length < 3 ||
+        P.stringCharCodeAt(winPath, 0) !== 92 ||
+        !isAsciiAlpha(P.stringCharCodeAt(winPath, 1)) ||
+        P.stringCharCodeAt(winPath, 2) !== 58
+      ) {
+        const err = createNodeError(
+          'ERR_INVALID_FILE_URL_PATH',
+          'File URL path must be absolute',
+          TypeErrorCtor,
+        );
+        err.input = u;
+        throw err;
+      }
+      return stringSlice(winPath, 1);
+    }
     if (u.hostname !== '' && u.hostname !== 'localhost') {
       throw createNodeError(
         'ERR_INVALID_FILE_URL_HOST',
@@ -193,7 +247,6 @@ export function initNodeUrlModules(P, _native, globalsState) {
         TypeErrorCtor,
       );
     }
-    const pathname = u.pathname;
     // Reject percent-encoded '/' (%2f/%2F) before decoding per Node.js contract.
     for (let i = 0; i < pathname.length; i++) {
       if (P.stringCharCodeAt(pathname, i) === 37 && i + 2 < pathname.length) {

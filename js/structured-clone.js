@@ -4,16 +4,31 @@
 import core from 'tjs:internal/core';
 import { cloneDomException } from './dom-exception.js';
 import { runtimeIntrinsics } from './runtime-intrinsics.js';
-import { getStreamGlobal, isStreamInstance, streamGlobals } from './stream-globals.js';
+import {
+  captureStreamAccessors,
+  getStreamGlobal,
+  isStreamInstance,
+  streamAccessors,
+  streamGlobals,
+} from './stream-globals.js';
 
 const {
+  Object: ObjectCtor,
   Array: ArrayCtor,
   ArrayBuffer: ArrayBufferCtor,
   DataView: DataViewCtor,
   DOMException: DOMExceptionCtor,
+  Error: ErrorCtor,
+  EvalError: EvalErrorCtor,
+  RangeError: RangeErrorCtor,
+  ReferenceError: ReferenceErrorCtor,
+  SyntaxError: SyntaxErrorCtor,
+  TypeError: TypeErrorCtor,
+  URIError: URIErrorCtor,
+  AggregateError: AggregateErrorCtor,
+  String: StringCtor,
   Map: MapCtor,
   Set: SetCtor,
-  TypeError: TypeErrorCtor,
   Uint8Array: Uint8ArrayCtor,
   WeakMap: WeakMapCtor,
   Int8Array: Int8ArrayCtor,
@@ -32,6 +47,7 @@ const {
   mathMin,
   objectDefineProperty,
   objectGetOwnPropertyDescriptor,
+  objectGetPrototypeOf,
   objectKeys,
   objectHasOwn,
   mapGet,
@@ -44,10 +60,15 @@ const {
   weakMapGet,
   weakMapSet,
   promiseCatch,
+  symIterator,
+  arrayBufferIsView,
+  arrayBufferByteLengthGet: abByteLength,
   arrayBufferDetachedGet: detached,
   typedArrayBufferGet: typedBuffer,
   typedArrayByteOffsetGet: typedOffset,
+  typedArrayByteLengthGet: typedByteLength,
   typedArrayLengthGet: typedLength,
+  typedArrayAt,
   dataViewBufferGet: dataBuffer,
   dataViewByteOffsetGet: dataOffset,
   dataViewByteLengthGet: dataLength,
@@ -56,10 +77,14 @@ const {
   uint8ArraySlice: u8Slice,
 } = runtimeIntrinsics;
 
+const objectPrototype = ObjectCtor.prototype;
+
 const coreSerialize = core.serialize;
 const coreDeserialize = core.deserialize;
 const coreIsArrayBuffer = core.isArrayBuffer;
 const coreIsImmutableArrayBuffer = core.isImmutableArrayBuffer;
+const coreIsNonDetachableArrayBuffer = core.isNonDetachableArrayBuffer;
+const coreIsLengthTrackingView = core.isLengthTrackingArrayBufferView;
 const coreDetachArrayBuffer = core.detachArrayBuffer;
 const classOf = core.objectClass;
 
@@ -68,7 +93,225 @@ const array = classOf([]);
 const map = classOf(new MapCtor());
 const set = classOf(new SetCtor());
 const exception = classOf(new DOMExceptionCtor());
+const errorClass = classOf(new ErrorCtor());
 const dataView = classOf(new DataViewCtor(new ArrayBufferCtor(0)));
+
+const errorConstructors = new MapCtor([
+  ['Error', ErrorCtor],
+  ['EvalError', EvalErrorCtor],
+  ['RangeError', RangeErrorCtor],
+  ['ReferenceError', ReferenceErrorCtor],
+  ['SyntaxError', SyntaxErrorCtor],
+  ['TypeError', TypeErrorCtor],
+  ['URIError', URIErrorCtor],
+  ['AggregateError', AggregateErrorCtor],
+]);
+
+// Primordial set of non-cloneable Web IDL platform prototypes registered at
+// startup and on lazy global materialization. Plain user ES6 class instances
+// are NOT in this set and continue to clone as plain objects per HTML spec.
+const nonCloneablePlatformPrototypes = new SetCtor();
+const streamPlatformNames = [
+  'ReadableStream',
+  'ReadableStreamDefaultController',
+  'ReadableByteStreamController',
+  'ReadableStreamBYOBRequest',
+  'ReadableStreamDefaultReader',
+  'ReadableStreamBYOBReader',
+  'WritableStream',
+  'WritableStreamDefaultController',
+  'WritableStreamDefaultWriter',
+  'ByteLengthQueuingStrategy',
+  'CountQueuingStrategy',
+  'TransformStream',
+  'TransformStreamDefaultController',
+];
+let streamProtosRegistered = false;
+
+export function registerNonCloneablePlatformPrototype(proto) {
+  if (proto !== null && proto !== undefined && typeof proto === 'object') {
+    fnCall.call(setAdd, nonCloneablePlatformPrototypes, proto);
+  }
+}
+
+function isNonCloneablePlatformObject(source) {
+  let proto = objectGetPrototypeOf(source);
+  if (proto === objectPrototype || proto === null) {
+    return false;
+  }
+  if (!streamProtosRegistered && streamGlobals.ReadableStream !== undefined) {
+    streamProtosRegistered = true;
+    for (let i = 0; i < streamPlatformNames.length; ++i) {
+      registerNonCloneablePlatformPrototype(streamGlobals[streamPlatformNames[i]]?.prototype);
+    }
+  }
+  while (proto !== null && proto !== objectPrototype) {
+    if (fnCall.call(setHas, nonCloneablePlatformPrototypes, proto)) {
+      return true;
+    }
+    proto = objectGetPrototypeOf(proto);
+  }
+  return false;
+}
+
+// Primordial Blob / File cloner registered by js/bootstrap.js before user code runs.
+let blobCtor = null;
+let fileCtor = null;
+let blobGetParts = null;
+let blobSizeGet = null;
+let blobTypeGet = null;
+let fileNameGet = null;
+let fileLastModifiedGet = null;
+
+export function registerBlobCloner({ Blob, File, NativeFile, getBlobParts }) {
+  blobCtor = Blob ?? null;
+  fileCtor = File ?? null;
+  blobGetParts = typeof getBlobParts === 'function' ? getBlobParts : null;
+  blobSizeGet = Blob ? (objectGetOwnPropertyDescriptor(Blob.prototype, 'size')?.get ?? null) : null;
+  blobTypeGet = Blob ? (objectGetOwnPropertyDescriptor(Blob.prototype, 'type')?.get ?? null) : null;
+  const fileProto = NativeFile ? NativeFile.prototype : File ? File.prototype : null;
+  fileNameGet = fileProto ? (objectGetOwnPropertyDescriptor(fileProto, 'name')?.get ?? null) : null;
+  fileLastModifiedGet = fileProto
+    ? (objectGetOwnPropertyDescriptor(fileProto, 'lastModified')?.get ?? null)
+    : null;
+}
+
+function singleItemIterable(item) {
+  return {
+    __proto__: null,
+    [symIterator]() {
+      let done = false;
+      return {
+        __proto__: null,
+        next() {
+          if (done) {
+            return { __proto__: null, value: undefined, done: true };
+          }
+          done = true;
+          return { __proto__: null, value: item, done: false };
+        },
+      };
+    },
+  };
+}
+
+function copyBlobParts(parts, out, offset) {
+  for (let i = 0; i < parts.length; ++i) {
+    const part = parts[i];
+    if (arrayBufferIsView(part)) {
+      fnCall.call(u8Set, out, part, offset);
+      offset += fnCall.call(typedByteLength, part);
+    } else {
+      offset = copyBlobParts(blobGetParts(part), out, offset);
+    }
+  }
+  return offset;
+}
+
+function tryCloneBlobOrFile(source) {
+  if (blobCtor === null || blobGetParts === null) {
+    return undefined;
+  }
+  let parts;
+  try {
+    parts = blobGetParts(source);
+  } catch {
+    return undefined;
+  }
+  const size = blobSizeGet !== null ? fnCall.call(blobSizeGet, source) : 0;
+  const type = blobTypeGet !== null ? fnCall.call(blobTypeGet, source) : '';
+  const bytes = new Uint8ArrayCtor(size);
+  if (size > 0) {
+    copyBlobParts(parts, bytes, 0);
+  }
+  if (fileCtor !== null && fileNameGet !== null) {
+    let isFile = false;
+    let name = '';
+    let lastModified = 0;
+    try {
+      name = fnCall.call(fileNameGet, source);
+      lastModified = fileLastModifiedGet !== null ? fnCall.call(fileLastModifiedGet, source) : 0;
+      isFile = true;
+    } catch {
+      isFile = false;
+    }
+    if (isFile) {
+      return new fileCtor(singleItemIterable(bytes), name, {
+        __proto__: null,
+        type,
+        lastModified,
+      });
+    }
+  }
+  return new blobCtor(singleItemIterable(bytes), { __proto__: null, type });
+}
+
+// Primordial CryptoKey cloner registered by js/bootstrap.js before user code runs.
+let cryptoKeyCtor = null;
+let cryptoKeyGetData = null;
+let cryptoKeyTypeGet = null;
+let cryptoKeyExtractableGet = null;
+let cryptoKeyAlgorithmGet = null;
+let cryptoKeyUsagesGet = null;
+
+export function registerCryptoKeyCloner({ CryptoKey, getKeyData }) {
+  cryptoKeyCtor = CryptoKey ?? null;
+  cryptoKeyGetData = typeof getKeyData === 'function' ? getKeyData : null;
+  if (CryptoKey) {
+    const proto = CryptoKey.prototype;
+    cryptoKeyTypeGet = objectGetOwnPropertyDescriptor(proto, 'type')?.get ?? null;
+    cryptoKeyExtractableGet = objectGetOwnPropertyDescriptor(proto, 'extractable')?.get ?? null;
+    cryptoKeyAlgorithmGet = objectGetOwnPropertyDescriptor(proto, 'algorithm')?.get ?? null;
+    cryptoKeyUsagesGet = objectGetOwnPropertyDescriptor(proto, 'usages')?.get ?? null;
+  }
+}
+
+function cloneCryptoAlgorithm(val) {
+  if (val === null || typeof val !== 'object') {
+    return val;
+  }
+  if (val instanceof Uint8ArrayCtor) {
+    return fnCall.call(u8Slice, val, 0);
+  }
+  const out = {};
+  const keys = objectKeys(val);
+  for (let i = 0; i < keys.length; ++i) {
+    const k = keys[i];
+    objectDefineProperty(out, k, {
+      value: cloneCryptoAlgorithm(val[k]),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
+
+function tryCloneCryptoKey(source) {
+  if (cryptoKeyCtor === null || cryptoKeyGetData === null || cryptoKeyTypeGet === null) {
+    return undefined;
+  }
+  let type;
+  try {
+    type = fnCall.call(cryptoKeyTypeGet, source);
+  } catch {
+    return undefined;
+  }
+  const keyData = cryptoKeyGetData(source);
+  if (keyData === undefined) {
+    return undefined;
+  }
+  const keyDataCopy =
+    keyData instanceof Uint8ArrayCtor ? fnCall.call(u8Slice, keyData, 0) : keyData;
+  const extractable = fnCall.call(cryptoKeyExtractableGet, source);
+  const algorithm = cloneCryptoAlgorithm(fnCall.call(cryptoKeyAlgorithmGet, source));
+  const rawUsages = fnCall.call(cryptoKeyUsagesGet, source);
+  const usages = [];
+  for (let i = 0; i < rawUsages.length; ++i) {
+    fnCall.call(arrayPush, usages, rawUsages[i]);
+  }
+  return new cryptoKeyCtor(type, extractable, algorithm, usages, keyDataCopy);
+}
 
 const viewConstructors = new MapCtor([[dataView, DataViewCtor]]);
 for (const ctor of [
@@ -111,47 +354,19 @@ export function registerMessagePortTransferAdapter(adapter) {
   portAdapter = adapter;
 }
 
-// PR32-P1-1: use startup-captured streamGlobals/isStreamInstance so structuredClone
-// never wakes lazy js/streams.js or reads mutable globalThis.*Stream / Symbol.hasInstance.
-let cachedRsLockedGet = null;
-let cachedWsLockedGet = null;
-let cachedTsReadableGet = null;
-let cachedTsWritableGet = null;
-let cachedRsPipeTo = null;
-let cachedRsGetReader = null;
-
+// PR32-P1-1 & PR43-P1-4: use streamAccessors captured at the exact instant
+// stream-module.js finishes defining constructors (before user code sees them),
+// so structuredClone never wakes lazy js/streams.js or reads user-mutated
+// stream prototypes.
 function ensureStreamAccessors() {
-  if (cachedRsLockedGet === null && streamGlobals.ReadableStream) {
-    cachedRsLockedGet = objectGetOwnPropertyDescriptor(
-      streamGlobals.ReadableStream.prototype,
-      'locked',
-    )?.get;
-    cachedRsPipeTo = streamGlobals.ReadableStream.prototype.pipeTo;
-    cachedRsGetReader = streamGlobals.ReadableStream.prototype.getReader;
-  }
-  if (cachedWsLockedGet === null && streamGlobals.WritableStream) {
-    cachedWsLockedGet = objectGetOwnPropertyDescriptor(
-      streamGlobals.WritableStream.prototype,
-      'locked',
-    )?.get;
-  }
-  if (cachedTsReadableGet === null && streamGlobals.TransformStream) {
-    cachedTsReadableGet = objectGetOwnPropertyDescriptor(
-      streamGlobals.TransformStream.prototype,
-      'readable',
-    )?.get;
-    cachedTsWritableGet = objectGetOwnPropertyDescriptor(
-      streamGlobals.TransformStream.prototype,
-      'writable',
-    )?.get;
-  }
+  captureStreamAccessors(false);
 }
 
 function isGenuineReadableStream(v) {
   if (!isStreamInstance(v, 'ReadableStream')) return false;
   ensureStreamAccessors();
   try {
-    fnCall.call(cachedRsLockedGet, v);
+    fnCall.call(streamAccessors.rsLockedGet, v);
     return true;
   } catch {
     return false;
@@ -162,7 +377,7 @@ function isGenuineWritableStream(v) {
   if (!isStreamInstance(v, 'WritableStream')) return false;
   ensureStreamAccessors();
   try {
-    fnCall.call(cachedWsLockedGet, v);
+    fnCall.call(streamAccessors.wsLockedGet, v);
     return true;
   } catch {
     return false;
@@ -173,8 +388,8 @@ function isGenuineTransformStream(v) {
   if (!isStreamInstance(v, 'TransformStream')) return false;
   ensureStreamAccessors();
   try {
-    fnCall.call(cachedTsReadableGet, v);
-    fnCall.call(cachedTsWritableGet, v);
+    fnCall.call(streamAccessors.tsReadableGet, v);
+    fnCall.call(streamAccessors.tsWritableGet, v);
     return true;
   } catch {
     return false;
@@ -201,7 +416,7 @@ function transferStreamObject(stream) {
     // Preserve byte ReadableStream (type: 'bytes') BYOB capability.
     const ctrl = stream._readableStreamController;
     if (ctrl && typeof ctrl === 'object' && '_byobRequest' in ctrl) {
-      const reader = fnCall.call(cachedRsGetReader, stream);
+      const reader = fnCall.call(streamAccessors.rsGetReader, stream);
       return new RS({
         type: 'bytes',
         async pull(c) {
@@ -236,22 +451,22 @@ function transferStreamObject(stream) {
     const ts = new TS();
     fnCall.call(
       promiseCatch,
-      fnCall.call(cachedRsPipeTo, stream, fnCall.call(cachedTsWritableGet, ts)),
+      fnCall.call(streamAccessors.rsPipeTo, stream, fnCall.call(streamAccessors.tsWritableGet, ts)),
       () => {},
     );
-    return fnCall.call(cachedTsReadableGet, ts);
+    return fnCall.call(streamAccessors.tsReadableGet, ts);
   }
   if (isGenuineWritableStream(stream)) {
     const ts = new TS();
     fnCall.call(
       promiseCatch,
-      fnCall.call(cachedRsPipeTo, fnCall.call(cachedTsReadableGet, ts), stream),
+      fnCall.call(streamAccessors.rsPipeTo, fnCall.call(streamAccessors.tsReadableGet, ts), stream),
       () => {},
     );
-    return fnCall.call(cachedTsWritableGet, ts);
+    return fnCall.call(streamAccessors.tsWritableGet, ts);
   }
-  const readable = transferStreamObject(fnCall.call(cachedTsReadableGet, stream));
-  const writable = transferStreamObject(fnCall.call(cachedTsWritableGet, stream));
+  const readable = transferStreamObject(fnCall.call(streamAccessors.tsReadableGet, stream));
+  const writable = transferStreamObject(fnCall.call(streamAccessors.tsWritableGet, stream));
   // Construct a genuinely branded TransformStream instance (passes Web IDL getter brand checks).
   const out = new TS();
   out._readable = readable;
@@ -262,9 +477,12 @@ function transferStreamObject(stream) {
 function validateTransferStreamItem(item, seenEndpoints) {
   ensureStreamAccessors();
   if (isGenuineTransformStream(item)) {
-    const r = fnCall.call(cachedTsReadableGet, item);
-    const w = fnCall.call(cachedTsWritableGet, item);
-    if (fnCall.call(cachedRsLockedGet, r) || fnCall.call(cachedWsLockedGet, w)) {
+    const r = fnCall.call(streamAccessors.tsReadableGet, item);
+    const w = fnCall.call(streamAccessors.tsWritableGet, item);
+    if (
+      fnCall.call(streamAccessors.rsLockedGet, r) ||
+      fnCall.call(streamAccessors.wsLockedGet, w)
+    ) {
       throw cloneError('Cannot transfer a locked stream');
     }
     if (fnCall.call(setHas, seenEndpoints, r) || fnCall.call(setHas, seenEndpoints, w)) {
@@ -275,7 +493,7 @@ function validateTransferStreamItem(item, seenEndpoints) {
     return true;
   }
   if (isGenuineReadableStream(item)) {
-    if (fnCall.call(cachedRsLockedGet, item)) {
+    if (fnCall.call(streamAccessors.rsLockedGet, item)) {
       throw cloneError('Cannot transfer a locked stream');
     }
     if (fnCall.call(setHas, seenEndpoints, item)) {
@@ -285,7 +503,7 @@ function validateTransferStreamItem(item, seenEndpoints) {
     return true;
   }
   if (isGenuineWritableStream(item)) {
-    if (fnCall.call(cachedWsLockedGet, item)) {
+    if (fnCall.call(streamAccessors.wsLockedGet, item)) {
       throw cloneError('Cannot transfer a locked stream');
     }
     if (fnCall.call(setHas, seenEndpoints, item)) {
@@ -321,8 +539,11 @@ export function structuredCloneWithTransfer(value, transferItems, portContext) {
       if (fnCall.call(detached, item)) {
         throw cloneError('Cannot transfer a detached ArrayBuffer');
       }
-      if (coreIsImmutableArrayBuffer(item)) {
-        throw cloneError('Cannot transfer an immutable ArrayBuffer');
+      if (
+        coreIsImmutableArrayBuffer(item) ||
+        (coreIsNonDetachableArrayBuffer && coreIsNonDetachableArrayBuffer(item))
+      ) {
+        throw cloneError('ArrayBuffer is not detachable');
       }
       fnCall.call(setAdd, transfers, item);
     } else if (validateTransferStreamItem(item, preEndpoints)) {
@@ -367,8 +588,38 @@ export function structuredCloneWithTransfer(value, transferItems, portContext) {
       return record;
     }
     const kind = classOf(source);
-    if (kind === ordinary || kind === array) {
-      const copy = kind === array ? new ArrayCtor(source.length) : {};
+    if (kind === ordinary) {
+      const clonedBlob = tryCloneBlobOrFile(source);
+      if (clonedBlob !== undefined) {
+        record.copy = clonedBlob;
+        return record;
+      }
+      const clonedKey = tryCloneCryptoKey(source);
+      if (clonedKey !== undefined) {
+        record.copy = clonedKey;
+        return record;
+      }
+      if (isNonCloneablePlatformObject(source)) {
+        throw cloneError('Value cannot be cloned');
+      }
+      const copy = {};
+      record.copy = copy;
+      const keys = objectKeys(source);
+      for (let i = 0; i < keys.length; ++i) {
+        const key = keys[i];
+        if (!objectHasOwn(source, key)) continue;
+        const child = capture(source[key]);
+        fnCall.call(arrayPush, links, () =>
+          objectDefineProperty(copy, key, {
+            value: child.copy,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          }),
+        );
+      }
+    } else if (kind === array) {
+      const copy = new ArrayCtor(source.length);
       record.copy = copy;
       const keys = objectKeys(source);
       for (let i = 0; i < keys.length; ++i) {
@@ -410,18 +661,93 @@ export function structuredCloneWithTransfer(value, transferItems, portContext) {
       }
     } else if (kind === exception) {
       record.copy = cloneDomException(source);
+    } else if (kind === errorClass) {
+      const rawName = source.name;
+      const ErrorSubCtor =
+        typeof rawName === 'string' && fnCall.call(mapHas, errorConstructors, rawName)
+          ? fnCall.call(mapGet, errorConstructors, rawName)
+          : ErrorCtor;
+      const hasMessage = objectHasOwn(source, 'message');
+      const message = hasMessage ? StringCtor(source.message) : undefined;
+      const stack = source.stack;
+      const copy =
+        ErrorSubCtor === AggregateErrorCtor
+          ? hasMessage
+            ? new AggregateErrorCtor([], message)
+            : new AggregateErrorCtor([])
+          : hasMessage
+            ? new ErrorSubCtor(message)
+            : new ErrorSubCtor();
+      if (typeof stack === 'string') {
+        objectDefineProperty(copy, 'stack', {
+          value: stack,
+          writable: true,
+          enumerable: false,
+          configurable: true,
+        });
+      }
+      record.copy = copy;
+      if (objectHasOwn(source, 'cause')) {
+        const causeRecord = capture(source.cause);
+        fnCall.call(arrayPush, links, () =>
+          objectDefineProperty(copy, 'cause', {
+            value: causeRecord.copy,
+            writable: true,
+            enumerable: false,
+            configurable: true,
+          }),
+        );
+      }
+      if (ErrorSubCtor === AggregateErrorCtor && objectHasOwn(source, 'errors')) {
+        const errorsRecord = capture(source.errors);
+        fnCall.call(arrayPush, links, () =>
+          objectDefineProperty(copy, 'errors', {
+            value: errorsRecord.copy,
+            writable: true,
+            enumerable: false,
+            configurable: true,
+          }),
+        );
+      }
     } else if (fnCall.call(mapHas, viewConstructors, kind)) {
       const isData = kind === dataView;
       const buffer = fnCall.call(isData ? dataBuffer : typedBuffer, source);
       if (coreIsArrayBuffer(buffer) && fnCall.call(detached, buffer)) {
         throw cloneError('Cannot clone a detached view');
       }
+      let offset;
+      let length;
+      let byteLength;
+      try {
+        if (!isData && typedArrayAt) {
+          fnCall.call(typedArrayAt, source, 0);
+        }
+        offset = fnCall.call(isData ? dataOffset : typedOffset, source);
+        length = fnCall.call(isData ? dataLength : typedLength, source);
+        byteLength = isData ? length : fnCall.call(typedByteLength, source);
+      } catch {
+        throw cloneError('Cannot clone an out-of-bounds view');
+      }
+      if (coreIsArrayBuffer(buffer) && offset + byteLength > fnCall.call(abByteLength, buffer)) {
+        throw cloneError('Cannot clone an out-of-bounds view');
+      }
+      const isLengthTracking =
+        typeof coreIsLengthTrackingView === 'function'
+          ? Boolean(coreIsLengthTrackingView(source))
+          : false;
       const backing = capture(buffer);
-      const offset = fnCall.call(isData ? dataOffset : typedOffset, source);
-      const length = fnCall.call(isData ? dataLength : typedLength, source);
       const ctor = fnCall.call(mapGet, viewConstructors, kind);
-      fnCall.call(arrayPush, views, () => {
-        record.copy = new ctor(backing.copy, offset, length);
+      fnCall.call(arrayPush, views, {
+        source,
+        buffer,
+        isData,
+        isLengthTracking,
+        backing,
+        offset,
+        length,
+        byteLength,
+        ctor,
+        record,
       });
     } else {
       record.copy = cloneLeafNative(source);
@@ -432,7 +758,7 @@ export function structuredCloneWithTransfer(value, transferItems, portContext) {
   const root = capture(value);
 
   // Phase C: Post-capture re-validation before any side effect (getters during
-  // Phase B may have detached/frozen a buffer, locked a stream, or closed a port).
+  // Phase B may have detached/frozen/shrunk a buffer, locked a stream, or closed a port).
   const seenEndpoints = new SetCtor();
   for (let i = 0; i < transferItems.length; ++i) {
     const item = transferItems[i];
@@ -442,11 +768,40 @@ export function structuredCloneWithTransfer(value, transferItems, portContext) {
       if (fnCall.call(detached, item)) {
         throw cloneError('Transfer buffer was detached during clone');
       }
-      if (coreIsImmutableArrayBuffer(item)) {
-        throw cloneError('Cannot transfer an immutable ArrayBuffer');
+      if (
+        coreIsImmutableArrayBuffer(item) ||
+        (coreIsNonDetachableArrayBuffer && coreIsNonDetachableArrayBuffer(item))
+      ) {
+        throw cloneError('ArrayBuffer is not detachable');
       }
     } else {
       validateTransferStreamItem(item, seenEndpoints);
+    }
+  }
+  for (let i = 0; i < views.length; ++i) {
+    const v = views[i];
+    if (coreIsArrayBuffer(v.buffer)) {
+      if (fnCall.call(detached, v.buffer)) {
+        throw cloneError('View backing ArrayBuffer was detached during clone');
+      }
+      const curBufLen = fnCall.call(abByteLength, v.buffer);
+      if (v.offset + v.byteLength > curBufLen) {
+        throw cloneError('View backing ArrayBuffer was shrunk out of bounds during clone');
+      }
+      let curOffset;
+      let curByteLength;
+      try {
+        if (!v.isData && typedArrayAt) {
+          fnCall.call(typedArrayAt, v.source, 0);
+        }
+        curOffset = fnCall.call(v.isData ? dataOffset : typedOffset, v.source);
+        curByteLength = fnCall.call(v.isData ? dataLength : typedByteLength, v.source);
+      } catch {
+        throw cloneError('View backing ArrayBuffer was shrunk out of bounds during clone');
+      }
+      if (curOffset !== v.offset || curByteLength < v.byteLength) {
+        throw cloneError('View backing ArrayBuffer was shrunk out of bounds during clone');
+      }
     }
   }
 
@@ -471,7 +826,14 @@ export function structuredCloneWithTransfer(value, transferItems, portContext) {
       ? portAdapter.mintTransferredPorts(transferPorts, portPlaceholders)
       : [];
 
-  for (let i = 0; i < views.length; ++i) views[i]();
+  for (let i = 0; i < views.length; ++i) {
+    const v = views[i];
+    v.record.copy = v.isLengthTracking
+      ? v.offset === 0
+        ? new v.ctor(v.backing.copy)
+        : new v.ctor(v.backing.copy, v.offset)
+      : new v.ctor(v.backing.copy, v.offset, v.length);
+  }
   for (let i = 0; i < links.length; ++i) links[i]();
 
   return { data: root.copy, ports };

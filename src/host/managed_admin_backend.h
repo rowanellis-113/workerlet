@@ -15,7 +15,7 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <thread>
+#include "common/host_thread.h"
 #include <vector>
 
 struct workerlet_worker;
@@ -78,7 +78,7 @@ class AsyncAdminBackend final : public AdminBackend {
     // Running + queued operations (released when the worker finishes).
     std::size_t pending_count_ = 0;
     bool stopping_ = false;
-    std::thread worker_;
+    workerlet::HostThread worker_;
     // operation_id -> last recorded status; running and terminal states
     // both live here so operation_status can observe progress.
     std::map<std::string, OperationStatus> registry_;

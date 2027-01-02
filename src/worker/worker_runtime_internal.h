@@ -318,6 +318,7 @@ class WorkerRuntime {
         uint64_t coupling_deadline_ns = 0;
         uint64_t request_id = 0;
         uint64_t origin_generation = 0;
+        uint64_t state_origin_generation = 0;
         uint64_t handshake_origin_generation = 0;
         bool has_handshake_origin_generation = false;
         JSValue callback = JS_UNDEFINED;
@@ -458,6 +459,8 @@ class WorkerRuntime {
     static int promise_scope_capture(JSContext* ctx, void* opaque, void** out);
     static void promise_scope_release(void* context, void* opaque);
     static uint64_t io_context_identity(const RequestToken* token);
+    static uint64_t io_state_identity(const RequestToken* token);
+    static uint64_t connection_state_identity(const ConnectionOwner& owner);
     static bool promise_scope_matches(JSContext*, void* context, void* job_context, void* opaque);
     static bool promise_scope_can_run(JSContext* ctx, void* context, void* opaque);
     static void* promise_scope_enter(JSContext* ctx, void* context, void* opaque);
@@ -471,6 +474,7 @@ class WorkerRuntime {
     bool connection_http_request_active(const ConnectionOwner& owner) const;
 
     bool origin_has_live_connection(uint64_t origin) const;
+    bool state_origin_has_live_connection(uint64_t state_gen) const;
 
     bool connection_resources_closed(const RequestToken* token) const;
     static bool connection_timer_allowed(JSContext*, void* context, int operation, void* opaque);
@@ -496,6 +500,9 @@ class WorkerRuntime {
                                          const JSHardUnwindDiag* diag, void* opaque);
     static int binding_job_hard_unwind_hook(JSContext* ctx, void* job_ctx,
                                             const JSHardUnwindDiag* diag, void* opaque);
+    static bool user_call_handler_hard_unwind_hook(JSContext* ctx, void* opaque);
+    static bool binding_call_handler_hard_unwind_hook(JSContext* ctx, void* opaque);
+    static bool binding_timer_exception_hook(JSContext* ctx, JSValueConst exception, void* opaque);
     static int binding_resource_authorize_hook(JSContext*, void* owner, void* opaque);
     void install_binding_async_hooks(JSContext* ctx);
     void release_binding_table(BindingRuntimeMethodTable* table);
@@ -980,7 +987,7 @@ class WorkerRuntime {
     void rollback_opened_proxies(BindingCloneContext& cctx);
     void teardown_unmaterialized_streams_in_value(const workerlet::NeutralValue& value);
     static size_t binding_stream_frames_for_bytes(size_t bytes);
-    static void split_staged_byte_blocks(const uint8_t* ptr, size_t len,
+    static bool split_staged_byte_blocks(const uint8_t* ptr, size_t len,
                                          std::deque<StagedByteBlock>* out);
     static JSValue on_binding_readable_chunk(JSContext* ctx, JSValueConst, int argc,
                                              JSValueConst* argv, int, JSValueConst* func_data);

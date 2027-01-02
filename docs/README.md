@@ -1,6 +1,6 @@
 # workerlet documentation
 
-[Install v0.7.3](guides/install-packages.md) · [Build from source](guides/build-from-source.md#build-v073) · [Run one app](guides/run-application.md) · [Deploy multiple versions](guides/deploy-managed.md)
+[Install v0.7.4](guides/install-packages.md) · [Build from source](guides/build-from-source.md#build-v074) · [Run one app](guides/run-application.md) · [Deploy multiple versions](guides/deploy-managed.md)
 
 ## Choose your starting point
 
@@ -11,15 +11,16 @@
 | Give an app a trusted operation | Install a [Binding](guides/use-binding-rpc-v2.md) with a `workerlet/binding-v2` manifest and grant it to the app. |
 | Check a deployment | Compare [platform controls](reference/platform-support.md), [release artifacts](reference/release-status.md) and [benchmark inputs](reference/benchmarks.md). |
 
-## Updating to v0.7.3
+## Updating to v0.7.4
 
-- **Web applications.** [Transfer streams](design/runtime/web-platform-core.md#transfer-a-stream)
-  with `structuredClone()` and [use `waitUntil()` during a WebSocket upgrade](guides/use-websockets.md#important-inbound-behaviors).
+- **Web applications.** [Transfer streams and `MessagePort`](design/runtime/web-platform-core.md#transfer-a-stream)
+  with `structuredClone()` or `MessagePort.prototype.postMessage()`, and review the
+  [v0.7.4 qualification ledger](reference/web-conformance.md#v074-robustness-sandbox-and-stream-transfer-contracts).
 - **npm applications.** Check [timer handles, stream defaults and compression](guides/use-nodejs-compat.md#nodejs-changes-in-v073).
 - **Operators.** Compare [Linux measurements](reference/benchmarks.md#what-changed-between-builds)
   and check the [build behind each result](reference/release-status.md).
 
-[Release notes](../release-notes/v0.7.3.md)
+[Release notes](../release-notes/v0.7.4.md)
 
 ## Build an application
 

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { gunzipSync } from 'node:zlib';
+import { referenceBackendModes } from './workerd-platform.mjs';
 import {
   httpCodecCases,
   httpCodecCasesForShard,
@@ -564,10 +565,7 @@ function validateHttpCodecReport(report, expected) {
   const cases = httpCodecCasesForShard(report.shard);
   assert.equal(report.runId, expected.runId);
   assert.ok(typeof report.runId === 'string' && report.runId.length > 0);
-  const backends =
-    expected.lock.release_asset === 'workerd-linux-64.gz'
-      ? ['single-worker', 'static-pool', 'managed']
-      : ['single-worker', 'static-pool'];
+  const backends = referenceBackendModes(expected.lock);
   assert.ok(['reference', ...backends].includes(report.mode));
   assert.deepEqual(report.referenceLock, expected.lock);
   assert.deepEqual(report.inputs, expected.inputs);
@@ -601,10 +599,7 @@ function compareHttpCodecReports(references, candidates, expected) {
     httpCodecShards,
   );
   assert.ok(references.every((report) => report.mode === 'reference'));
-  const modes =
-    expected.lock.release_asset === 'workerd-linux-64.gz'
-      ? ['single-worker', 'static-pool', 'managed']
-      : ['single-worker', 'static-pool'];
+  const modes = referenceBackendModes(expected.lock);
   assert.deepEqual(
     candidates.map((value) => value.mode),
     modes,

@@ -37,6 +37,7 @@
 #if defined(_WIN32)
 #include "common/win32_compat.h"
 #else
+#include <csignal>
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -223,6 +224,9 @@ void print_version() {
 } // namespace
 
 int main(int argc, char** argv) {
+#if !defined(_WIN32)
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
 #if defined(_WIN32)
     std::vector<std::string> utf8_arg_storage;
     std::vector<char*> utf8_argv;

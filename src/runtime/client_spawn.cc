@@ -209,6 +209,62 @@ void kill_and_reap(HANDLE process) {
     WaitForSingleObject(process, INFINITE);
     CloseHandle(process);
 }
+
+// Probes whether the worker binary is readable and executable by the caller
+// yet blocked for the strict Restricted Token (which drops CurrentUser and
+// relies on BUILTIN\Users S-1-5-32-545 RX ACEs, e.g. under %USERPROFILE%).
+bool worker_binary_lacks_users_rx(const std::wstring& wpath) {
+    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    const DWORD access = FILE_READ_DATA | FILE_EXECUTE | FILE_READ_ATTRIBUTES;
+    HANDLE caller_handle =
+        CreateFileW(wpath.c_str(), access, share, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (caller_handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    CloseHandle(caller_handle);
+
+    workerlet::win32_sandbox::StrictTokenOptions opts;
+    opts.keep_current_user = false;
+    HANDLE restricted_primary = NULL;
+    if (!workerlet::win32_sandbox::create_strict_primary_token(opts, &restricted_primary, NULL)) {
+        return false;
+    }
+    HANDLE imp_token = NULL;
+    const BOOL dup_ok = DuplicateTokenEx(restricted_primary, TOKEN_IMPERSONATE | TOKEN_QUERY, NULL,
+                                         SecurityImpersonation, TokenImpersonation, &imp_token);
+    CloseHandle(restricted_primary);
+    if (!dup_ok || imp_token == NULL) {
+        return false;
+    }
+    HANDLE prev_thread_token = NULL;
+    const bool had_thread_token =
+        OpenThreadToken(GetCurrentThread(), TOKEN_IMPERSONATE, TRUE, &prev_thread_token) != FALSE;
+    if (!had_thread_token && GetLastError() != ERROR_NO_TOKEN) {
+        CloseHandle(imp_token);
+        return false;
+    }
+    if (!ImpersonateLoggedOnUser(imp_token)) {
+        if (had_thread_token) {
+            CloseHandle(prev_thread_token);
+        }
+        CloseHandle(imp_token);
+        return false;
+    }
+    HANDLE probe =
+        CreateFileW(wpath.c_str(), access, share, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    const DWORD err = (probe == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+    if (probe != INVALID_HANDLE_VALUE) {
+        CloseHandle(probe);
+    }
+    if (had_thread_token) {
+        (void)SetThreadToken(NULL, prev_thread_token);
+        CloseHandle(prev_thread_token);
+    } else {
+        (void)RevertToSelf();
+    }
+    CloseHandle(imp_token);
+    return probe == INVALID_HANDLE_VALUE && err == ERROR_ACCESS_DENIED;
+}
 #else
 void kill_and_reap(pid_t pid) {
     if (pid <= 0) {
@@ -740,7 +796,17 @@ workerlet_result spawn_worker_internal(const workerlet_worker_config* input,
                                                     GetStdHandle(STD_OUTPUT_HANDLE),
                                                     GetStdHandle(STD_ERROR_HANDLE)};
                 for (size_t index = 0; index < 3; ++index) {
-                    add_inherited_handle(standard_handles[index]);
+                    const HANDLE h = standard_handles[index];
+                    if (h == NULL || h == INVALID_HANDLE_VALUE ||
+                        GetFileType(h) == FILE_TYPE_UNKNOWN) {
+                        continue;
+                    }
+                    DWORD handle_flags = 0;
+                    if (!GetHandleInformation(h, &handle_flags) ||
+                        (handle_flags & HANDLE_FLAG_INHERIT) == 0) {
+                        continue;
+                    }
+                    add_inherited_handle(h);
                 }
             }
             SIZE_T attribute_size = 0;
@@ -856,7 +922,17 @@ workerlet_result spawn_worker_internal(const workerlet_worker_config* input,
                 char err_msg[128];
                 std::snprintf(err_msg, sizeof(err_msg), "%s failed (win32=%lu)", spawn_stage,
                               static_cast<unsigned long>(spawn_err));
-                workerlet::abi::set_error(err_msg);
+                std::string detail(err_msg);
+                if (config.strict_sandbox != 0 && spawn_err == ERROR_ACCESS_DENIED &&
+                    std::strcmp(spawn_stage, "CreateProcessAsUserW") == 0 &&
+                    worker_binary_lacks_users_rx(wide_worker_path)) {
+                    detail += ": strict sandbox requires BUILTIN\\Users (S-1-5-32-545) "
+                              "Read & Execute (RX) permission on workerlet-core.exe and its "
+                              "parent directory (directories under %USERPROFILE% omit "
+                              "BUILTIN\\Users by default; move the installation or grant RX "
+                              "with icacls)";
+                }
+                workerlet::abi::set_error(detail.c_str());
                 return WORKERLET_CHILD_ERROR;
             }
             // Spawn succeeded: release temporary startup handles while retaining

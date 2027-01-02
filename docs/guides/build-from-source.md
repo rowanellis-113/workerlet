@@ -1,6 +1,6 @@
 # Build workerlet from source
 
-Use the v0.7.3 tag to build the Host and worker together. For ready-to-run
+Use the v0.7.4 tag to build the Host and worker together. For ready-to-run
 binaries, [install the SDK](install-packages.md). On Windows, follow the
 [MSVC instructions](build-on-windows.md) after selecting a revision.
 
@@ -59,13 +59,13 @@ See [testing](run-tests.md) and the
 
 ## 1. Prepare a Checkout
 
-### Build v0.7.3
+### Build v0.7.4
 
 Clone the release tag with both engine submodules. Use `--branch <tag>`
 to select a different release.
 
 ```sh
-git clone --recurse-submodules --branch v0.7.3 \
+git clone --recurse-submodules --branch v0.7.4 \
   https://github.com/rowanellis-113/workerlet.git
 cd workerlet
 ```

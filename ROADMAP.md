@@ -1,10 +1,10 @@
 # workerlet roadmap
 
-workerlet 0.7.3 runs Fetch apps in separate processes on Linux, macOS and
+workerlet 0.7.4 runs Fetch apps in separate processes on Linux, macOS and
 Windows. The managed Host deploys and recovers app versions. Operators can
 use one policy across systems and supply local paths at startup.
 
-[Build v0.7.3](docs/guides/build-from-source.md#build-v073) · [Release notes](release-notes/v0.7.3.md) · [Install v0.7.3](docs/guides/install-packages.md)
+[Build v0.7.4](docs/guides/build-from-source.md#build-v074) · [Release notes](release-notes/v0.7.4.md) · [Install v0.7.4](docs/guides/install-packages.md)
 
 ## What works in v0.7
 
@@ -18,18 +18,23 @@ use one policy across systems and supply local paths at startup.
 | Embed a worker and verify its sandbox | [C/C++ API](docs/reference/embedding-api.md) and [platform guarantees](docs/reference/platform-support.md) |
 | Plan Linux capacity | [Memory for independent apps under traffic](docs/reference/benchmarks.md#independent-application-density) and [copies of a single app after warmup](docs/reference/benchmarks.md#copies-of-one-application-in-2-gib) |
 
-## New in v0.7.3
+## New in v0.7.4
 
-- **Request lifetime.** If a `ctx.waitUntil()` task finishes before a
-  [WebSocket upgrade](docs/guides/use-websockets.md#important-inbound-behaviors),
-  the socket stays open. Cancellation and timeouts release request slots.
-- **Long connections.** The [Linux measurements](docs/reference/benchmarks.md#websocket-and-sse-stability)
-  track memory during a 30-minute SSE response and descriptor counts after WebSockets close.
-- **npm apps.** [Node timer handles, async hooks, stream adapters and compression](docs/guides/use-nodejs-compat.md#nodejs-changes-in-v073)
-  use the existing flag. We test [npm bundles and upstream APIs](docs/guides/run-tests.md#nodejs-compatibility) separately.
-- **Deployment.** [On-demand modules](docs/design/runtime/nodejs-compat.md#startup-and-memory)
-  reduce the code loaded by individual workers. The [build comparison](docs/reference/benchmarks.md#what-changed-between-builds)
-  separates binary size, memory under traffic and startup time.
+- **Runtime, Host, and Windows hardening.** Outbound `wss://` falls back to
+  OS certificate stores without `SSL_CERT_FILE`, `WebSocket 101` +
+  `nodejs_compat` preserves connection `origin_generation`, `queueMicrotask`
+  honors CPU hard-unwind, pure Web `console` and User Timing are isolated per
+  request, and Windows managed `healthCheck`, trusted-key TOCTOU/DACL checks,
+  and UTF-16 process spawning are hardened. See the
+  [v0.7.4 qualification ledger](docs/reference/web-conformance.md#v074-robustness-sandbox-and-stream-transfer-contracts).
+- **Unified stream and `MessagePort` transfer.** `structuredClone()` and
+  `MessagePort.prototype.postMessage` share one four-phase atomic transfer
+  engine (`STR-02` / `STR-03`).
+- **Cross-platform parity and 7-target native package gate.** Managed Host,
+  Admin `AF_UNIX`, strict sandbox, WPT, npm frameworks, and `nodejs_compat`
+  suites run across Linux, macOS, and Windows; all 7 native release packages
+  run core runtime/sandbox/Test262/managed-healthCheck gates before upload;
+  and Alpine `musl` Host threads run with explicit 2 MiB stacks.
 
 ## Planned milestones
 

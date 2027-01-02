@@ -11,7 +11,7 @@
 #include <memory>
 #include <random>
 #include <string>
-#include <thread>
+#include "common/host_thread.h"
 
 namespace workerlet::host {
 class StructuredLog;
@@ -100,7 +100,7 @@ class WorkerSupervisor {
     std::int32_t jitter_basis_points() const;
 
     WorkerSupervisorOptions options_;
-    std::thread thread_;
+    workerlet::HostThread thread_;
     std::atomic<bool> stopped_ = false;
     // Only the supervisor thread touches these.
     std::shared_ptr<GenerationPool> probe_pool_;

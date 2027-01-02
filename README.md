@@ -6,7 +6,7 @@
 
 [![Testing](https://github.com/rowanellis-113/workerlet/actions/workflows/testing-validity.yml/badge.svg)](https://github.com/rowanellis-113/workerlet/actions/workflows/testing-validity.yml)
 [![Formatting](https://github.com/rowanellis-113/workerlet/actions/workflows/format.yml/badge.svg)](https://github.com/rowanellis-113/workerlet/actions/workflows/format.yml)
-[![workerlet v0.7.3](https://img.shields.io/badge/workerlet-v0.7.3-2563eb)](release-notes/v0.7.3.md)
+[![workerlet v0.7.4](https://img.shields.io/badge/workerlet-v0.7.4-2563eb)](release-notes/v0.7.4.md)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-perf--site-10b981)](https://rowanellis-113.github.io/workerlet/)
 [![C ABI](https://img.shields.io/badge/C_ABI-v8-0f766e)](docs/reference/embedding-api.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -39,7 +39,7 @@ Run user scripts and AI-generated JavaScript on your own servers.
 ## Quick Start
 
 Start in an empty directory on Linux, macOS or WSL. Run the Docker
-example below or [install the v0.7.3 SDK](docs/guides/install-packages.md)
+example below or [install the v0.7.4 SDK](docs/guides/install-packages.md)
 and use the same two files with the native Host.
 
 ```sh
@@ -59,7 +59,7 @@ JS
 
 docker run --rm -it -u "$(id -u):$(id -g)" \
   -p 127.0.0.1:8080:8080 \
-  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.3 \
+  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.4 \
   --app-dir /app --listen 0.0.0.0:8080 --ready-fd 1
 ```
 
@@ -113,7 +113,7 @@ docker network create workerlet-dev
 docker run --rm -it --network workerlet-dev -u "$(id -u):$(id -g)" \
   -e WORKERLET_CONTAINER_INSPECT_BRIDGE=1 \
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:9229:9229 \
-  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.3 \
+  -v "$PWD:/app:ro" ghcr.io/rowanellis-113/workerlet:v0.7.4 \
   --app-dir /app --listen 0.0.0.0:8080 --strict-sandbox off --inspect on
 ```
 
@@ -146,7 +146,7 @@ Then add `-DCMAKE_PREFIX_PATH="$HOME/.local/workerlet-deps"` to CMake.
 
 ## Configuration
 
-Each file has one owner. In v0.7.3, use these exact `apiVersion` values.
+Each file has one owner. In v0.7.4, use these exact `apiVersion` values.
 
 | File | `apiVersion` | Who controls it |
 | --- | --- | --- |
@@ -333,10 +333,10 @@ when running potentially malicious code. Its managed service adds other isolatio
 ### Run the standard benchmarks
 
 From the repository root on Linux, run a short throughput test.
-`--release` selects the v0.7.3 binaries even if another version is on `PATH`.
+`--release` selects the v0.7.4 binaries even if another version is on `PATH`.
 
 ```sh
-python3 bench/bench.py --release v0.7.3
+python3 bench/bench.py --release v0.7.4
 ```
 
 On a dedicated machine, this privileged container runs throughput and
@@ -346,7 +346,7 @@ quick throughput check.
 
 ```sh
 docker run --rm --privileged --cgroupns=private \
-  ghcr.io/rowanellis-113/workerlet-bench:v0.7.3 --lanes all --full
+  ghcr.io/rowanellis-113/workerlet-bench:v0.7.4 --lanes all --full
 ```
 
 [Check the current inputs](docs/reference/benchmarks.md#current-benchmark-inputs)
@@ -446,7 +446,7 @@ flowchart LR
     Router <-->|"FetchRPC v4"| AppHeap
 ```
 
-The v0.7.3 SDK uses C ABI v8. Link `libworkerlet_runtime` and include
+The v0.7.4 SDK uses C ABI v8. Link `libworkerlet_runtime` and include
 `<workerlet/runtime.h>` for C or `<workerlet/runtime.hpp>` for C++.
 Use this example inside your [server startup function](docs/reference/embedding-api.md).
 
@@ -469,7 +469,7 @@ workerlet::Worker worker(config);
 <details>
 <summary>Security defaults &amp; 12 built-in <code>workerlet:*</code> modules</summary>
 
-- **Strict mode.** `strict_sandbox` is off by default in the C API. Check that `WORKERLET_EVENT_READY.flags` contains the sandbox features required by the deployment. Use `WORKERLET_SANDBOX_FEATURE_PLATFORM_STRICT_BASE` with v0.7.3 headers.
+- **Strict mode.** `strict_sandbox` is off by default in the C API. Check that `WORKERLET_EVENT_READY.flags` contains the sandbox features required by the deployment. Use `WORKERLET_SANDBOX_FEATURE_PLATFORM_STRICT_BASE` with v0.7.4 headers.
 - **Deny-by-default:** When `egress_policy == NULL` and `capability_policy->net_policy == NULL`, all egress Fetch requests are denied. `tjs:*` modules cannot be enabled through configuration. Load only trusted bytecode built for the matching worker.
 - **Resource &amp; policy modules:** `workerlet:env`, `workerlet:fs`, `workerlet:stdio`, `workerlet:storage`, `workerlet:system`, `workerlet:permissions`
 - **Utility modules:** `workerlet:assert`, `workerlet:getopts`, `workerlet:hashing`, `workerlet:ipaddr`, `workerlet:utils`, `workerlet:uuid`
@@ -480,7 +480,7 @@ workerlet::Worker worker(config);
 
 [Guides](docs/README.md) · [Frameworks](docs/reference/frameworks/README.md) · [Host configuration](docs/reference/host-configuration.md) · [C/C++ API](docs/reference/embedding-api.md) · [Platform support](docs/reference/platform-support.md)
 
-[Architecture](docs/design/README.md) · [Web conformance](docs/reference/web-conformance.md) · [Release notes](release-notes/v0.7.3.md) · [Roadmap](ROADMAP.md)
+[Architecture](docs/design/README.md) · [Web conformance](docs/reference/web-conformance.md) · [Release notes](release-notes/v0.7.4.md) · [Roadmap](ROADMAP.md)
 
 ---
 

@@ -1,5 +1,5 @@
 diff --git a/deps/quickjs/vm/cmake/QuickJSUpstreamPin.cmake b/deps/quickjs/vm/cmake/QuickJSUpstreamPin.cmake
-index b37a36f..8bee592 100644
+index b37a36f..54a9d5c 100644
 --- a/deps/quickjs/vm/cmake/QuickJSUpstreamPin.cmake
 +++ b/deps/quickjs/vm/cmake/QuickJSUpstreamPin.cmake
 @@ -2,8 +2,8 @@
@@ -8,13 +8,13 @@ index b37a36f..8bee592 100644
  set(qjs_upstream_source_pin
 -    "quickjs.c:51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74"
 -    "quickjs.h:6d3879c856551653a1c64fabe52d6d07dc84e97bac3df45848df626702fc30de"
-+    "quickjs.c:f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d"
-+    "quickjs.h:5fa04b787c31044fef58a35643fba8f4f5575549710b004588c80b64a2f61013"
++    "quickjs.c:c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d"
++    "quickjs.h:434b0afc9df52d467bd7f4a09c1e57b8cef11508daed471bed9d6b429fbac3bb"
      "quickjs-opcode.h:0054b0c45fd091afa308c3fb93b5862e0b071235918d3d73e413d23fce388bbc"
      "quickjs-atom.h:8045b870825a43ecdb50692aac7ad21b43139b288df466ca5f7b780bde4ac13f"
      "quickjs-c-atomics.h:29883c742a5c512278fce54d19b1b9af949006e1d7dfc9ffa2e0946b184d8c5c"
 diff --git a/deps/quickjs/vm/docs/benchmarks/turbo.4/nsh-jscall-macos-arm64-pr56.json b/deps/quickjs/vm/docs/benchmarks/turbo.4/nsh-jscall-macos-arm64-pr56.json
-index 8b462f8..8b11b8e 100644
+index 8b462f8..64ab828 100644
 --- a/deps/quickjs/vm/docs/benchmarks/turbo.4/nsh-jscall-macos-arm64-pr56.json
 +++ b/deps/quickjs/vm/docs/benchmarks/turbo.4/nsh-jscall-macos-arm64-pr56.json
 @@ -19,7 +19,7 @@
@@ -22,7 +22,7 @@ index 8b462f8..8b11b8e 100644
    "benchmark_source": "vm/tools/common/bench/nsh_root_jscall_microbench.c",
    "benchmark_source_sha256": "293cc7c7465dbc655e3ce4821bf6011f12cf766a3fdc1cd4215a6f198effb09c",
 -  "quickjs_header_sha256": "6d3879c856551653a1c64fabe52d6d07dc84e97bac3df45848df626702fc30de",
-+  "quickjs_header_sha256": "5fa04b787c31044fef58a35643fba8f4f5575549710b004588c80b64a2f61013",
++  "quickjs_header_sha256": "434b0afc9df52d467bd7f4a09c1e57b8cef11508daed471bed9d6b429fbac3bb",
    "warmup_per_case": 2000,
    "iterations": {
      "leaf_floor": 500000,
@@ -45,7 +45,7 @@ index 1d4f9ae..c4794e9 100644
   *   Function.prototype.toString() source text is stripped unless written with
   *   JS_WRITE_OBJ_SOURCE_OFFSETS against a QJS_SetImmutableSource() mapping. */
 diff --git a/deps/quickjs/vm/src/arm64/linux/abi/admission.json b/deps/quickjs/vm/src/arm64/linux/abi/admission.json
-index 78c6a77..af77070 100644
+index 78c6a77..6313740 100644
 --- a/deps/quickjs/vm/src/arm64/linux/abi/admission.json
 +++ b/deps/quickjs/vm/src/arm64/linux/abi/admission.json
 @@ -2,7 +2,7 @@
@@ -53,19 +53,19 @@ index 78c6a77..af77070 100644
    "target": "Linux AArch64 LE LP64/glibc/GCC/AAPCS64",
    "source_owners": {
 -    "quickjs.c": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+    "quickjs.c": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++    "quickjs.c": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
      "quickjs-opcode.h": "0054b0c45fd091afa308c3fb93b5862e0b071235918d3d73e413d23fce388bbc",
      "src/common/call/quickjs-interpreter-loop.inc": "008dff05decf1449550fb9410e4c36ed6027347a8774ceda827c6409bf040e2f",
      "src/common/call/interpreter-context-types.inc": "d06023f6c75af07582cb92c09c842575fa6e8f5a7d3e0d95f648220ab6078b31",
 diff --git a/deps/quickjs/vm/src/arm64/linux/abi/async-generator.json b/deps/quickjs/vm/src/arm64/linux/abi/async-generator.json
-index b991659..0303bb2 100644
+index b991659..7df1826 100644
 --- a/deps/quickjs/vm/src/arm64/linux/abi/async-generator.json
 +++ b/deps/quickjs/vm/src/arm64/linux/abi/async-generator.json
 @@ -1,6 +1,6 @@
  {
    "schema": 1,
 -  "source_sha256": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+  "source_sha256": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++  "source_sha256": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
    "cutils_sha256": "dffec8bea17f08108da5a91c1178804754698bbbb6202dc100268e78e8c5b770",
    "async_generator": {
      "source_functions": {
@@ -94,7 +94,7 @@ index b991659..0303bb2 100644
    "ownership": "Complete settlement,original/owned parent,next,recovery reaction and queue owner in same actual core TU",
    "architecture": "Source-only typed C;original jobs/contexts/FIFO/interrupts/GC/hooks and fresh CData recovery functions;no object adapter or private compiler clone ABI",
 diff --git a/deps/quickjs/vm/src/arm64/linux/abi/comparisons.json b/deps/quickjs/vm/src/arm64/linux/abi/comparisons.json
-index 192869a..f662155 100644
+index 192869a..2401d68 100644
 --- a/deps/quickjs/vm/src/arm64/linux/abi/comparisons.json
 +++ b/deps/quickjs/vm/src/arm64/linux/abi/comparisons.json
 @@ -14,7 +14,7 @@
@@ -102,12 +102,12 @@ index 192869a..f662155 100644
    "extra_allocations": 0,
    "hardware_performance_qualified": false,
 -  "pinned_core_sha256": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+  "pinned_core_sha256": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++  "pinned_core_sha256": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
    "retained_strict_slow_sha256": "bf460cd0a834f1ef64d1078f6baa85518c367c0d5b94ce1c937d27fee505a70c",
    "string_bits": {
      "JSString.len": [
 diff --git a/deps/quickjs/vm/src/arm64/linux/abi/constructors.json b/deps/quickjs/vm/src/arm64/linux/abi/constructors.json
-index 5102276..3d81efd 100644
+index 5102276..f0d7b6c 100644
 --- a/deps/quickjs/vm/src/arm64/linux/abi/constructors.json
 +++ b/deps/quickjs/vm/src/arm64/linux/abi/constructors.json
 @@ -2,7 +2,7 @@
@@ -124,12 +124,12 @@ index 5102276..3d81efd 100644
      "src/common/kernel/construct.inc": "c9e65be7e5d6205bd2ccd71a4ba866958decf0c085c02d2f1cb8e840d09cac3e",
      "asm/arm64/common/register-constructors.inc": "eb880110a95ee72da9fd0ca5b71b46e5e483065109011844a71655ddc4470cd0",
 -    "tools/common/backports/bellard_backports.py": "b0140692d48f8e764c9d0bb2c218408bdd2c4054bf4870343853418c6f05c84b",
-+    "tools/common/backports/bellard_backports.py": "12b2eeddebb8121f3459d5d90557d87385b18bc8eb268919d9a2978d6106167e",
++    "tools/common/backports/bellard_backports.py": "09fea9e0209d7838ef702a572f7ecb2a233f1924c3e80ee647e8c3bfcfdd7e60",
      "tools/common/c_extract/slow_direct_c.py": "f0e59a9f9d758221a8ddf8aff3d35a06d474d2614ef7cf1851c41cabb8d8cf5e",
      "tools/common/c_extract/call_forward_c.py": "04acb7c0a43daef064cf5831b1b583e04756c5a77cc167335c34c7c159bde57f"
    },
 diff --git a/deps/quickjs/vm/src/arm64/linux/abi/fast-vm.json b/deps/quickjs/vm/src/arm64/linux/abi/fast-vm.json
-index 43b6013..4692b1c 100644
+index 43b6013..832decb 100644
 --- a/deps/quickjs/vm/src/arm64/linux/abi/fast-vm.json
 +++ b/deps/quickjs/vm/src/arm64/linux/abi/fast-vm.json
 @@ -3,8 +3,8 @@
@@ -138,13 +138,13 @@ index 43b6013..4692b1c 100644
    "source_owners": {
 -    "quickjs.c": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
 -    "quickjs.h": "6d3879c856551653a1c64fabe52d6d07dc84e97bac3df45848df626702fc30de",
-+    "quickjs.c": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
-+    "quickjs.h": "5fa04b787c31044fef58a35643fba8f4f5575549710b004588c80b64a2f61013",
++    "quickjs.c": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
++    "quickjs.h": "434b0afc9df52d467bd7f4a09c1e57b8cef11508daed471bed9d6b429fbac3bb",
      "quickjs-opcode.h": "0054b0c45fd091afa308c3fb93b5862e0b071235918d3d73e413d23fce388bbc",
      "asm/arm64/linux/interpreter.S": "09bed9535177e0a81f461ad5fc7e8b743d6912c31a4a93afc38bc9ffdb04a2c4",
      "asm/arm64/common/register-ops.inc": "90a544912a6fa446407980bc6d45494760f9cb74484c5b4b7fdeae7635eb9f72",
 diff --git a/deps/quickjs/vm/src/arm64/linux/abi/json.json b/deps/quickjs/vm/src/arm64/linux/abi/json.json
-index 82d4715..1c1a555 100644
+index 82d4715..5200b73 100644
 --- a/deps/quickjs/vm/src/arm64/linux/abi/json.json
 +++ b/deps/quickjs/vm/src/arm64/linux/abi/json.json
 @@ -2,7 +2,7 @@
@@ -152,7 +152,7 @@ index 82d4715..1c1a555 100644
    "target": "Linux AArch64 LE LP64/glibc/GCC/AdvSIMD/AAPCS64",
    "source_owners": {
 -    "quickjs.c": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+    "quickjs.c": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++    "quickjs.c": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
      "cutils.h": "dffec8bea17f08108da5a91c1178804754698bbbb6202dc100268e78e8c5b770",
      "tools/common/elf/json_workers.py": "d60b24daf8cb84b4115c99f81e6248af14760e65e1a8c22a4fae5f4436cad98e",
      "tools/arm64/workers/json_worker.py": "adcafa68baa8bdac6e7a7744e41817b32070a8d9b59b8e48bcbd3871a3b21764",
@@ -170,7 +170,7 @@ index a804c04..fafc2e2 100644
    "protocol": "Detach each consumed slot before release; ascending callee then exact original expanded pop and publication token, then ascending caller pending operands. x23/x24 cursor/end and x28 flags survive typed Free; original state.result owns return across reentry; all pre-consumption declines retain original owner; no partial replay.",
    "physical_frame_growth": 0,
 diff --git a/deps/quickjs/vm/src/arm64/linux/abi/number-dataflow.json b/deps/quickjs/vm/src/arm64/linux/abi/number-dataflow.json
-index 9e3822e..b67bae6 100644
+index 9e3822e..a840caa 100644
 --- a/deps/quickjs/vm/src/arm64/linux/abi/number-dataflow.json
 +++ b/deps/quickjs/vm/src/arm64/linux/abi/number-dataflow.json
 @@ -33,13 +33,13 @@
@@ -178,7 +178,7 @@ index 9e3822e..b67bae6 100644
      "asm/arm64/linux/interpreter.S": "09bed9535177e0a81f461ad5fc7e8b743d6912c31a4a93afc38bc9ffdb04a2c4",
      "quickjs-opcode.h": "0054b0c45fd091afa308c3fb93b5862e0b071235918d3d73e413d23fce388bbc",
 -    "quickjs.c": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+    "quickjs.c": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++    "quickjs.c": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
      "tools/arm64/vm/number_dataflow.py": "4706d912a71260b5c967e058f91d25a1de4515a6e7aa4647e50b1e96d14f9cc6",
      "tools/arm64/vm/publication.py": "5620bbb549d670b0e3334ccc8186159641d68a38dee60953bb62d1927a38ada9",
      "tools/arm64/vm/vm_source.py": "a404ef51dae5f14f15edc6cee4dc83d5e0c71b607f2e0a1db47591913c66152e",
@@ -190,7 +190,7 @@ index 9e3822e..b67bae6 100644
    "scope": "Complete opcode-owned value flow and optional single-pass return; unchanged core C and private compiler input",
    "ABI": "Original measured operands and frame layout; no mirrored structs/offsets/new fields",
 diff --git a/deps/quickjs/vm/src/arm64/linux/abi/prepared-callbacks.json b/deps/quickjs/vm/src/arm64/linux/abi/prepared-callbacks.json
-index dcb0aaa..974052e 100644
+index dcb0aaa..2d90526 100644
 --- a/deps/quickjs/vm/src/arm64/linux/abi/prepared-callbacks.json
 +++ b/deps/quickjs/vm/src/arm64/linux/abi/prepared-callbacks.json
 @@ -2,7 +2,7 @@
@@ -198,12 +198,12 @@ index dcb0aaa..974052e 100644
    "target": "Linux AArch64 LP64/glibc/GCC/AAPCS64",
    "source_owners": {
 -    "quickjs.c": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+    "quickjs.c": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++    "quickjs.c": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
      "src/common/kernel/prepared-callback.inc": "e2a5b646169416e8496b2e0fbcba95ac16a7b905e12a1d1d7ab1338d9e536d8e",
      "src/common/linux/interpreter-linux-prepared-callback.inc": "fb80253654ff8b0bd5985a1912e8d0d05fcfc834c749e5d51763d61296217607",
      "tools/common/c_extract/prepared_callback_c.py": "3ec2fbb7b6339740d548e1d34af4ee19dd46edf2dec325b8870a69ee990c270e",
 diff --git a/deps/quickjs/vm/src/arm64/linux/abi/profile.json b/deps/quickjs/vm/src/arm64/linux/abi/profile.json
-index b2cfc18..16d9a14 100644
+index b2cfc18..7d8bfba 100644
 --- a/deps/quickjs/vm/src/arm64/linux/abi/profile.json
 +++ b/deps/quickjs/vm/src/arm64/linux/abi/profile.json
 @@ -5,7 +5,7 @@
@@ -211,7 +211,7 @@ index b2cfc18..16d9a14 100644
    "scope": "Standard C call foundation; type-shape fixture does not call private compiler clones",
    "upstream_revision": "d7215b0ad3fc2c562e8317fd9bca058fd4863804",
 -  "public_header_sha256": "6d3879c856551653a1c64fabe52d6d07dc84e97bac3df45848df626702fc30de",
-+  "public_header_sha256": "5fa04b787c31044fef58a35643fba8f4f5575549710b004588c80b64a2f61013",
++  "public_header_sha256": "434b0afc9df52d467bd7f4a09c1e57b8cef11508daed471bed9d6b429fbac3bb",
    "value_representation": {
      "bytes": 16,
      "alignment": 8,
@@ -220,12 +220,12 @@ index b2cfc18..16d9a14 100644
      "asm/arm64/linux/call-abi.S": "d9e0d94f9bb9b56ca313edbdfd32e42171350e30477af0946d6d92c516e053fc",
      "src/arm64/linux/abi/call-abi.h": "250a2e1df53da2e9df48792bc1c490d4690da0e945428989ecf9e8d25be964d6",
 -    "src/common/internal/abi/core-fields.json": "d6accbcaf5c83054f7eb56c5abb1fe202ccfc40271bda64eddd704f0c3bde939",
-+    "src/common/internal/abi/core-fields.json": "1cb13ad7ecd17d4f6e02ceed08d81369891f1a597913eac4f414404d3e6f88bb",
++    "src/common/internal/abi/core-fields.json": "0213f201e0a1ee35b01c463e4c29c17eadc9697b8dca648bcd1404b4973c1eea",
      "tools/arm64/verify/measure_abi.py": "e04cb01cf12e1ff168c41121ef4b94e59bb5d08021df42dc195b256daf114ca7",
      "tools/arm64/verify/check_abi.py": "baaf1ed26ed0c520c55fdefe1a6701aa60f8c259178227e591dbf8ed0c1dda5f",
      "tools/common/elf/elf64.py": "6fea2e00d4ac3820f33405dab68fdfe7fb0986de95a62e4e8e703706fdeffef1",
 diff --git a/deps/quickjs/vm/src/arm64/linux/abi/regexp.json b/deps/quickjs/vm/src/arm64/linux/abi/regexp.json
-index 8a7d3d9..90daec6 100644
+index 8a7d3d9..1560af0 100644
 --- a/deps/quickjs/vm/src/arm64/linux/abi/regexp.json
 +++ b/deps/quickjs/vm/src/arm64/linux/abi/regexp.json
 @@ -12,7 +12,7 @@
@@ -233,31 +233,31 @@ index 8a7d3d9..90daec6 100644
      "src/common/kernel/regexp-replace.inc": "0af0f839daac222a35fb34931d71fedd4f5c034f92e5e59d30f953b04899350e",
      "src/common/kernel/regexp-flags.inc": "55f1def67125d1be9ff1303e976a26983b71dd5be2fff3de694be2bea276a28f",
 -    "quickjs.c": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+    "quickjs.c": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++    "quickjs.c": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
      "tools/common/elf/regexp_workers.py": "13152a31d0150acc0b9f7bbbb93223bd02c5ee41a7bc7b8373830eba05af7e87",
      "src/common/linux/interpreter-regexp.inc": "c4342b1c016d54a0c7884cea6a743765984a49a09db9f7737d7d72c63a084080"
    },
 diff --git a/deps/quickjs/vm/src/common/abi/compiler-projection.json b/deps/quickjs/vm/src/common/abi/compiler-projection.json
-index cf0dc7a..701c4f6 100644
+index cf0dc7a..43aee0c 100644
 --- a/deps/quickjs/vm/src/common/abi/compiler-projection.json
 +++ b/deps/quickjs/vm/src/common/abi/compiler-projection.json
 @@ -1,6 +1,6 @@
  {
    "schema": 1,
 -  "pinned_core_sha256": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+  "pinned_core_sha256": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++  "pinned_core_sha256": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
    "owners": {
      "src/common/bytecode/compiler-plan-shim.inc": "898763f55e29c1dc0754033519bef6d7454d1528aca719f11dbbb4d16e1ea7aa",
      "src/common/bytecode/compiler-plan-view.h": "dbc4115c193723010d0fe1a3da784a92136d82561fcd22f9caa58f6c6c0fe4b2",
 diff --git a/deps/quickjs/vm/src/common/internal/abi/core-fields.json b/deps/quickjs/vm/src/common/internal/abi/core-fields.json
-index db18244..722e7d9 100644
+index db18244..af2b9ce 100644
 --- a/deps/quickjs/vm/src/common/internal/abi/core-fields.json
 +++ b/deps/quickjs/vm/src/common/internal/abi/core-fields.json
 @@ -1,6 +1,6 @@
  {
    "schema": 1,
 -  "source_sha256": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+  "source_sha256": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++  "source_sha256": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
    "scope": "Required private field names only. Values must be measured from actual compiler input; no foreign offsets are inherited.",
    "sizes": [
      "JSValue",
@@ -857,24 +857,24 @@ index dbc1067..3fdebb7 100644
      qjs_lazy_image_release(ctx->rt, img);
      return root;
 diff --git a/deps/quickjs/vm/src/common/wire/wire.c b/deps/quickjs/vm/src/common/wire/wire.c
-index 2106a53..247b0a1 100644
+index 2106a53..dfc2370 100644
 --- a/deps/quickjs/vm/src/common/wire/wire.c
 +++ b/deps/quickjs/vm/src/common/wire/wire.c
 @@ -1,4 +1,4 @@
 -/* Generated from quickjs.c SHA256 51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74; do not edit. */
-+/* Generated from quickjs.c SHA256 f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d; do not edit. */
++/* Generated from quickjs.c SHA256 c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d; do not edit. */
  #include "src/common/regexp/libregexp.h"
  #include "interpreter-wire-private.h"
  extern void *JS_FrameOwnBytecodeAllocateContext(JSContext *,size_t);
 diff --git a/deps/quickjs/vm/src/x86/linux/abi/c-workers.json b/deps/quickjs/vm/src/x86/linux/abi/c-workers.json
-index 1bcea53..386ae34 100644
+index 1bcea53..1adab54 100644
 --- a/deps/quickjs/vm/src/x86/linux/abi/c-workers.json
 +++ b/deps/quickjs/vm/src/x86/linux/abi/c-workers.json
 @@ -1,6 +1,6 @@
  {
    "schema": 1,
 -  "source_sha256": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+  "source_sha256": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++  "source_sha256": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
    "cutils_sha256": "dffec8bea17f08108da5a91c1178804754698bbbb6202dc100268e78e8c5b770",
    "async_generator": {
      "source_functions": {
@@ -895,7 +895,7 @@ index 1bcea53..386ae34 100644
    }
  }
 diff --git a/deps/quickjs/vm/src/x86/linux/abi/comparisons.json b/deps/quickjs/vm/src/x86/linux/abi/comparisons.json
-index 24b8bc3..af88e43 100644
+index 24b8bc3..cef78ce 100644
 --- a/deps/quickjs/vm/src/x86/linux/abi/comparisons.json
 +++ b/deps/quickjs/vm/src/x86/linux/abi/comparisons.json
 @@ -39,6 +39,6 @@
@@ -903,11 +903,11 @@ index 24b8bc3..af88e43 100644
    "state_growth": 0,
    "new_strong_roots": 0,
 -  "pinned_core_sha256": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+  "pinned_core_sha256": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++  "pinned_core_sha256": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
    "retained_strict_slow_sha256": "bf460cd0a834f1ef64d1078f6baa85518c367c0d5b94ce1c937d27fee505a70c"
  }
 diff --git a/deps/quickjs/vm/src/x86/linux/abi/global-bindings.json b/deps/quickjs/vm/src/x86/linux/abi/global-bindings.json
-index 20daf4d..15d54f1 100644
+index 20daf4d..7e78184 100644
 --- a/deps/quickjs/vm/src/x86/linux/abi/global-bindings.json
 +++ b/deps/quickjs/vm/src/x86/linux/abi/global-bindings.json
 @@ -7,7 +7,7 @@
@@ -915,24 +915,24 @@ index 20daf4d..15d54f1 100644
      "tools/x86/common/codegen/own-bytecode.py": "8210519432ce38958858599a9ad066f864b301f051a3a2992b3bd5a1e2e8ea74"
    },
 -  "pinned_core_sha256": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+  "pinned_core_sha256": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++  "pinned_core_sha256": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
    "profile": "Compiler-measured Linux LP64 inline-header/JSValue16;existing frame128/state168 and sites16x32",
    "accepted_provenance": {
      "product": "70638ed/source92a48f8",
 diff --git a/deps/quickjs/vm/src/x86/linux/abi/numeric.json b/deps/quickjs/vm/src/x86/linux/abi/numeric.json
-index a3219c7..be76902 100644
+index a3219c7..928cb10 100644
 --- a/deps/quickjs/vm/src/x86/linux/abi/numeric.json
 +++ b/deps/quickjs/vm/src/x86/linux/abi/numeric.json
 @@ -1,6 +1,6 @@
  {
    "schema": 1,
 -  "pinned_core_sha256": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+  "pinned_core_sha256": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++  "pinned_core_sha256": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
    "owners": {
      "tools/x86/common/codegen/free-boundary.py": "38c94a0c3ee6fa61b8d09451f7400ffa3ad6318b211b1cb831d5bd30e0e8f7ac",
      "tools/x86/common/codegen/add-local.py": "d3046823b07f9e14622ee96fd90141cbfb82fbcf5ce46602cc6405356316d610",
 diff --git a/deps/quickjs/vm/src/x86/linux/abi/regexp-workers.json b/deps/quickjs/vm/src/x86/linux/abi/regexp-workers.json
-index 8c14625..cb2adb5 100644
+index 8c14625..00076d7 100644
 --- a/deps/quickjs/vm/src/x86/linux/abi/regexp-workers.json
 +++ b/deps/quickjs/vm/src/x86/linux/abi/regexp-workers.json
 @@ -13,7 +13,7 @@
@@ -940,12 +940,12 @@ index 8c14625..cb2adb5 100644
      "src/x86/win64/common/quickjs-regexp-flags.inc": "55f1def67125d1be9ff1303e976a26983b71dd5be2fff3de694be2bea276a28f"
    },
 -  "pinned_core_sha256": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+  "pinned_core_sha256": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++  "pinned_core_sha256": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
    "private_types": "Actual complete Linux GCC core TU;no duplicated structs/private ABI guessing",
    "shared_exec_identity": "Preserve original js_regexp_exec and test C-overlay identities",
    "callback": "Actual seven-argument SysV JS_CallInternal;owned copied argv",
 diff --git a/deps/quickjs/vm/src/x86/win64/abi/default-string-sort.json b/deps/quickjs/vm/src/x86/win64/abi/default-string-sort.json
-index 6c2727d..9c7f091 100644
+index 6c2727d..03e4e2d 100644
 --- a/deps/quickjs/vm/src/x86/win64/abi/default-string-sort.json
 +++ b/deps/quickjs/vm/src/x86/win64/abi/default-string-sort.json
 @@ -637,7 +637,7 @@
@@ -953,18 +953,18 @@ index 6c2727d..9c7f091 100644
      }
    },
 -  "source_sha256": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+  "source_sha256": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++  "source_sha256": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
    "cutils_sha256": "dffec8bea17f08108da5a91c1178804754698bbbb6202dc100268e78e8c5b770",
    "bodies": {
      "js_array_sort": "fc890338a2052eef20dc02b848fdbd35d0ffc5f5f397f0ab236a069ecb919765",
 diff --git a/deps/quickjs/vm/src/x86/win64/abi/generator-capability.json b/deps/quickjs/vm/src/x86/win64/abi/generator-capability.json
-index 23ce020..5d7ff6f 100644
+index 23ce020..1b564c4 100644
 --- a/deps/quickjs/vm/src/x86/win64/abi/generator-capability.json
 +++ b/deps/quickjs/vm/src/x86/win64/abi/generator-capability.json
 @@ -1,5 +1,5 @@
  {
 -  "source_sha256": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+  "source_sha256": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++  "source_sha256": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
    "cutils_sha256": "dffec8bea17f08108da5a91c1178804754698bbbb6202dc100268e78e8c5b770",
    "source_functions": {
      "js_async_generator_resume_next": "0f95ce2a1ac99b830e1dca20537c86b0351cac620e2aaf2dab1c0d3f7d80fbaf",
@@ -990,7 +990,7 @@ index 23ce020..5d7ff6f 100644
    "source_digest_format": "SHA256 after CRLF-to-LF normalization,matching QuickJSUpstreamPin.cmake;function-body and compiler ABI fingerprints are unchanged"
  }
 diff --git a/deps/quickjs/vm/src/x86/win64/abi/quickjs-018.json b/deps/quickjs/vm/src/x86/win64/abi/quickjs-018.json
-index e18f296..eea00b1 100644
+index e18f296..289c607 100644
 --- a/deps/quickjs/vm/src/x86/win64/abi/quickjs-018.json
 +++ b/deps/quickjs/vm/src/x86/win64/abi/quickjs-018.json
 @@ -1,13 +1,13 @@
@@ -998,7 +998,7 @@ index e18f296..eea00b1 100644
    "schema": 1,
    "upstream": "d7215b0ad3fc2c562e8317fd9bca058fd4863804",
 -  "source_sha256": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+  "source_sha256": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++  "source_sha256": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
    "reference_count_model": "allocator-prefix",
    "sizes": {
      "JSValue": 16,
@@ -1010,7 +1010,7 @@ index e18f296..eea00b1 100644
      "JSFunctionBytecode": 128,
      "JSStackFrame": 80,
 diff --git a/deps/quickjs/vm/tools/common/backports/backport-core.py b/deps/quickjs/vm/tools/common/backports/backport-core.py
-index b27186a..ef1a924 100644
+index b27186a..5733793 100644
 --- a/deps/quickjs/vm/tools/common/backports/backport-core.py
 +++ b/deps/quickjs/vm/tools/common/backports/backport-core.py
 @@ -26,7 +26,7 @@ from bellard_backports import (
@@ -1018,7 +1018,7 @@ index b27186a..ef1a924 100644
  )
  
 -SOURCE_SHA256 = "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74"
-+SOURCE_SHA256 = "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d"
++SOURCE_SHA256 = "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d"
  UPSTREAM_FIX = "8e14a39fc5a043f44cf86394ea2b07151aed3670"
  parser = argparse.ArgumentParser(description=__doc__)
  parser.add_argument("--source-root", type=Path, required=True)
@@ -1032,7 +1032,7 @@ index b27186a..ef1a924 100644
  _density_hooks = [
      (
 diff --git a/deps/quickjs/vm/tools/common/backports/bellard_backports.py b/deps/quickjs/vm/tools/common/backports/bellard_backports.py
-index 16147e0..2d60d32 100644
+index 16147e0..c2ab8c9 100644
 --- a/deps/quickjs/vm/tools/common/backports/bellard_backports.py
 +++ b/deps/quickjs/vm/tools/common/backports/bellard_backports.py
 @@ -6,7 +6,7 @@ consumed by the existing compiler launcher, not by the engine at runtime.
@@ -1040,7 +1040,7 @@ index 16147e0..2d60d32 100644
  import hashlib
  
 -HEADER_SHA256 = "6d3879c856551653a1c64fabe52d6d07dc84e97bac3df45848df626702fc30de"
-+HEADER_SHA256 = "5fa04b787c31044fef58a35643fba8f4f5575549710b004588c80b64a2f61013"
++HEADER_SHA256 = "434b0afc9df52d467bd7f4a09c1e57b8cef11508daed471bed9d6b429fbac3bb"
  VALUE_COMMIT = "10c81b1989de2d2e8d482d252b160a34f215d3e2"
  MIXED_COMMIT = "8e97f24044102b5793524ab22b037ca75f536319"
  ARRAY_APPEND_RELEASE = "3d5e064e9dd67c70f7962836505a7fa067bf0a4e"
@@ -1097,6 +1097,19 @@ index 6a3c6ee..cdf9b53 100644
  ELIGIBLE_OPCODES = (
      "add",
      "add_loc",
+diff --git a/deps/quickjs/vm/tools/common/backports/debugger.py b/deps/quickjs/vm/tools/common/backports/debugger.py
+index 951f267..17e7f94 100644
+--- a/deps/quickjs/vm/tools/common/backports/debugger.py
++++ b/deps/quickjs/vm/tools/common/backports/debugger.py
+@@ -722,7 +722,7 @@ def core_overlay(patched: str, raw: str, root: Path, build_root: Path) -> str:
+         patched,
+         "    if (!abuf || abuf->detached)\n        return;\n    if (abuf->realloc_func) {",
+         "    if (!abuf || abuf->detached) return;\n"
+-        "    if (abuf->data) qjs_debug_on_array_buffer_free(ctx->rt, JS_VALUE_GET_OBJ(obj), abuf);\n"
++        "    if (abuf->data) qjs_debug_on_array_buffer_free(rt, JS_VALUE_GET_OBJ(obj), abuf);\n"
+         "    if (abuf->realloc_func) {",
+         "JS_DetachArrayBuffer backing store invalidation",
+     )
 diff --git a/deps/quickjs/vm/tools/common/backports/keyed_async.py b/deps/quickjs/vm/tools/common/backports/keyed_async.py
 index 2edab72..9e054e2 100644
 --- a/deps/quickjs/vm/tools/common/backports/keyed_async.py
@@ -1344,7 +1357,7 @@ index 43de582..fd88249 100644
          JS_FreeAtom(ctx, atom);
      return ret;
 diff --git a/deps/quickjs/vm/tools/common/format/native-frozen.json b/deps/quickjs/vm/tools/common/format/native-frozen.json
-index 7f82531..20512a1 100644
+index 7f82531..6f28a83 100644
 --- a/deps/quickjs/vm/tools/common/format/native-frozen.json
 +++ b/deps/quickjs/vm/tools/common/format/native-frozen.json
 @@ -3,11 +3,11 @@
@@ -1352,12 +1365,12 @@ index 7f82531..20512a1 100644
    "files": {
      "quickjs.c": {
 -      "sha256": "51b1d3919ffe812d0e01793f85d347bcea48c924c11262c5c5f00df1e4759d74",
-+      "sha256": "f6ee930e7f8c8654516eb3b209f3784d5b10e213d10c291ccccf8d20e5950f7d",
++      "sha256": "c1c039e8847b6b4f905f66b2a0df8743014c1967cc1054dd3ac18b5aa84be87d",
        "reason": "pinned upstream source"
      },
      "quickjs.h": {
 -      "sha256": "6d3879c856551653a1c64fabe52d6d07dc84e97bac3df45848df626702fc30de",
-+      "sha256": "5fa04b787c31044fef58a35643fba8f4f5575549710b004588c80b64a2f61013",
++      "sha256": "434b0afc9df52d467bd7f4a09c1e57b8cef11508daed471bed9d6b429fbac3bb",
        "reason": "pinned upstream source"
      },
      "quickjs-opcode.h": {
@@ -1366,7 +1379,7 @@ index 7f82531..20512a1 100644
      },
      "src/common/wire/wire.c": {
 -      "sha256": "f79e573a5b02f22231cb29919f654d0be86f884bcd9459ee1d8c3443f1fe86dc",
-+      "sha256": "830794fc6efd5a740f8eafff66ae15518f96e53f9cc109ed20634c1c50203046",
++      "sha256": "056d4742ba8550c279d061044aa751e18e80e4e0f27a2cabfa69561e5f088534",
        "reason": "source-text generator input; formatting changes exact extraction contracts"
      },
      "src/common/regexp/unicode/regexp-casefold-data.h": {

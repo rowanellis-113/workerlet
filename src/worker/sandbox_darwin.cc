@@ -2,6 +2,8 @@
 
 #if defined(__APPLE__)
 
+#include "common/capability_policy.h"
+
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -55,18 +57,19 @@ bool resolve_darwin_path(const std::string& raw, CanonicalDarwinPath* out, std::
         }
         return false;
     }
-    // Walk every prefix component with lstat() before realpath() so symlinked
-    // capability grants fail closed instead of silently widening Seatbelt
-    // rules to the symlink target (only macOS system root aliases /tmp, /var,
-    // /etc are permitted as top-level symlinks).
+    // Canonicalize macOS read-only system root symlinks (/tmp, /var, /etc ->
+    // /private/{tmp,var,etc}) using the shared policy helper, then walk every
+    // prefix component with lstat() before realpath() so user symlinked
+    // capability grants fail closed instead of silently widening Seatbelt.
+    const std::string canonical_raw = workerlet::canonicalize_darwin_system_symlink_path(raw);
     size_t pos = 1;
-    while (pos <= raw.size()) {
-        size_t slash = raw.find('/', pos);
+    while (pos <= canonical_raw.size()) {
+        size_t slash = canonical_raw.find('/', pos);
         if (slash == std::string::npos) {
-            slash = raw.size();
+            slash = canonical_raw.size();
         }
         if (slash > pos) {
-            const std::string prefix = raw.substr(0, slash);
+            const std::string prefix = canonical_raw.substr(0, slash);
             struct stat lst;
             std::memset(&lst, 0, sizeof(lst));
             if (lstat(prefix.c_str(), &lst) != 0) {
@@ -78,20 +81,20 @@ bool resolve_darwin_path(const std::string& raw, CanonicalDarwinPath* out, std::
                 }
                 return fail_errno("lstat(sandbox path)", error);
             }
-            if (S_ISLNK(lst.st_mode) && prefix != "/tmp" && prefix != "/var" && prefix != "/etc") {
+            if (S_ISLNK(lst.st_mode)) {
                 if (error) {
                     *error = "Seatbelt path must not be a symlink: " + raw;
                 }
                 return false;
             }
         }
-        if (slash == raw.size()) {
+        if (slash == canonical_raw.size()) {
             break;
         }
         pos = slash + 1;
     }
     char resolved[PATH_MAX];
-    if (realpath(raw.c_str(), resolved) != NULL) {
+    if (realpath(canonical_raw.c_str(), resolved) != NULL) {
         struct stat st;
         std::memset(&st, 0, sizeof(st));
         if (stat(resolved, &st) != 0) {

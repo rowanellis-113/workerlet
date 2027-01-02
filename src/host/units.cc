@@ -1,5 +1,7 @@
 #include "host/units.h"
 
+#include "common/capability_policy.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -139,16 +141,19 @@ bool normalize_posix_path(std::string_view path, std::string* out) {
         }
         components.push_back(part);
     }
-    if (components.empty()) {
-        *out = prefix + "/";
-        return true;
-    }
     std::string normalized;
-    normalized.reserve(path.size());
-    normalized.append(prefix);
-    for (const std::string_view part : components) {
-        normalized.push_back('/');
-        normalized.append(part.data(), part.size());
+    if (components.empty()) {
+        normalized = prefix + "/";
+    } else {
+        normalized.reserve(path.size());
+        normalized.append(prefix);
+        for (const std::string_view part : components) {
+            normalized.push_back('/');
+            normalized.append(part.data(), part.size());
+        }
+    }
+    if (!workerlet::is_valid_policy_fs_path(normalized)) {
+        return false;
     }
     *out = std::move(normalized);
     return true;
@@ -160,6 +165,8 @@ bool fs_path_contained(std::string_view app, std::string_view manifest) {
     if (!normalize_posix_path(app, &norm_app) || !normalize_posix_path(manifest, &norm_manifest)) {
         return false;
     }
+    norm_app = workerlet::canonicalize_darwin_system_symlink_path(norm_app);
+    norm_manifest = workerlet::canonicalize_darwin_system_symlink_path(norm_manifest);
     if (norm_app == norm_manifest) {
         return true;
     }

@@ -58,9 +58,7 @@ export function qualificationRequirements(options, manifest) {
     ],
     60,
   );
-  if (['Linux', 'Windows'].includes(system)) {
-    add('host_generation_pool_contract', [binary('test-host-generation-pool'), p(worker)], 90);
-  }
+  add('host_generation_pool_contract', [binary('test-host-generation-pool'), p(worker)], 90);
   if (tsan === '0') {
     add('abi_guard_oom_countdown', [binary('test-abi-guard'), p(worker)], 60);
     add('abi_guard_without_worker', [binary('test-abi-guard')], 60);
@@ -224,18 +222,16 @@ export function qualificationRequirements(options, manifest) {
       90,
     );
   }
-  if (['Linux', 'Darwin'].includes(system)) {
-    add(
-      'host_elastic_pool_cold_cycles_release_descriptors',
-      [binary('test-host-elastic-pool'), p(worker), 'cold_cycles_release_descriptors'],
-      30,
-    );
-    add(
-      'host_elastic_pool_disk_backed_generation_tamper_fails',
-      [binary('test-host-elastic-pool'), p(worker), 'disk_backed_generation_tamper_fails'],
-      90,
-    );
-  }
+  add(
+    'host_elastic_pool_cold_cycles_release_descriptors',
+    [binary('test-host-elastic-pool'), p(worker), 'cold_cycles_release_descriptors'],
+    30,
+  );
+  add(
+    'host_elastic_pool_disk_backed_generation_tamper_fails',
+    [binary('test-host-elastic-pool'), p(worker), 'disk_backed_generation_tamper_fails'],
+    90,
+  );
   for (const evictionCase of [
     'phase1_overshare_protects_small_tenant',
     'phase2_global_lru_and_min_residency',

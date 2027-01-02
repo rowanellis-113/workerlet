@@ -248,9 +248,8 @@ export const requiredTests = Object.freeze([
 ]);
 
 export function requiredTestsFor(lock) {
-  return referencePlatform(lock) === 'linux'
-    ? [...requiredTests]
-    : requiredTests.filter((name) => !name.endsWith('_managed'));
+  referencePlatform(lock);
+  return [...requiredTests];
 }
 
 export function validateGateRun(run, expected) {

@@ -453,7 +453,10 @@ void run_scale_to_zero_burst_and_reclaim(const std::string& worker_path) {
     require(wait_for([&] { return pool->ready_workers() == 0 && ledger.elastic_used() == 0; },
                      std::chrono::milliseconds(5000)),
             "pool did not scale back to 0 within idleTimeout (probes kept it alive or leaked)");
-    require(idle_evictions.load() >= 1, "idle_timeout eviction callback never fired");
+    // The pool invokes on_eviction after releasing the worker slot and ledger
+    // capacity, so wait briefly for the callback thread to record the event.
+    require(wait_for([&] { return idle_evictions.load() >= 1; }, std::chrono::milliseconds(5000)),
+            "idle_timeout eviction callback never fired");
 
     // Re-wake after scaling back to 0, then verify scale back to 0 once more.
     const HttpResponse rewoke = do_http_get(port, "/@workerlet/elastic-app/");

@@ -182,9 +182,49 @@ void replace_file(const std::string& path, const std::string& bytes) {
 }
 
 std::string read_file(const std::string& path) {
+#if defined(_WIN32)
+    // Open with FILE_SHARE_DELETE and retry briefly on transient sharing
+    // conflicts while the Host concurrently atomically replaces state files
+    // such as active.json via MoveFileExW.
+    std::wstring wide_path;
+    require(workerlet::win32::utf8_to_wide(path, &wide_path),
+            "cannot convert managed executable fixture path: " + path);
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        handle = CreateFileW(wide_path.c_str(), GENERIC_READ,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle != INVALID_HANDLE_VALUE) {
+            break;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED &&
+            err != ERROR_FILE_NOT_FOUND) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    require(handle != INVALID_HANDLE_VALUE, "cannot read managed executable fixture file: " + path);
+    std::string out;
+    char buffer[4096];
+    for (;;) {
+        DWORD read_bytes = 0;
+        if (!ReadFile(handle, buffer, static_cast<DWORD>(sizeof(buffer)), &read_bytes, nullptr)) {
+            CloseHandle(handle);
+            fail("cannot read managed executable fixture file: " + path);
+        }
+        if (read_bytes == 0) {
+            break;
+        }
+        out.append(buffer, static_cast<std::size_t>(read_bytes));
+    }
+    CloseHandle(handle);
+    return out;
+#else
     std::ifstream input(std::filesystem::path(path), std::ios::binary);
     require(static_cast<bool>(input), "cannot read managed executable fixture file: " + path);
     return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+#endif
 }
 
 std::string jesc(const std::string& value) { return workerlet::json_escape(value); }

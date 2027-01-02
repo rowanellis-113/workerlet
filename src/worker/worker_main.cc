@@ -23,6 +23,7 @@ extern "C" {
 #include "common/sandbox_win32_token.h"
 #include <io.h>
 #else
+#include <csignal>
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -450,6 +451,11 @@ bool parse_non_negative_fd(const char* raw, int* out) {
 } // namespace
 
 int workerlet_worker_main(int argc, char** argv, const WorkerCoreIo* io) {
+#if !defined(_WIN32)
+    // Ignore SIGPIPE at earliest POSIX startup so closed --ready-fd, stderr,
+    // or peer sockets surface as EPIPE instead of killing the worker process.
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     if (argc == 2 && argv[1] != nullptr &&
         (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0)) {
         std::cout << "Usage: workerlet-core --ipc-fd <fd> [--network-namespace-fd <fd>] "

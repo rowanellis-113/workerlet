@@ -6,7 +6,11 @@ import 'txiki-polyfills/event-target-polyfill.js';
 import { QuotaExceededError } from './dom-exception.js';
 import { ErrorEvent } from './events.js';
 import { dispatchTrustedEvent } from 'txiki-polyfills/event-target.js';
-import './structured-clone.js';
+import {
+  registerBlobCloner,
+  registerCryptoKeyCloner,
+  registerNonCloneablePlatformPrototype,
+} from './structured-clone.js';
 import './message-channel.js';
 import {
   clearUserTimingScope,
@@ -20,7 +24,7 @@ import './text-decoder.js';
 import 'txiki-polyfills/url.js';
 import './url-search-params.js';
 import './url.js';
-import 'txiki-polyfills/blob.js';
+import { getBlobParts } from 'txiki-polyfills/blob.js';
 import 'txiki-polyfills/file.js';
 import './file.js';
 import 'txiki-polyfills/form-data.js';
@@ -62,7 +66,7 @@ import {
   withCleanLazyLoadIntrinsics,
 } from './stream-globals.js';
 import 'txiki-polyfills/crypto/crypto.js';
-import { CryptoKey } from 'txiki-polyfills/crypto/crypto-key.js';
+import { CryptoKey, getKeyData } from 'txiki-polyfills/crypto/crypto-key.js';
 import { SubtleCrypto } from 'txiki-polyfills/crypto/subtle.js';
 import 'txiki-polyfills/compression-streams.js';
 
@@ -140,6 +144,23 @@ const loadStreamGlobalSafe = (name) => {
     const ctor = loadStreamGlobal(name);
     if (!wasLoaded) {
       captureStreamAccessors(true);
+      for (const streamName of [
+        'ReadableStream',
+        'ReadableStreamDefaultController',
+        'ReadableByteStreamController',
+        'ReadableStreamBYOBRequest',
+        'ReadableStreamDefaultReader',
+        'ReadableStreamBYOBReader',
+        'WritableStream',
+        'WritableStreamDefaultController',
+        'WritableStreamDefaultWriter',
+        'ByteLengthQueuingStrategy',
+        'CountQueuingStrategy',
+        'TransformStream',
+        'TransformStreamDefaultController',
+      ]) {
+        registerNonCloneablePlatformPrototype(streamGlobals[streamName]?.prototype);
+      }
     }
     return ctor;
   });
@@ -156,6 +177,7 @@ defineLazyGlobal(
   'EventSource',
   () => {
     eventSourceModule = require('./eventsource.js');
+    registerNonCloneablePlatformPrototype(eventSourceModule.EventSource?.prototype);
     return eventSourceModule.EventSource;
   },
   false,
@@ -216,6 +238,7 @@ const getIntrinsicURLPattern = () => {
       value: WrappedURLPattern,
     });
     intrinsicURLPattern = WrappedURLPattern;
+    registerNonCloneablePlatformPrototype(rawProto);
   }
   return intrinsicURLPattern;
 };
@@ -332,6 +355,45 @@ Object.defineProperties(globalThis, {
     value: cryptoObject,
   },
 });
+
+registerBlobCloner({
+  Blob: globalThis.Blob,
+  File: globalThis.File,
+  NativeFile: Object.getPrototypeOf(globalThis.File),
+  getBlobParts,
+});
+registerCryptoKeyCloner({
+  CryptoKey,
+  getKeyData,
+});
+for (const ctor of [
+  globalThis.AbortController,
+  globalThis.AbortSignal,
+  globalThis.CompressionStream,
+  Crypto,
+  globalThis.DecompressionStream,
+  globalThis.Event,
+  globalThis.EventTarget,
+  globalThis.FormData,
+  globalThis.Headers,
+  globalThis.MessageChannel,
+  globalThis.Performance,
+  globalThis.PerformanceEntry,
+  globalThis.Request,
+  globalThis.Response,
+  globalThis.Scheduler,
+  SubtleCrypto,
+  globalThis.TextDecoder,
+  globalThis.TextDecoderStream,
+  globalThis.TextEncoder,
+  globalThis.TextEncoderStream,
+  globalThis.URL,
+  globalThis.URLSearchParams,
+  globalThis.WebSocket,
+  globalThis.WebSocketPair,
+]) {
+  registerNonCloneablePlatformPrototype(ctor?.prototype);
+}
 
 Object.defineProperty(globalThis, 'navigator', {
   enumerable: true,

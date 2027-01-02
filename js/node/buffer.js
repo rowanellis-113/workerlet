@@ -1785,6 +1785,7 @@ export function createBufferModule(P, native) {
     isUtf8,
     isAscii,
     Blob: P.Blob,
+    File: P.File,
     atob: P.atob,
     btoa: P.btoa,
   };

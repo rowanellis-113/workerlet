@@ -346,12 +346,6 @@ endif()
 # and folded into both workerlet_runtime (preserving a single self-contained
 # libworkerlet_runtime archive for C/C++/FFI embedders and install(EXPORT)) and
 # workerlet_worker_core.
-if(APPLE)
-    # Consumers include workerlet_common via TARGET_OBJECTS, without link propagation.
-    find_library(WORKERLET_COREFOUNDATION CoreFoundation REQUIRED)
-    link_libraries("${WORKERLET_COREFOUNDATION}")
-endif()
-
 add_library(workerlet_common OBJECT
     src/common/capability_policy.cc
     src/common/channel_io.cc
@@ -402,6 +396,12 @@ if(WIN32)
 else()
     find_package(Threads REQUIRED)
     target_link_libraries(workerlet_runtime PUBLIC Threads::Threads)
+    if(APPLE)
+        # capability_policy.cc (via workerlet_common) uses CoreFoundation;
+        # link via portable "-framework CoreFoundation" rather than an absolute
+        # Xcode SDK path so installed workerlet-targets.cmake is relocatable.
+        target_link_libraries(workerlet_runtime PUBLIC "-framework CoreFoundation")
+    endif()
 endif()
 if(WORKERLET_ENABLE_LTO)
     include(CheckIPOSupported)
@@ -421,7 +421,11 @@ target_include_directories(workerlet_runtime
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${WORKERLET_GENERATED_DIR}"
 )
-target_compile_definitions(workerlet_runtime PRIVATE WORKERLET_WORKER_DEFAULT_PATH="workerlet-core")
+if(WIN32)
+    target_compile_definitions(workerlet_runtime PRIVATE WORKERLET_WORKER_DEFAULT_PATH="workerlet-core.exe")
+else()
+    target_compile_definitions(workerlet_runtime PRIVATE WORKERLET_WORKER_DEFAULT_PATH="workerlet-core")
+endif()
 if(WORKERLET_ENABLE_ASAN)
     # ASan reserves a very large shadow address range. A production RLIMIT_AS
     # default prevents the instrumented worker from mapping that range, so
@@ -525,13 +529,24 @@ endif()
 set(WORKERLET_BUILD_COMPILE_FLAGS
     "build_type=${CMAKE_BUILD_TYPE} lto=${WORKERLET_ENABLE_LTO} asan=${WORKERLET_ENABLE_ASAN} ubsan=${WORKERLET_ENABLE_UBSAN} mimalloc=${WORKERLET_USE_MIMALLOC}")
 math(EXPR WORKERLET_POINTER_WIDTH_BITS "${CMAKE_SIZEOF_VOID_P} * 8")
-# Provenance target triple. A cross compiler reports its own triple; native
-# builds compose one from the platform the CMake toolchain targets.
+# Provenance target triple and architecture. Honor CMAKE_OSX_ARCHITECTURES on
+# macOS (rejecting multi-arch universal builds); native builds otherwise use
+# CMAKE_SYSTEM_PROCESSOR.
+set(WORKERLET_TARGET_ARCHITECTURE "${CMAKE_SYSTEM_PROCESSOR}")
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+    list(LENGTH CMAKE_OSX_ARCHITECTURES WORKERLET_OSX_ARCH_COUNT)
+    if(WORKERLET_OSX_ARCH_COUNT GREATER 1)
+        message(FATAL_ERROR
+            "Universal/multi-architecture CMAKE_OSX_ARCHITECTURES (${CMAKE_OSX_ARCHITECTURES}) "
+            "is not supported; configure one macOS architecture per build (arm64 or x86_64).")
+    endif()
+    list(GET CMAKE_OSX_ARCHITECTURES 0 WORKERLET_TARGET_ARCHITECTURE)
+endif()
 if(CMAKE_CXX_COMPILER_TARGET)
     set(WORKERLET_BUILD_TARGET_TRIPLE "${CMAKE_CXX_COMPILER_TARGET}")
 else()
     set(WORKERLET_BUILD_TARGET_TRIPLE
-        "${CMAKE_SYSTEM_PROCESSOR}-unknown-${CMAKE_SYSTEM_NAME}")
+        "${WORKERLET_TARGET_ARCHITECTURE}-unknown-${CMAKE_SYSTEM_NAME}")
 endif()
 # Override point for the locked identity manifest (docs/txiki-upgrade-
 # baseline.json). The build-identity matrix uses it to prove that a real
@@ -544,7 +559,7 @@ workerlet_generate_build_identity(
     ABI_VERSION "8"
     FETCHRPC_VERSION "4"
     COMPILE_FLAGS "${WORKERLET_BUILD_COMPILE_FLAGS}"
-    ARCHITECTURE "${CMAKE_SYSTEM_PROCESSOR}"
+    ARCHITECTURE "${WORKERLET_TARGET_ARCHITECTURE}"
     ENDIANNESS "${WORKERLET_BUILD_ENDIANNESS}"
     POINTER_WIDTH_BITS "${WORKERLET_POINTER_WIDTH_BITS}"
     BYTECODE_FORMAT "quickjs-ng-bytecode-v1"

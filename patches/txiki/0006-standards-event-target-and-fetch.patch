@@ -1,3 +1,21 @@
+diff --git a/src/js/polyfills/compression-streams.js b/src/js/polyfills/compression-streams.js
+index df975f3..032faec 100644
+--- a/src/js/polyfills/compression-streams.js
++++ b/src/js/polyfills/compression-streams.js
+@@ -68,6 +68,13 @@ class DecompressionStream {
+                 const input = toUint8Array(chunk);
+                 const result = decompressor.process(input);
+ 
++                if (result.length > 0) {
++                    controller.enqueue(result);
++                }
++            },
++            flush(controller) {
++                const result = decompressor.finish();
++
+                 if (result.length > 0) {
+                     controller.enqueue(result);
+                 }
 diff --git a/src/js/polyfills/event-target-polyfill.js b/src/js/polyfills/event-target-polyfill.js
 index a095af6..9daf42e 100644
 --- a/src/js/polyfills/event-target-polyfill.js
@@ -1274,3 +1292,232 @@ index 9881c8b..e1c1ee6 100644
  globalThis.URL = NativeURL;
  globalThis.URLSearchParams = NativeURLSearchParams;
 -globalThis.URLPattern = URLPattern;
+diff --git a/src/mod_miniz.c b/src/mod_miniz.c
+index 75476f0..004de3c 100644
+--- a/src/mod_miniz.c
++++ b/src/mod_miniz.c
+@@ -85,6 +85,10 @@ static int parse_gzip_header(const uint8_t *data, size_t len, size_t *header_siz
+     }
+ 
+     uint8_t flg = data[3];
++    /* RFC 1952 §2.3.1: reserved FLG bits (5..7) must be zero. */
++    if (flg & 0xe0) {
++        return -1;
++    }
+     size_t pos = 10;
+ 
+     /* FEXTRA */
+@@ -328,6 +332,8 @@ struct TJSDecompressor {
+     mz_stream stream;
+     int format;
+     bool initialized;
++    bool stream_end;
++    bool had_input;
+     int gzip_state;
+     TBuf header_buf;
+     TBuf trailer_buf;
+@@ -376,6 +382,15 @@ static JSValue tjs_decompressor_constructor(JSContext *ctx, JSValue new_target,
+ }
+ 
+ static int tjs_decompressor_inflate(TJSDecompressor *d, const uint8_t *in_data, size_t in_size, TBuf *out) {
++    if (in_size == 0) {
++        return 0;
++    }
++    if (d->stream_end) {
++        /* Reject non-empty trailing junk after end of compressed stream. */
++        return -1;
++    }
++    d->had_input = true;
++
+     d->stream.next_in = in_data;
+     d->stream.avail_in = (mz_uint32) in_size;
+ 
+@@ -399,6 +414,7 @@ static int tjs_decompressor_inflate(TJSDecompressor *d, const uint8_t *in_data,
+             }
+         }
+         if (ret == MZ_STREAM_END) {
++            d->stream_end = true;
+             if (d->format == FORMAT_GZIP) {
+                 /* Collect any remaining input as trailer data. */
+                 if (d->stream.avail_in > 0) {
+@@ -408,9 +424,15 @@ static int tjs_decompressor_inflate(TJSDecompressor *d, const uint8_t *in_data,
+                     d->stream.avail_in = 0;
+                 }
+                 d->gzip_state = GZIP_STATE_TRAILER;
++            } else if (d->stream.avail_in > 0) {
++                /* Reject non-empty trailing junk after deflate / deflate-raw stream end. */
++                return -1;
+             }
+             break;
+         }
++        if (ret == MZ_BUF_ERROR && d->stream.avail_in == 0 && produced == 0) {
++            break;
++        }
+     } while (d->stream.avail_in > 0 || d->stream.avail_out == 0);
+ 
+     return 0;
+@@ -466,10 +488,19 @@ TJSDecompressor *tjs__decompressor_create(JSContext *ctx, const char *format) {
+ }
+ 
+ int tjs__decompressor_decompress(TJSDecompressor *d, const uint8_t *in, size_t in_len, TBuf *out) {
++    if (in_len == 0) {
++        return 0;
++    }
++
+     if (d->format == FORMAT_GZIP) {
+         const uint8_t *p = in;
+         size_t remaining = in_len;
+ 
++        if (d->gzip_state == GZIP_STATE_DONE) {
++            /* Non-empty trailing junk after completed gzip member. */
++            return -1;
++        }
++
+         /* Parse gzip header. */
+         if (d->gzip_state == GZIP_STATE_HEADER) {
+             if (tbuf_put(&d->header_buf, p, remaining) < 0) {
+@@ -506,23 +537,37 @@ int tjs__decompressor_decompress(TJSDecompressor *d, const uint8_t *in, size_t i
+             if (tjs_decompressor_inflate(d, p, remaining, out) < 0) {
+                 return -1;
+             }
++            remaining = 0;
+         }
+ 
+-        /* Verify trailer if we have enough data. */
+-        if (d->gzip_state == GZIP_STATE_TRAILER && d->trailer_buf.size >= 8) {
+-            const uint8_t *t = d->trailer_buf.buf;
+-            uint32_t expected_crc =
+-                (uint32_t) t[0] | ((uint32_t) t[1] << 8) | ((uint32_t) t[2] << 16) | ((uint32_t) t[3] << 24);
+-            uint32_t expected_size =
+-                (uint32_t) t[4] | ((uint32_t) t[5] << 8) | ((uint32_t) t[6] << 16) | ((uint32_t) t[7] << 24);
+-
+-            if ((uint32_t) d->crc32 != expected_crc) {
++        /* Accumulate incremental trailer bytes across chunk boundaries. */
++        if (d->gzip_state == GZIP_STATE_TRAILER && remaining > 0) {
++            if (tbuf_put(&d->trailer_buf, p, remaining) < 0) {
+                 return -1;
+             }
+-            if ((uint32_t) (d->total_out & 0xffffffff) != expected_size) {
++            remaining = 0;
++        }
++
++        /* Verify trailer once 8 bytes are received; reject extra trailing bytes. */
++        if (d->gzip_state == GZIP_STATE_TRAILER) {
++            if (d->trailer_buf.size > 8) {
+                 return -1;
+             }
+-            d->gzip_state = GZIP_STATE_DONE;
++            if (d->trailer_buf.size == 8) {
++                const uint8_t *t = d->trailer_buf.buf;
++                uint32_t expected_crc =
++                    (uint32_t) t[0] | ((uint32_t) t[1] << 8) | ((uint32_t) t[2] << 16) | ((uint32_t) t[3] << 24);
++                uint32_t expected_size =
++                    (uint32_t) t[4] | ((uint32_t) t[5] << 8) | ((uint32_t) t[6] << 16) | ((uint32_t) t[7] << 24);
++
++                if ((uint32_t) d->crc32 != expected_crc) {
++                    return -1;
++                }
++                if ((uint32_t) (d->total_out & 0xffffffff) != expected_size) {
++                    return -1;
++                }
++                d->gzip_state = GZIP_STATE_DONE;
++            }
+         }
+     } else {
+         if (!d->initialized) {
+@@ -537,6 +582,50 @@ int tjs__decompressor_decompress(TJSDecompressor *d, const uint8_t *in, size_t i
+     return 0;
+ }
+ 
++static int tjs__decompressor_finish(TJSDecompressor *d, TBuf *out) {
++    if (d->format == FORMAT_GZIP) {
++        return d->gzip_state == GZIP_STATE_DONE ? 0 : -1;
++    }
++
++    if (!d->initialized) {
++        return -1;
++    }
++    if (d->stream_end) {
++        return 0;
++    }
++    if (!d->had_input) {
++        return -1;
++    }
++
++    /* Attempt final flush in case miniz still has buffered output before stream end. */
++    uint8_t dummy = 0;
++    d->stream.next_in = &dummy;
++    d->stream.avail_in = 0;
++
++    uint8_t tmp[8192];
++    for (;;) {
++        d->stream.next_out = tmp;
++        d->stream.avail_out = sizeof(tmp);
++        int ret = mz_inflate(&d->stream, MZ_FINISH);
++        if (ret != MZ_OK && ret != MZ_STREAM_END && ret != MZ_BUF_ERROR) {
++            return -1;
++        }
++        size_t produced = sizeof(tmp) - d->stream.avail_out;
++        if (produced > 0) {
++            if (tbuf_put(out, tmp, produced) < 0) {
++                return -1;
++            }
++        }
++        if (ret == MZ_STREAM_END) {
++            d->stream_end = true;
++            return 0;
++        }
++        if (produced == 0) {
++            return -1;
++        }
++    }
++}
++
+ void tjs__decompressor_destroy(TJSDecompressor *d, JSRuntime *rt) {
+     if (d->initialized) {
+         mz_inflateEnd(&d->stream);
+@@ -567,7 +656,35 @@ static JSValue tjs_decompressor_process(JSContext *ctx, JSValue this_val, int ar
+ 
+     if (tjs__decompressor_decompress(d, in_data, in_size, &out) < 0) {
+         tbuf_free(&out);
+-        return JS_ThrowPlainError(ctx, "decompression error");
++        return JS_ThrowTypeError(ctx, "decompression error");
++    }
++
++    if (out.size == 0) {
++        tbuf_free(&out);
++        return TJS_NewUint8Array(ctx, NULL, 0);
++    }
++
++    JSValue result = TJS_NewUint8Array(ctx, out.buf, out.size);
++    if (JS_IsException(result)) {
++        tbuf_free(&out);
++    }
++    return result;
++}
++
++static JSValue tjs_decompressor_finish(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
++    (void) argc;
++    (void) argv;
++    TJSDecompressor *d = JS_GetOpaque2(ctx, this_val, tjs__class_id(ctx, TJS_CLASS_DECOMPRESSOR));
++    if (!d) {
++        return JS_EXCEPTION;
++    }
++
++    TBuf out;
++    tbuf_init(ctx, &out);
++
++    if (tjs__decompressor_finish(d, &out) < 0) {
++        tbuf_free(&out);
++        return JS_ThrowTypeError(ctx, "incomplete or invalid compressed stream");
+     }
+ 
+     if (out.size == 0) {
+@@ -585,6 +702,7 @@ static JSValue tjs_decompressor_process(JSContext *ctx, JSValue this_val, int ar
+ /* clang-format off */
+ static const JSCFunctionListEntry tjs_decompressor_proto_funcs[] = {
+     TJS_CFUNC_DEF("process", 1, tjs_decompressor_process),
++    TJS_CFUNC_DEF("finish", 0, tjs_decompressor_finish),
+ };
+ /* clang-format on */
+ 

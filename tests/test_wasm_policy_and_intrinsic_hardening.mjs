@@ -847,6 +847,146 @@ export default {
       wamrMemInst.exports.memory.grow(1);
       const wamrGrownBytes = wamrMemInst.exports.memory.buffer.byteLength;
 
+      // WL-FN-P0-1 (part 1): Dropping all refs to a Wasm Instance & Memory while
+      // retaining a TypedArray view over its linear memory must detach the
+      // ArrayBuffer before WAMR frees linear memory (no heap UAF under ASan).
+      let survivingView;
+      let survivingBuf;
+      (() => {
+        const ephemeral = new WebAssembly.Instance(new WebAssembly.Module(MEM_WASM));
+        survivingBuf = ephemeral.exports.memory.buffer;
+        survivingView = new Uint8Array(survivingBuf);
+        survivingView[0] = 0x41;
+        survivingView[1] = 0x42;
+        survivingView[2] = 0x43;
+      })();
+      for (let round = 0; round < 64 && !survivingBuf.detached; round += 1) {
+        const junk = [];
+        for (let j = 0; j < 256; j += 1) {
+          junk.push({ idx: j, arr: new Array(32).fill(round) });
+        }
+      }
+      const gcDetached = survivingBuf.detached === true && survivingBuf.byteLength === 0;
+      const gcViewLen = survivingView.byteLength;
+      const gcViewRead = survivingView[0];
+      survivingView[0] = 0x5a;
+      const gcViewDecoded = new TextDecoder().decode(survivingView);
+
+      // WL-FN-P0-1 (part 2): Binding a WebAssembly.Memory({ initial: 0 }) to an
+      // Instance must unconditionally detach its prior 0-byte standalone buffer.
+      const IMPORT_ZERO_MEM = new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0, 2, 13, 1, 3, 101, 110, 118, 3, 109, 101, 109, 2, 1, 0, 2,
+      ]);
+      const zeroMem = new WebAssembly.Memory({ initial: 0, maximum: 2 });
+      const oldZeroBuf = zeroMem.buffer;
+      const zeroOldWasAttached = oldZeroBuf.byteLength === 0 && oldZeroBuf.detached === false;
+      new WebAssembly.Instance(new WebAssembly.Module(IMPORT_ZERO_MEM), {
+        env: { mem: zeroMem },
+      });
+      const zeroOldDetachedAfterBind =
+        oldZeroBuf.detached === true &&
+        zeroMem.buffer !== oldZeroBuf &&
+        zeroMem.buffer.detached === false;
+
+      // WL-FN-P0-2 (part 1): Imported Memory preserves pre-existing non-zero bytes,
+      // applies active (data) segments on top (disjoint + overlapping), and exposes
+      // both to (start) before instantiation completes.
+      const IMPORT_MEM_ACTIVE_DATA = new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 9, 2, 96, 0, 0, 96, 1, 127, 1, 127, 2, 13, 1, 3, 101, 110,
+        118, 3, 109, 101, 109, 2, 1, 1, 2, 3, 3, 2, 0, 1, 7, 12, 1, 8, 114, 101, 97, 100, 66, 121,
+        116, 101, 0, 1, 8, 1, 0, 10, 35, 2, 25, 0, 65, 192, 0, 65, 0, 45, 0, 0, 65, 8, 45, 0, 0,
+        115, 65, 32, 45, 0, 0, 115, 58, 0, 0, 11, 7, 0, 32, 0, 45, 0, 0, 11, 11, 18, 2, 0, 65, 8,
+        11, 2, 170, 187, 0, 65, 32, 11, 5, 104, 101, 108, 108, 111,
+      ]);
+      const dataMem = new WebAssembly.Memory({ initial: 1, maximum: 2 });
+      new Uint8Array(dataMem.buffer).set([0x11, 0x22, 0x33, 0x44], 0);
+      new Uint8Array(dataMem.buffer).set([0x55, 0x66], 8);
+      const dataInst = new WebAssembly.Instance(new WebAssembly.Module(IMPORT_MEM_ACTIVE_DATA), {
+        env: { mem: dataMem },
+      });
+      const dataBytes = new Uint8Array(dataMem.buffer);
+      const importedMemActiveData = {
+        pre0: Array.from(dataBytes.slice(0, 4)),
+        overlap8: Array.from(dataBytes.slice(8, 10)),
+        active32: new TextDecoder().decode(dataBytes.slice(32, 37)),
+        start64: dataBytes[64],
+        wasmRead64: dataInst.exports.readByte(64),
+      };
+
+      // WL-FN-P0-2 (part 2): Imported funcref Table preserves pre-existing funcref
+      // at index 0, applies active (elem) at index 1 & overlapping index 2, and
+      // exposes active (elem) (and seeded imported funcrefs) to (start).
+      const HELPER_FUNCS_A = new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 3, 2, 0, 0, 7, 15, 2, 4, 102, 110,
+        65, 49, 0, 0, 4, 102, 110, 65, 50, 0, 1, 10, 13, 2, 5, 0, 65, 239, 0, 11, 5, 0, 65, 222,
+        1, 11,
+      ]);
+      const IMPORT_TABLE_ACTIVE_ELEM = new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 13, 3, 96, 0, 1, 127, 96, 1, 127, 1, 127, 96, 0, 0, 2, 13,
+        1, 3, 101, 110, 118, 3, 116, 98, 108, 1, 112, 0, 4, 3, 5, 4, 0, 0, 1, 2, 6, 6, 1, 127, 1,
+        65, 0, 11, 7, 41, 4, 4, 102, 110, 66, 49, 0, 0, 4, 102, 110, 66, 50, 0, 1, 7, 99, 97, 108,
+        108, 73, 100, 120, 0, 2, 13, 115, 116, 97, 114, 116, 79, 98, 115, 101, 114, 118, 101, 100,
+        3, 0, 8, 1, 3, 9, 8, 1, 0, 65, 1, 11, 2, 0, 1, 10, 37, 4, 5, 0, 65, 205, 2, 11, 5, 0, 65,
+        188, 3, 11, 7, 0, 32, 0, 17, 0, 0, 11, 15, 0, 65, 1, 17, 0, 0, 65, 2, 17, 0, 0, 106, 36,
+        0, 11,
+      ]);
+      const IMPORT_TABLE_SEEDED_START = new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 8, 2, 96, 0, 1, 127, 96, 0, 0, 2, 24, 2, 3, 101, 110, 118,
+        4, 102, 110, 65, 49, 0, 0, 3, 101, 110, 118, 3, 116, 98, 108, 1, 112, 0, 4, 3, 3, 2, 0, 1,
+        6, 6, 1, 127, 1, 65, 0, 11, 7, 23, 2, 3, 102, 110, 67, 0, 1, 13, 115, 116, 97, 114, 116,
+        79, 98, 115, 101, 114, 118, 101, 100, 3, 0, 8, 1, 2, 9, 7, 1, 0, 65, 1, 11, 1, 1, 10, 23,
+        2, 5, 0, 65, 244, 3, 11, 15, 0, 65, 0, 17, 0, 0, 65, 1, 17, 0, 0, 106, 36, 0, 11,
+      ]);
+      const IMPORT_EXTERNREF_TABLE_START = new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 2, 13, 1, 3, 101, 110, 118, 3, 116, 98,
+        108, 1, 111, 0, 3, 3, 2, 1, 0, 8, 1, 0, 10, 12, 1, 10, 0, 65, 1, 65, 0, 37, 0, 38, 0, 11,
+      ]);
+      const helperA = new WebAssembly.Instance(new WebAssembly.Module(HELPER_FUNCS_A));
+      const funcTbl = new WebAssembly.Table({ element: 'funcref', initial: 4 });
+      funcTbl.set(0, helperA.exports.fnA1);
+      funcTbl.set(2, helperA.exports.fnA2);
+      const elemInst = new WebAssembly.Instance(new WebAssembly.Module(IMPORT_TABLE_ACTIVE_ELEM), {
+        env: { tbl: funcTbl },
+      });
+      const call1 = elemInst.exports.callIdx(1);
+      const call2 = elemInst.exports.callIdx(2);
+      const importedTableActiveElem = {
+        slot0Identity: funcTbl.get(0) === helperA.exports.fnA1,
+        slot0Val: funcTbl.get(0)(),
+        slot1Identity: funcTbl.get(1) === elemInst.exports.fnB1,
+        slot1Val: funcTbl.get(1)(),
+        slot2Identity: funcTbl.get(2) === elemInst.exports.fnB2,
+        slot2Val: funcTbl.get(2)(),
+        slot3Null: funcTbl.get(3) === null,
+        startObserved: elemInst.exports.startObserved.value,
+        call1,
+        call2,
+      };
+
+      const seededTbl = new WebAssembly.Table({ element: 'funcref', initial: 4 });
+      seededTbl.set(0, helperA.exports.fnA1);
+      const seededInst = new WebAssembly.Instance(
+        new WebAssembly.Module(IMPORT_TABLE_SEEDED_START),
+        { env: { fnA1: helperA.exports.fnA1, tbl: seededTbl } },
+      );
+      const importedTableSeededStart = {
+        slot0Identity: seededTbl.get(0) === helperA.exports.fnA1,
+        slot1Identity: seededTbl.get(1) === seededInst.exports.fnC,
+        startObserved: seededInst.exports.startObserved.value,
+      };
+
+      const extTbl = new WebAssembly.Table({ element: 'externref', initial: 3 });
+      const extMarker = { tag: 'pre-existing-externref' };
+      extTbl.set(0, extMarker);
+      new WebAssembly.Instance(new WebAssembly.Module(IMPORT_EXTERNREF_TABLE_START), {
+        env: { tbl: extTbl },
+      });
+      const importedExternrefTableStart = {
+        slot0Same: extTbl.get(0) === extMarker,
+        slot1CopiedByStart: extTbl.get(1) === extMarker,
+        slot2Null: extTbl.get(2) === null,
+      };
+
       return Response.json({
         isSub,
         exportName: exportsList[0]?.name,
@@ -863,6 +1003,16 @@ export default {
         standaloneNonDetachable,
         wamrNonDetachable,
         wamrGrownBytes,
+        gcDetached,
+        gcViewLen,
+        gcViewReadIsUndef: gcViewRead === undefined,
+        gcViewDecoded,
+        zeroOldWasAttached,
+        zeroOldDetachedAfterBind,
+        importedMemActiveData,
+        importedTableActiveElem,
+        importedTableSeededStart,
+        importedExternrefTableStart,
       });
     } finally {
       WebAssembly.compile = savedCompile;
@@ -911,6 +1061,41 @@ export default {
         intact: true,
       },
       wamrGrownBytes: 131072,
+      gcDetached: true,
+      gcViewLen: 0,
+      gcViewReadIsUndef: true,
+      gcViewDecoded: '',
+      zeroOldWasAttached: true,
+      zeroOldDetachedAfterBind: true,
+      importedMemActiveData: {
+        pre0: [0x11, 0x22, 0x33, 0x44],
+        overlap8: [0xaa, 0xbb],
+        active32: 'hello',
+        start64: 0x11 ^ 0xaa ^ 0x68,
+        wasmRead64: 0x11 ^ 0xaa ^ 0x68,
+      },
+      importedTableActiveElem: {
+        slot0Identity: true,
+        slot0Val: 111,
+        slot1Identity: true,
+        slot1Val: 333,
+        slot2Identity: true,
+        slot2Val: 444,
+        slot3Null: true,
+        startObserved: 777,
+        call1: 333,
+        call2: 444,
+      },
+      importedTableSeededStart: {
+        slot0Identity: true,
+        slot1Identity: true,
+        startObserved: 611,
+      },
+      importedExternrefTableStart: {
+        slot0Same: true,
+        slot1CopiedByStart: true,
+        slot2Null: true,
+      },
     });
   } finally {
     await stopHost(child);

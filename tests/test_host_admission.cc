@@ -13,6 +13,8 @@
 // worker dead / exited before the response head → 503 (not 502); the pool
 // forwards its admission options into every shard.
 
+#include "host_win32_test_fs.h"
+
 #include "host/local_dev_host.h"
 
 #include "common/win32_compat.h"
@@ -337,58 +339,16 @@ RawHttpResponse http_get(std::uint16_t port, const std::string& target) {
 // (Linux-only: the worker-death case is not registered on Windows, where
 // the child-pid scan would need Toolhelp and SIGKILL has no portable
 // form; see docs/guides/build-on-windows.md.)
-#if !defined(_WIN32)
-pid_t find_worker_child_pid(const char* worker_path) {
-    const pid_t self = getpid();
-    DIR* directory = opendir("/proc");
-    require(directory != nullptr, "cannot open /proc to find the worker");
-    pid_t found = -1;
-    struct dirent* entry = nullptr;
-    while ((entry = readdir(directory)) != nullptr) {
-        if (entry->d_name[0] < '0' || entry->d_name[0] > '9') {
-            continue;
-        }
-        char path[320]; // NAME_MAX (255) + "/proc/" + "/stat" + NUL
-        std::snprintf(path, sizeof(path), "/proc/%s/stat", entry->d_name);
-        FILE* file = std::fopen(path, "r");
-        if (file == nullptr) {
-            continue;
-        }
-        char comm[256];
-        long ppid = -1;
-        // Format: pid (comm) state ppid ... — the scanned conversions are
-        // comm and ppid; %*d is suppressed, and the field separators
-        // between the comm's ')' and ppid are ')', a space, the state
-        // character and a space, consumed one at a time (the %[^)] scan
-        // absorbs the comm and its leading '(').
-        const int scanned = std::fscanf(file, "%*d %255[^)]%*c %*c %ld", comm, &ppid);
-        std::fclose(file);
-        if (scanned == 2 && ppid == static_cast<long>(self) &&
-            std::strcmp(comm, "(workerlet-core") == 0) {
-            const auto executable = std::filesystem::path("/proc") / entry->d_name / "exe";
-            require(std::filesystem::canonical(executable) ==
-                        std::filesystem::canonical(worker_path),
-                    "worker fault must target the requested executable");
-            require(found == -1, "worker-death fixture has more than one Worker child");
-            found = static_cast<pid_t>(std::strtol(entry->d_name, nullptr, 10));
-        }
-    }
-    closedir(directory);
-    return found;
-}
-#endif
-
-pid_t kill_worker_child(const char* worker_path) {
-#if defined(_WIN32)
+std::int64_t kill_worker_child(const char* worker_path) {
     (void)worker_path;
-    fail("worker-death fault injection is unavailable on Windows");
-#else
-    const pid_t worker_pid = find_worker_child_pid(worker_path);
-    require(worker_pid > 0, "cannot find the live worker child process");
+    const auto children =
+        workerlet::test_fs::live_worker_children(workerlet::test_fs::current_pid());
+    require(children.size() == 1, "worker-death fixture must have exactly one live Worker child");
+    const std::int64_t worker_pid = children[0];
     std::cout << "worker-fault-pid: " << worker_pid << std::endl;
-    require(kill(worker_pid, SIGKILL) == 0, "cannot SIGKILL the worker");
+    require(workerlet::test_fs::kill_process_hard(worker_pid),
+            "cannot terminate the live worker child process");
     return worker_pid;
-#endif
 }
 
 // After the worker exits with replacement disabled, LocalDevHost keeps the
@@ -593,7 +553,7 @@ void test_worker_death_returns_503(const char* worker_path) {
     close(static_cast<int>(pending[static_cast<std::size_t>(rejected)].fd));
     require(server.active_workers() == 1, "Worker exited before the admission barrier");
     std::cout << "admission-full: inflight=1 queued=1 rejected=1" << std::endl;
-    const pid_t worker_pid = kill_worker_child(worker_path);
+    const std::int64_t worker_pid = kill_worker_child(worker_path);
     require_zero_active_workers(server);
     const RawHttpResponse post_exit = http_get(port, "/@workerlet/orders/post-exit");
     require(post_exit.status == 503, "post-exit request must fail closed with 503");
@@ -618,11 +578,7 @@ void test_worker_death_returns_503(const char* worker_path) {
     server.request_stop();
     const bool waited = server.wait(&error);
     require(waited, "admission server wait failed: " + error);
-#if !defined(_WIN32)
-    require(kill(worker_pid, 0) != 0 && errno == ESRCH, "faulted Worker PID was not reaped");
-#else
-    (void)worker_pid;
-#endif
+    require(!workerlet::test_fs::is_process_alive(worker_pid), "faulted Worker PID was not reaped");
     std::cout << "worker-exit: complete503=2 tcpEof=2 workerReaped=true" << std::endl;
 }
 

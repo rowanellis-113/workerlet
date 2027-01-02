@@ -128,18 +128,31 @@ async function managedListenerPort(child, start, deadline, stderr) {
   assert.ok(Number.isInteger(ready.port) && ready.port > 0 && ready.port <= 65535);
   return ready.port;
 }
-export async function startWorkerlet(
-  host,
-  worker,
-  bundle,
-  dir,
-  mode = 'single-worker',
-  options = {},
-) {
+function isManagedPortBindConflict(stderrText) {
+  return (
+    /cannot bind the data plane listener/i.test(stderrText) &&
+    /(?:address already in use|eaddrinuse|wsaeaddrinuse|only one usage of each socket address|10048)/i.test(
+      stderrText,
+    )
+  );
+}
+
+async function startWorkerletOnce(host, worker, bundle, dir, mode = 'single-worker', options = {}) {
   let socketPath, port;
   const workers = options.workers ?? 1;
   const capacity = options.channelCapacity ?? {};
   const permissions = options.permissions ?? { modules: [] };
+  const fetchTargets = Array.from(
+    new Set([...(options.fetchTargets ?? []), ...(permissions.fetch?.allow ?? [])]),
+  );
+  const hostPermissions = {
+    modules: [...(permissions.modules ?? [])],
+    environmentNames: Object.keys(permissions.env ?? {}),
+    fsReadRoots: [...(permissions.fs?.read?.allow ?? [])],
+    fetchTargets,
+    storageNamespaces: [...(permissions.storage?.namespaces ?? [])],
+    stdioStreams: [...(permissions.stdio ?? [])],
+  };
   const buildV2Capacity = () => {
     const out = {
       workersTotal: options.hostCapacity?.workersTotal ?? workers,
@@ -181,9 +194,6 @@ export async function startWorkerlet(
           : {}),
       }),
     );
-    const fetchTargets = Array.from(
-      new Set([...(options.fetchTargets ?? []), ...(permissions.fetch?.allow ?? [])]),
-    );
     const hostConfig = path.join(localDir, 'host.json');
     fs.writeFileSync(
       hostConfig,
@@ -195,14 +205,7 @@ export async function startWorkerlet(
           secrets: '/run/workerlet/secrets/{application}',
         },
         admin: { unix: '/run/workerlet/admin.sock' },
-        permissions: {
-          modules: [...(permissions.modules ?? [])],
-          environmentNames: Object.keys(permissions.env ?? {}),
-          fsReadRoots: [...(permissions.fs?.read?.allow ?? [])],
-          fetchTargets,
-          storageNamespaces: [...(permissions.storage?.namespaces ?? [])],
-          stdioStreams: [...(permissions.stdio ?? [])],
-        },
+        permissions: hostPermissions,
         isolation: { mode: 'strict', required: [] },
         capacity: buildV2Capacity(),
         ...(v2Recovery ? { recovery: v2Recovery } : {}),
@@ -244,7 +247,8 @@ export async function startWorkerlet(
     // On Linux and diagnostic fake hosts, keep port 0 so Linux discovers the
     // kernel-bound port from /proc/<pid>/net/tcp and fake diagnostic hosts emit
     // workerlet-ready-v1 on fd 3. On macOS and Windows with real workerlet,
-    // bind an ephemeral loopback port and use --ready-fd 3 --stop-fd 4.
+    // bind an ephemeral loopback port (with EADDRINUSE startup retry in
+    // startWorkerlet) and use --ready-fd 3 --stop-fd 4.
     port = useManagedPipeControl ? await getFreeTcpPort() : 0;
     const realDir = isDiagnosticFakeHost ? dir : fs.realpathSync(dir);
     const applicationsRoot = path.join(realDir, 'apps'),
@@ -299,14 +303,7 @@ export async function startWorkerlet(
           ...(options.bindingsRoot ? { bindings: fs.realpathSync(options.bindingsRoot) } : {}),
         },
         admin: { unix: socketPath },
-        permissions: {
-          modules: [],
-          environmentNames: [],
-          fsReadRoots: [],
-          fetchTargets: options.fetchTargets ?? [],
-          storageNamespaces: [],
-          stdioStreams: [],
-        },
+        permissions: hostPermissions,
         isolation: { mode: 'strict', required: [] },
         capacity: buildV2Capacity(),
         ...(v2Recovery ? { recovery: v2Recovery } : {}),
@@ -446,6 +443,35 @@ export async function startWorkerlet(
     };
     throw failure;
   }
+}
+
+export async function startWorkerlet(
+  host,
+  worker,
+  bundle,
+  dir,
+  mode = 'single-worker',
+  options = {},
+) {
+  const isDiagnosticFakeHost =
+    worker === 'unused-worker' || path.basename(host).startsWith('fake-');
+  const maxAttempts =
+    mode === 'managed' && !isDiagnosticFakeHost && process.platform !== 'linux' ? 6 : 1;
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await startWorkerletOnce(host, worker, bundle, dir, mode, options);
+    } catch (error) {
+      lastError = error;
+      const stderrText = String(error?.observation?.stderr ?? error?.message ?? '');
+      if (attempt < maxAttempts && isManagedPortBindConflict(stderrText)) {
+        await delay(25 * attempt);
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw lastError;
 }
 export function stopWorkerlet(child) {
   if (!stopRequests.has(child)) stopRequests.set(child, stopOnce(child));

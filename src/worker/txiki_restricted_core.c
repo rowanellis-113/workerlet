@@ -275,6 +275,15 @@ static JSValue workerlet_is_non_detachable_array_buffer(JSContext* ctx, JSValueC
     return JS_NewBool(ctx, JS_IsNonDetachableArrayBuffer(argv[0]) == 1);
 }
 
+static JSValue workerlet_is_length_tracking_array_buffer_view(JSContext* ctx, JSValueConst this_val,
+                                                              int argc, JSValueConst* argv) {
+    (void)this_val;
+    if (argc < 1) {
+        return JS_FALSE;
+    }
+    return JS_NewBool(ctx, JS_IsLengthTrackingArrayBufferView(argv[0]) == 1);
+}
+
 static JSValue workerlet_mark_non_detachable_array_buffer(JSContext* ctx, JSValueConst this_val,
                                                           int argc, JSValueConst* argv) {
     (void)this_val;
@@ -464,6 +473,8 @@ void tjs__mod_sys_init(JSContext* ctx, JSValue ns) {
         TJS_CFUNC_DEF("isArrayBuffer", 1, workerlet_is_array_buffer),
         TJS_CFUNC_DEF("isImmutableArrayBuffer", 1, workerlet_is_immutable_array_buffer),
         TJS_CFUNC_DEF("isNonDetachableArrayBuffer", 1, workerlet_is_non_detachable_array_buffer),
+        TJS_CFUNC_DEF("isLengthTrackingArrayBufferView", 1,
+                      workerlet_is_length_tracking_array_buffer_view),
         TJS_CFUNC_DEF("markNonDetachableArrayBuffer", 1,
                       workerlet_mark_non_detachable_array_buffer),
         TJS_CFUNC_DEF("detachArrayBuffer", 1, workerlet_detach_array_buffer),

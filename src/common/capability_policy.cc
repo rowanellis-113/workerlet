@@ -164,7 +164,8 @@ bool normalize_path(const std::string& input, std::string* normalized) {
         } else {
 #if defined(_WIN32)
             if (component.back() == '.' || component.back() == ' ' ||
-                component.find(':') != std::string::npos) {
+                component.find(':') != std::string::npos ||
+                component.find('\\') != std::string::npos) {
                 return false;
             }
 #endif
@@ -185,7 +186,7 @@ bool normalize_path(const std::string& input, std::string* normalized) {
     if (normalized->size() > root.size() && normalized->back() == '/') {
         normalized->pop_back();
     }
-    return true;
+    return workerlet::is_valid_policy_fs_path(*normalized);
 }
 
 bool valid_env_pattern(const std::string& resource) {
@@ -252,11 +253,10 @@ bool normalize_rule_resource(workerlet_permission_name permission, const char* i
     case WORKERLET_PERMISSION_READ:
     case WORKERLET_PERMISSION_WRITE:
     case WORKERLET_PERMISSION_FFI: {
-        std::string normalized("");
-        if (!normalize_path(value, &normalized) || normalized != value) {
+        if (!workerlet::is_valid_policy_fs_path(value)) {
             return false;
         }
-        *resource = normalized;
+        *resource = workerlet::canonicalize_darwin_system_symlink_path(value);
         return true;
     }
     case WORKERLET_PERMISSION_ENV:
@@ -330,7 +330,11 @@ bool normalize_query_resource(workerlet_permission_name permission, const std::s
     }
     if (permission == WORKERLET_PERMISSION_READ || permission == WORKERLET_PERMISSION_WRITE ||
         permission == WORKERLET_PERMISSION_FFI) {
-        return normalize_path(input, resource);
+        if (!normalize_path(input, resource)) {
+            return false;
+        }
+        *resource = workerlet::canonicalize_darwin_system_symlink_path(*resource);
+        return true;
     }
     if (permission == WORKERLET_PERMISSION_ENV) {
         if (!valid_env_name(input)) {
@@ -788,6 +792,89 @@ const char* permission_state_name(workerlet_permission_state state) {
 
 const char* capability_manifest_hash() { return WORKERLET_CAPABILITY_MANIFEST_SHA256; }
 
+bool is_valid_policy_fs_path(const std::string& path) {
+    if (path.empty() || path.size() > 4096) {
+        return false;
+    }
+    for (size_t i = 0; i < path.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(path[i]);
+        if (ch < 0x20 || ch == 0x7f) {
+            return false;
+        }
+    }
+    size_t start = 0;
+#if defined(_WIN32)
+    if (path[0] == '/') {
+        if (path.find('\\') != std::string::npos || path.find(':') != std::string::npos) {
+            return false;
+        }
+        if (path.size() == 1) {
+            return true;
+        }
+        start = 1;
+    } else if (path.size() >= 3 && path[0] >= 'A' && path[0] <= 'Z' && path[1] == ':' &&
+               path[2] == '/') {
+        if (path.find('\\') != std::string::npos || path.find(':', 2) != std::string::npos) {
+            return false;
+        }
+        if (path.size() == 3) {
+            return true;
+        }
+        start = 3;
+    } else {
+        return false;
+    }
+#else
+    if (path[0] != '/') {
+        return false;
+    }
+    if (path.size() == 1) {
+        return true;
+    }
+    start = 1;
+#endif
+    if (path[path.size() - 1] == '/') {
+        return false;
+    }
+    while (start < path.size()) {
+        const size_t slash = path.find('/', start);
+        const size_t end = (slash == std::string::npos) ? path.size() : slash;
+        const size_t len = end - start;
+        if (len == 0 || (len == 1 && path[start] == '.') ||
+            (len == 2 && path[start] == '.' && path[start + 1] == '.')) {
+            return false;
+        }
+#if defined(_WIN32)
+        const char tail = path[end - 1];
+        if (tail == '.' || tail == ' ') {
+            return false;
+        }
+#endif
+        if (slash == std::string::npos) {
+            break;
+        }
+        start = slash + 1;
+    }
+    return true;
+}
+
+std::string canonicalize_darwin_system_symlink_path(const std::string& path) {
+#if defined(__APPLE__)
+    static const char* const kPrefixes[] = {"/tmp", "/var", "/etc"};
+    for (size_t i = 0; i < sizeof(kPrefixes) / sizeof(kPrefixes[0]); ++i) {
+        const char* prefix = kPrefixes[i];
+        const size_t len = std::strlen(prefix);
+        if (path.size() == len && path == prefix) {
+            return std::string("/private") + path;
+        }
+        if (path.size() > len && path.compare(0, len, prefix) == 0 && path[len] == '/') {
+            return std::string("/private") + path;
+        }
+    }
+#endif
+    return path;
+}
+
 // --- Binding v1 policy set (§3.1-§3.3) ----------------------------------
 
 namespace {
@@ -1137,9 +1224,7 @@ bool BindingPolicySet::configure(const std::vector<WorkerBindingDescriptor>& bin
         resources.reserve(descriptor.fs_read.size() + descriptor.fs_write.size());
         rules.reserve(descriptor.fs_read.size() + descriptor.fs_write.size());
         for (size_t index = 0; index < descriptor.fs_read.size(); ++index) {
-            std::string normalized;
-            if (!normalize_path(descriptor.fs_read[index], &normalized) ||
-                normalized != descriptor.fs_read[index]) {
+            if (!is_valid_policy_fs_path(descriptor.fs_read[index])) {
                 if (error) {
                     *error = "invalid binding permission rules";
                 }
@@ -1155,9 +1240,7 @@ bool BindingPolicySet::configure(const std::vector<WorkerBindingDescriptor>& bin
             rules.push_back(rule);
         }
         for (size_t index = 0; index < descriptor.fs_write.size(); ++index) {
-            std::string normalized;
-            if (!normalize_path(descriptor.fs_write[index], &normalized) ||
-                normalized != descriptor.fs_write[index]) {
+            if (!is_valid_policy_fs_path(descriptor.fs_write[index])) {
                 if (error) {
                     *error = "invalid binding permission rules";
                 }

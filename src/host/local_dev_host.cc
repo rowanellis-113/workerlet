@@ -132,12 +132,24 @@ BOOL WINAPI local_dev_console_handler(DWORD ctrl_type) {
 enum class ReadOutcome { kOk, kMissing, kFailed };
 
 bool valid_local_entry_name(const std::string& entry) {
-    if (entry.empty() || entry.size() > 255 || entry == "." || entry == ".." ||
-        entry.find('/') != std::string::npos || entry.find('\\') != std::string::npos ||
-        entry.find(':') != std::string::npos || entry.find('\0') != std::string::npos) {
+    if (entry.empty() || entry.size() > 1024 || entry.front() == '/' || entry.back() == '/' ||
+        entry.find('\\') != std::string::npos || entry.find(':') != std::string::npos) {
         return false;
     }
-    return entry.find("..") == std::string::npos;
+    std::size_t start = 0;
+    while (start < entry.size()) {
+        const std::size_t slash = entry.find('/', start);
+        const std::size_t end = slash == std::string::npos ? entry.size() : slash;
+        const std::string_view segment(entry.data() + start, end - start);
+        if (!is_valid_managed_component(segment)) {
+            return false;
+        }
+        if (slash == std::string::npos) {
+            break;
+        }
+        start = slash + 1;
+    }
+    return true;
 }
 
 // Opens the anchored local application directory via ManagedDir::open_local_root
@@ -182,7 +194,7 @@ ReadOutcome read_dir_file_safe(const ManagedDir& dir, const std::string& child_n
                                const std::string& display_label, std::size_t max_bytes,
                                const char* cap_label, std::vector<std::uint8_t>* out,
                                std::string* error) {
-    if (!valid_local_entry_name(child_name)) {
+    if (!is_valid_managed_component(child_name)) {
         *error = display_label + ": invalid file name";
         return ReadOutcome::kFailed;
     }
@@ -376,9 +388,28 @@ std::string make_file_url_from_path(const std::filesystem::path& path) {
     if (ec) {
         abs = path;
     }
-    std::string url_path = abs.generic_string();
-    return std::string("file://") + (!url_path.empty() && url_path.front() == '/' ? "" : "/") +
-           url_path;
+    const std::u8string raw_u8 = abs.generic_u8string();
+    std::string encoded;
+    encoded.reserve(raw_u8.size() + 16);
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    for (const char8_t ch8 : raw_u8) {
+        const unsigned char byte = static_cast<unsigned char>(ch8);
+        const bool safe = (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
+                          (byte >= '0' && byte <= '9') || byte == '/' || byte == ':' ||
+                          byte == '-' || byte == '.' || byte == '_' || byte == '~' || byte == '!' ||
+                          byte == '$' || byte == '&' || byte == '\'' || byte == '(' ||
+                          byte == ')' || byte == '*' || byte == '+' || byte == ',' || byte == ';' ||
+                          byte == '=' || byte == '@';
+        if (safe) {
+            encoded.push_back(static_cast<char>(byte));
+        } else {
+            encoded.push_back('%');
+            encoded.push_back(kHex[byte >> 4]);
+            encoded.push_back(kHex[byte & 0x0F]);
+        }
+    }
+    return std::string("file://") + (!encoded.empty() && encoded.front() == '/' ? "" : "/") +
+           encoded;
 }
 
 std::string extract_host_from_tcp(std::string_view tcp_text) {
@@ -792,9 +823,10 @@ bool LocalDevHostImpl::load_local_artifacts(const std::vector<std::uint8_t>* inl
         if (json_is_string(entry)) {
             out->entry_name = json_string_value(entry);
             if (!valid_local_entry_name(out->entry_name)) {
-                return fail_start(error,
-                                  out->workerlet_label +
-                                      ": entry must be a plain file name inside the app directory");
+                return fail_start(
+                    error, out->workerlet_label +
+                               ": entry must be a plain file name or relative path inside the app "
+                               "directory");
             }
         }
     }
@@ -812,9 +844,38 @@ bool LocalDevHostImpl::load_local_artifacts(const std::vector<std::uint8_t>* inl
         out->bundle_bytes = *inline_bundle;
     } else {
         std::string bundle_error;
-        const ReadOutcome bundle_outcome = read_dir_file_safe(
-            app_dir_guard, out->entry_name, out->bundle_path.string(), kMaxLocalBundleBytes,
-            "64 MiB bundle cap", &out->bundle_bytes, &bundle_error);
+        ReadOutcome bundle_outcome = ReadOutcome::kMissing;
+        const std::size_t last_slash = out->entry_name.rfind('/');
+        if (last_slash == std::string::npos) {
+            bundle_outcome = read_dir_file_safe(
+                app_dir_guard, out->entry_name, out->bundle_path.string(), kMaxLocalBundleBytes,
+                "64 MiB bundle cap", &out->bundle_bytes, &bundle_error);
+        } else {
+            // Walk each relative subdirectory component safely without following
+            // symlinks/junctions before reading the leaf file.
+            std::filesystem::path cur_path = resolved_json_dir;
+            ManagedDir cur_dir;
+            ReadOutcome dir_outcome = ReadOutcome::kOk;
+            std::size_t start = 0;
+            while (start < last_slash) {
+                const std::size_t next_slash = out->entry_name.find('/', start);
+                const std::size_t seg_end =
+                    next_slash == std::string::npos ? last_slash : next_slash;
+                cur_path /= out->entry_name.substr(start, seg_end - start);
+                dir_outcome = open_local_app_dir(cur_path.string(), &cur_dir, &bundle_error);
+                if (dir_outcome != ReadOutcome::kOk) {
+                    break;
+                }
+                start = seg_end + 1;
+            }
+            if (dir_outcome == ReadOutcome::kOk) {
+                bundle_outcome = read_dir_file_safe(
+                    cur_dir, out->entry_name.substr(last_slash + 1), out->bundle_path.string(),
+                    kMaxLocalBundleBytes, "64 MiB bundle cap", &out->bundle_bytes, &bundle_error);
+            } else {
+                bundle_outcome = dir_outcome;
+            }
+        }
         if (bundle_outcome == ReadOutcome::kMissing) {
             return fail_start(error, "cannot find bundle " + out->bundle_path.string());
         }
@@ -1118,7 +1179,9 @@ bool LocalDevHostImpl::resolve_local_config_and_policy(const std::string& app_id
         out->use_trusted_bytecode = sel.use_trusted_bytecode();
         out->selected_artifact = out->use_trusted_bytecode ? "bytecode" : "source";
         out->fallback_reason = sel.fallback_reason;
-        out->attested_source_name = sel.source_name;
+        // Preserve the real disk file:/// source URL when --artifact-mode auto
+        // falls back to source so --inspect breakpoints remain mapped to disk.
+        out->attested_source_name = out->use_trusted_bytecode ? sel.source_name : std::string();
     }
     if (options_.inspector.enabled && out->use_trusted_bytecode &&
         options_.inspector.app_mode == workerlet::protocol::kInspectorAppBrk) {

@@ -1686,6 +1686,20 @@ bool ManagedListenerImpl::start(std::string* error) {
         }
         return false;
     }
+#if defined(_WIN32)
+    {
+        const BOOL exclusive = TRUE;
+        if (setsockopt(acceptor_->native_handle(), SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                       reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) != 0) {
+            const int wsa_err = WSAGetLastError();
+            if (error != nullptr) {
+                *error = "listener " + options_.config.name +
+                         ": SO_EXCLUSIVEADDRUSE failed (wsa=" + std::to_string(wsa_err) + ")";
+            }
+            return false;
+        }
+    }
+#else
     acceptor_->set_option(asio::socket_base::reuse_address(true), ec);
     if (ec) {
         if (error != nullptr) {
@@ -1693,6 +1707,7 @@ bool ManagedListenerImpl::start(std::string* error) {
         }
         return false;
     }
+#endif
     acceptor_->bind(endpoint, ec);
     if (ec) {
         if (error != nullptr) {

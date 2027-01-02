@@ -2564,9 +2564,32 @@ export default {
                 "metrics omit the deploy stage family");
         require(body_text.find("workerlet_isolation_") != std::string::npos,
                 "metrics omit the isolation family");
-        require(body_text.find("workerlet_process_") != std::string::npos ||
-                    body_text.find("workerlet_worker_rss_bytes") != std::string::npos,
-                "metrics omit the process resource family");
+        require(body_text.find("workerlet_process_rss_bytes{}") != std::string::npos,
+                "metrics omit host workerlet_process_rss_bytes");
+        require(body_text.find("workerlet_process_cpu_seconds_total{}") != std::string::npos,
+                "metrics omit host workerlet_process_cpu_seconds_total");
+        require(body_text.find("workerlet_worker_rss_bytes{") != std::string::npos,
+                "metrics omit workerlet_worker_rss_bytes");
+        auto extract_metric_u64 = [&](const std::string& prefix) -> std::uint64_t {
+            std::istringstream metric_lines(body_text);
+            std::string mline;
+            while (std::getline(metric_lines, mline)) {
+                if (mline.rfind(prefix, 0) == 0) {
+                    const std::size_t sp = mline.rfind(' ');
+                    require(sp != std::string::npos && sp + 1 < mline.size(),
+                            "malformed metric line: " + mline);
+                    return std::strtoull(mline.c_str() + sp + 1, nullptr, 10);
+                }
+            }
+            require(false, "missing metric line with prefix: " + prefix);
+            return 0;
+        };
+        const std::uint64_t host_rss = extract_metric_u64("workerlet_process_rss_bytes{} ");
+        const std::uint64_t worker_rss = extract_metric_u64("workerlet_worker_rss_bytes{");
+        require(host_rss > 0, "expected positive host workerlet_process_rss_bytes: " + body_text);
+        require(worker_rss > 0,
+                "expected positive workerlet_worker_rss_bytes across Linux/macOS/Windows: " +
+                    body_text);
         require(body_text.find("workerlet_log_") != std::string::npos,
                 "metrics omit the log-drop family");
         // Controlled labels only: the App label is present, high-cardinality

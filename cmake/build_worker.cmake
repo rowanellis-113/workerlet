@@ -611,6 +611,8 @@ if(WORKERLET_BUILD_WORKER)
     )
     if(WIN32)
         target_link_libraries(workerlet_worker_core PUBLIC advapi32 bcrypt shell32)
+    elseif(APPLE)
+        target_link_libraries(workerlet_worker_core PUBLIC "-framework CoreFoundation")
     endif()
     target_compile_definitions(
         workerlet_worker_core PRIVATE

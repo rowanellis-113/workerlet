@@ -83,6 +83,15 @@ const char* permission_resource_kind(workerlet_permission_name permission);
 const char* permission_state_name(workerlet_permission_state state);
 const char* capability_manifest_hash();
 
+// Unified canonical filesystem policy path validator shared by Host policy
+// compilation, Binding validation, IPC wire decoding, and Worker runtime gates.
+bool is_valid_policy_fs_path(const std::string& path);
+
+// Rewrites macOS system root symlink aliases (/tmp, /var, /etc and descendants)
+// to /private/{tmp,var,etc} so CapabilityPolicy, Seatbelt, and workerlet:fs
+// agree on one canonical namespace. Identity on non-Apple platforms.
+std::string canonicalize_darwin_system_symlink_path(const std::string& path);
+
 // --- Binding v1 origin model (docs/design/bindings-v1.md §3.1) -----
 //
 // Native operations run under exactly one origin: the User Runtime or one

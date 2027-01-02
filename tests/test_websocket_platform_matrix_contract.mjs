@@ -21,12 +21,7 @@ const writeDeadlines = [
 
 for (const family of ['websocket_fetch_boundaries', 'websocket_fetch_transitions'])
   for (const system of ['Linux', 'Windows', 'Darwin'])
-    for (const mode of [
-      'reference',
-      'single-worker',
-      'static-pool',
-      ...(system === 'Linux' ? ['managed'] : []),
-    ]) {
+    for (const mode of ['reference', 'single-worker', 'static-pool', 'managed']) {
       const name = family + '_' + mode;
       for (const [label, edit] of [
         [
@@ -125,10 +120,7 @@ function sample(system) {
     ['websocket_interop', 'test_websocket_interop.mjs', false],
     ['workerd_fanout', 'test_workerd_fanout.mjs', false],
   ]) {
-    const familyModes =
-      system === 'Linux' || coreManagedFamilies.has(family)
-        ? ['single-worker', 'static-pool', 'managed']
-        : ['single-worker', 'static-pool'];
+    const familyModes = ['single-worker', 'static-pool', 'managed'];
     for (const mode of familyModes)
       tests.push({
         name: defaults && mode === 'single-worker' ? family : `${family}_${mode}`,
@@ -387,7 +379,7 @@ for (const system of ['Linux', 'Windows', 'Darwin']) {
     const inventory = sample(system),
       original = structuredClone(inventory);
     const result = validatePlatformMatrix(inventory, system, process.execPath);
-    assert.equal(result.required.length, system === 'Linux' ? 145 : 131);
+    assert.equal(result.required.length, 145);
     assert.deepEqual(inventory, original);
   });
   test(`${system}: removing a required candidate fails`, () => {
@@ -413,9 +405,7 @@ for (const system of ['Linux', 'Windows', 'Darwin']) {
   }
 }
 for (const system of ['Linux', 'Windows', 'Darwin'])
-  for (const mode of system === 'Linux'
-    ? ['single-worker', 'static-pool', 'managed']
-    : ['single-worker', 'static-pool']) {
+  for (const mode of ['single-worker', 'static-pool', 'managed']) {
     test(`${system}: connection owner lifecycle ${mode} cannot disappear`, () => {
       const inventory = sample(system),
         name = `websocket_owner_lifecycle_${mode}`;
@@ -1044,9 +1034,9 @@ for (const system of ['Linux', 'Windows', 'Darwin'])
     );
   });
 for (const system of ['Windows', 'Darwin'])
-  test(`${system}: Linux-only managed entry fails`, () => {
+  test(`${system}: Linux-only managed TSan resource entry fails`, () => {
     const inventory = sample(system);
-    inventory.tests.push({ name: 'workerd_ws_fixtures_managed' });
+    inventory.tests.push({ name: 'websocket_managed_tsan_resources_reclamation-idle' });
     assert.throws(
       () => validatePlatformMatrix(inventory, system, process.execPath),
       /Linux-only managed scenario/,

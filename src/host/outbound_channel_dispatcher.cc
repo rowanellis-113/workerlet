@@ -13,8 +13,10 @@
 #include <boost/asio/strand.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
+#include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/pem.h>
 #include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
@@ -374,40 +376,218 @@ TlsTrustStoreResult configure_tls_trust_store(SSL_CTX* ctx) {
     ERR_clear_error();
     return result;
 #elif defined(__APPLE__)
+    using Sha256Fingerprint = std::array<unsigned char, 32>;
+    const auto x509_sha256 = [](X509* cert, Sha256Fingerprint* out) -> bool {
+        if (cert == nullptr || out == nullptr) {
+            return false;
+        }
+        unsigned int md_len = 0;
+        if (X509_digest(cert, EVP_sha256(), out->data(), &md_len) != 1 || md_len != out->size()) {
+            ERR_clear_error();
+            return false;
+        }
+        return true;
+    };
+    enum class AppleSslTrust { kUnspecified, kTrust, kDeny };
+    const auto evaluate_darwin_ssl_trust = [](SecCertificateRef cert,
+                                              SecTrustSettingsDomain domain) -> AppleSslTrust {
+        CFArrayRef trust_settings = nullptr;
+        const OSStatus st = SecTrustSettingsCopyTrustSettings(cert, domain, &trust_settings);
+        if (st == errSecItemNotFound) {
+            return AppleSslTrust::kUnspecified;
+        }
+        if (st != errSecSuccess || trust_settings == nullptr) {
+            if (trust_settings != nullptr) {
+                CFRelease(trust_settings);
+            }
+            return AppleSslTrust::kUnspecified;
+        }
+        const CFIndex count = CFArrayGetCount(trust_settings);
+        if (count == 0) {
+            // An empty trust settings array unconditionally means TrustRoot for all policies.
+            CFRelease(trust_settings);
+            return AppleSslTrust::kTrust;
+        }
+        AppleSslTrust decision = AppleSslTrust::kUnspecified;
+        for (CFIndex i = 0; i < count; ++i) {
+            const void* entry = CFArrayGetValueAtIndex(trust_settings, i);
+            if (entry == nullptr || CFGetTypeID(entry) != CFDictionaryGetTypeID()) {
+                continue;
+            }
+            auto dict = static_cast<CFDictionaryRef>(entry);
+            bool matches_ssl = true;
+            const void* policy_val = CFDictionaryGetValue(dict, kSecTrustSettingsPolicy);
+            if (policy_val != nullptr) {
+                matches_ssl = false;
+                if (CFGetTypeID(policy_val) == SecPolicyGetTypeID()) {
+                    auto policy_ref = static_cast<SecPolicyRef>(const_cast<void*>(policy_val));
+                    CFDictionaryRef props = SecPolicyCopyProperties(policy_ref);
+                    if (props != nullptr) {
+                        const void* oid_val = CFDictionaryGetValue(props, kSecPolicyOid);
+                        if (oid_val != nullptr && CFGetTypeID(oid_val) == CFStringGetTypeID() &&
+                            CFEqual(oid_val, kSecPolicyAppleSSL)) {
+                            matches_ssl = true;
+                        }
+                        CFRelease(props);
+                    }
+                }
+            }
+            if (!matches_ssl) {
+                continue;
+            }
+            // Do not promote hostname-scoped trust exceptions into global trust roots.
+            if (CFDictionaryGetValue(dict, kSecTrustSettingsPolicyString) != nullptr) {
+                continue;
+            }
+            SInt32 trust_result = static_cast<SInt32>(kSecTrustSettingsResultTrustRoot);
+            const void* res_val = CFDictionaryGetValue(dict, kSecTrustSettingsResult);
+            if (res_val != nullptr) {
+                if (CFGetTypeID(res_val) != CFNumberGetTypeID() ||
+                    !CFNumberGetValue(static_cast<CFNumberRef>(res_val), kCFNumberSInt32Type,
+                                      &trust_result)) {
+                    continue;
+                }
+            }
+            if (trust_result < 0) {
+                continue;
+            }
+            const std::uint32_t result_code = static_cast<std::uint32_t>(trust_result);
+            if (result_code == static_cast<std::uint32_t>(kSecTrustSettingsResultDeny)) {
+                CFRelease(trust_settings);
+                return AppleSslTrust::kDeny;
+            }
+            if (result_code == static_cast<std::uint32_t>(kSecTrustSettingsResultTrustRoot) ||
+                result_code == static_cast<std::uint32_t>(kSecTrustSettingsResultTrustAsRoot)) {
+                decision = AppleSslTrust::kTrust;
+            }
+        }
+        CFRelease(trust_settings);
+        return decision;
+    };
+
+    std::set<Sha256Fingerprint> denied_fingerprints;
+    std::set<Sha256Fingerprint> admin_trusted_fingerprints;
+    std::set<Sha256Fingerprint> added_fingerprints;
+
+    const SecTrustSettingsDomain domains[] = {
+        kSecTrustSettingsDomainAdmin,
+        kSecTrustSettingsDomainSystem,
+    };
+    for (const SecTrustSettingsDomain domain : domains) {
+        CFArrayRef certs = nullptr;
+        if (SecTrustSettingsCopyCertificates(domain, &certs) != errSecSuccess || certs == nullptr) {
+            if (certs != nullptr) {
+                CFRelease(certs);
+            }
+            continue;
+        }
+        const CFIndex count = CFArrayGetCount(certs);
+        for (CFIndex i = 0; i < count; ++i) {
+            const void* item = CFArrayGetValueAtIndex(certs, i);
+            if (item == nullptr || CFGetTypeID(item) != SecCertificateGetTypeID()) {
+                continue;
+            }
+            auto cert_ref = static_cast<SecCertificateRef>(const_cast<void*>(item));
+            const AppleSslTrust trust = evaluate_darwin_ssl_trust(cert_ref, domain);
+            if (trust == AppleSslTrust::kUnspecified) {
+                continue;
+            }
+            CFDataRef der_data = SecCertificateCopyData(cert_ref);
+            if (der_data == nullptr) {
+                continue;
+            }
+            const unsigned char* der = CFDataGetBytePtr(der_data);
+            const CFIndex der_len = CFDataGetLength(der_data);
+            if (der != nullptr && der_len > 0) {
+                X509* x509 = d2i_X509(nullptr, &der, static_cast<long>(der_len));
+                if (x509 != nullptr) {
+                    Sha256Fingerprint fp{};
+                    if (x509_sha256(x509, &fp)) {
+                        if (trust == AppleSslTrust::kDeny) {
+                            if (domain == kSecTrustSettingsDomainAdmin ||
+                                admin_trusted_fingerprints.find(fp) ==
+                                    admin_trusted_fingerprints.end()) {
+                                denied_fingerprints.insert(fp);
+                            }
+                        } else if (denied_fingerprints.find(fp) == denied_fingerprints.end()) {
+                            if (domain == kSecTrustSettingsDomainAdmin) {
+                                admin_trusted_fingerprints.insert(fp);
+                            }
+                            if (added_fingerprints.insert(fp).second) {
+                                (void)X509_STORE_add_cert(store, x509);
+                                ERR_clear_error();
+                            }
+                        }
+                    }
+                    X509_free(x509);
+                } else {
+                    ERR_clear_error();
+                }
+            }
+            CFRelease(der_data);
+        }
+        CFRelease(certs);
+    }
+
     const char* const bundle_candidates[] = {
         X509_get_default_cert_file(),
         "/etc/ssl/cert.pem",
     };
     std::set<std::string> seen_files;
+    bool loaded_pem_bundle = false;
     for (const char* candidate : bundle_candidates) {
-        if (candidate == nullptr || candidate[0] == '\0' || !seen_files.insert(candidate).second)
+        if (candidate == nullptr || candidate[0] == '\0' || !seen_files.insert(candidate).second) {
             continue;
-        if (is_readable_nonempty_regular_file(candidate)) {
-            (void)SSL_CTX_load_verify_locations(ctx, candidate, nullptr);
-            ERR_clear_error();
-            if (count_store_certs(store) > 0)
-                break;
         }
+        if (!is_readable_nonempty_regular_file(candidate)) {
+            continue;
+        }
+        BIO* bio = BIO_new_file(candidate, "r");
+        if (bio == nullptr) {
+            ERR_clear_error();
+            continue;
+        }
+        X509* x509 = nullptr;
+        while ((x509 = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr)) != nullptr) {
+            Sha256Fingerprint fp{};
+            if (x509_sha256(x509, &fp) &&
+                denied_fingerprints.find(fp) == denied_fingerprints.end() &&
+                added_fingerprints.insert(fp).second) {
+                (void)X509_STORE_add_cert(store, x509);
+                ERR_clear_error();
+                loaded_pem_bundle = true;
+            }
+            X509_free(x509);
+        }
+        ERR_clear_error();
+        BIO_free(bio);
     }
-    if (count_store_certs(store) == 0) {
+    if (!loaded_pem_bundle && count_store_certs(store) == 0) {
         CFArrayRef anchors = nullptr;
         if (SecTrustCopyAnchorCertificates(&anchors) == errSecSuccess && anchors != nullptr) {
             const CFIndex count = CFArrayGetCount(anchors);
             for (CFIndex i = 0; i < count; ++i) {
                 const void* item = CFArrayGetValueAtIndex(anchors, i);
-                if (item == nullptr)
+                if (item == nullptr || CFGetTypeID(item) != SecCertificateGetTypeID()) {
                     continue;
-                auto cert_ref = reinterpret_cast<SecCertificateRef>(const_cast<void*>(item));
+                }
+                auto cert_ref = static_cast<SecCertificateRef>(const_cast<void*>(item));
                 CFDataRef der_data = SecCertificateCopyData(cert_ref);
-                if (der_data == nullptr)
+                if (der_data == nullptr) {
                     continue;
+                }
                 const unsigned char* der = CFDataGetBytePtr(der_data);
                 const CFIndex der_len = CFDataGetLength(der_data);
                 if (der != nullptr && der_len > 0) {
                     X509* x509 = d2i_X509(nullptr, &der, static_cast<long>(der_len));
                     if (x509 != nullptr) {
-                        (void)X509_STORE_add_cert(store, x509);
-                        ERR_clear_error();
+                        Sha256Fingerprint fp{};
+                        if (x509_sha256(x509, &fp) &&
+                            denied_fingerprints.find(fp) == denied_fingerprints.end() &&
+                            added_fingerprints.insert(fp).second) {
+                            (void)X509_STORE_add_cert(store, x509);
+                            ERR_clear_error();
+                        }
                         X509_free(x509);
                     } else {
                         ERR_clear_error();

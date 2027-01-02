@@ -53,18 +53,14 @@ export function validatePlatformMatrix(inventory, system, node) {
     assert.ok(!byName.has(test.name), `duplicate CTest name: ${test.name}`);
     byName.set(test.name, test);
   }
-  const modes =
-    system === 'Linux'
-      ? ['single-worker', 'static-pool', 'managed']
-      : ['single-worker', 'static-pool'];
-  const coreModes = ['single-worker', 'static-pool', 'managed'];
+  const modes = ['single-worker', 'static-pool', 'managed'];
   const normalize = (value) => {
     const result = path.resolve(value).replaceAll('\\', '/');
     return system === 'Windows' ? result.toLowerCase() : result;
   };
   const required = [];
   for (const [family, script, defaultName] of families)
-    for (const mode of coreManagedFamilies.has(family) ? coreModes : modes) {
+    for (const mode of modes) {
       const name = defaultName && mode === 'single-worker' ? family : `${family}_${mode}`;
       const test = byName.get(name);
       assert.ok(test, `${system}: missing required test ${name}`);
@@ -314,10 +310,7 @@ export function validatePlatformMatrix(inventory, system, node) {
   if (system !== 'Linux')
     for (const name of byName.keys()) {
       assert.ok(
-        !families.some(
-          ([family]) => !coreManagedFamilies.has(family) && name === `${family}_managed`,
-        ) &&
-          !name.startsWith('websocket_managed_asan_resources_') &&
+        !name.startsWith('websocket_managed_asan_resources_') &&
           !name.startsWith('websocket_managed_tsan_resources_'),
         `${system}: Linux-only managed scenario registered: ${name}`,
       );

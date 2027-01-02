@@ -3,7 +3,22 @@ include_guard(GLOBAL)
 
 function(workerlet_package_platform system processor libc out_platform out_arch)
     string(TOLOWER "${system}" package_system)
-    string(TOLOWER "${processor}" package_arch)
+    set(effective_processor "${processor}")
+    if(package_system STREQUAL "darwin" AND DEFINED CMAKE_OSX_ARCHITECTURES AND
+            NOT CMAKE_OSX_ARCHITECTURES STREQUAL "")
+        list(LENGTH CMAKE_OSX_ARCHITECTURES osx_arch_count)
+        if(osx_arch_count GREATER 1)
+            message(FATAL_ERROR
+                "universal macOS CMAKE_OSX_ARCHITECTURES (${CMAKE_OSX_ARCHITECTURES}) is not supported")
+        endif()
+        list(GET CMAKE_OSX_ARCHITECTURES 0 effective_processor)
+    endif()
+    list(LENGTH effective_processor proc_count)
+    if(proc_count GREATER 1)
+        message(FATAL_ERROR
+            "multi-architecture package target (${effective_processor}) is not supported")
+    endif()
+    string(TOLOWER "${effective_processor}" package_arch)
     if(package_arch MATCHES "^(amd64|x64|x86_64)$")
         set(package_arch "x86_64")
     elseif(package_arch MATCHES "^(aarch64|arm64)$")

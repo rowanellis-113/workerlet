@@ -418,8 +418,8 @@ function derInt(buf) {
   return derTlv(0x02, (b[0] & 0x80) !== 0 ? Buffer.concat([Buffer.from([0x00]), b]) : b);
 }
 
-function derBitString(body) {
-  return derTlv(0x03, Buffer.concat([Buffer.from([0x00]), body]));
+function derBitString(body, unusedBits = 0) {
+  return derTlv(0x03, Buffer.concat([Buffer.from([unusedBits]), body]));
 }
 
 function derUtcTime(date) {
@@ -433,55 +433,143 @@ function derUtcTime(date) {
   return derTlv(0x17, Buffer.from(`${yy}${mm}${dd}${hh}${mi}${ss}Z`, 'ascii'));
 }
 
-function generateSelfSignedLoopbackCert() {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
+function derCn(commonName) {
+  return derSeq([
+    derSet([derSeq([derOid([0x55, 0x04, 0x03]), derTlv(0x0c, Buffer.from(commonName, 'utf8'))])]),
+  ]);
+}
+
+function derToPem(certDer) {
+  const b64 = certDer.toString('base64').replace(/(.{64})/g, '$1\n').trim();
+  return `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----\n`;
+}
+
+function generateTestCaAndLoopbackLeaf() {
   // sha256WithRSAEncryption (1.2.840.113549.1.1.11) + NULL
   const sigAlg = derSeq([
     derOid([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]),
     Buffer.from([0x05, 0x00]),
-  ]);
-  // CN=127.0.0.1 (2.5.4.3)
-  const name = derSeq([
-    derSet([derSeq([derOid([0x55, 0x04, 0x03]), derTlv(0x0c, Buffer.from('127.0.0.1', 'utf8'))])]),
   ]);
   const now = Date.now();
   const validity = derSeq([
     derUtcTime(new Date(now - 60_000)),
     derUtcTime(new Date(now + 3600_000)),
   ]);
-  // subjectAltName (2.5.29.17) = iPAddress 127.0.0.1 (context [7])
-  const sanValue = derSeq([derTlv(0x87, Buffer.from([127, 0, 0, 1]))]);
-  const sanExt = derSeq([derOid([0x55, 0x1d, 0x11]), derTlv(0x04, sanValue)]);
-  const exts = derTlv(0xa3, derSeq([sanExt]));
 
-  const tbs = derSeq([
+  // Root CA certificate (CA:TRUE, keyCertSign | cRLSign)
+  const caPair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const caName = derCn('Workerlet Package Smoke CA');
+  const caBasicConstraints = derSeq([
+    derOid([0x55, 0x1d, 0x13]),
+    derTlv(0x01, Buffer.from([0xff])), // critical: TRUE
+    derTlv(0x04, derSeq([derTlv(0x01, Buffer.from([0xff]))])), // cA: TRUE
+  ]);
+  const caKeyUsage = derSeq([
+    derOid([0x55, 0x1d, 0x0f]),
+    derTlv(0x01, Buffer.from([0xff])), // critical: TRUE
+    derTlv(0x04, derBitString(Buffer.from([0x06]), 1)), // keyCertSign | cRLSign
+  ]);
+  const caTbs = derSeq([
     derTlv(0xa0, derInt([0x02])), // v3
     derInt(crypto.randomBytes(8)),
     sigAlg,
-    name,
+    caName,
     validity,
-    name,
-    spkiDer,
-    exts,
+    caName,
+    caPair.publicKey.export({ type: 'spki', format: 'der' }),
+    derTlv(0xa3, derSeq([caBasicConstraints, caKeyUsage])),
   ]);
-  const sig = crypto.sign('sha256', tbs, privateKey);
-  const certDer = derSeq([tbs, sigAlg, derBitString(sig)]);
-  const b64 = certDer.toString('base64').replace(/(.{64})/g, '$1\n').trim();
-  const certPem = `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----\n`;
-  const keyPem = privateKey.export({ type: 'pkcs8', format: 'pem' });
-  return { key: keyPem, cert: certPem };
+  const caSig = crypto.sign('sha256', caTbs, caPair.privateKey);
+  const caCertPem = derToPem(derSeq([caTbs, sigAlg, derBitString(caSig)]));
+
+  // Leaf server certificate signed by CA (CN=127.0.0.1, SAN IP:127.0.0.1, serverAuth)
+  const leafPair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const leafName = derCn('127.0.0.1');
+  const leafBasicConstraints = derSeq([
+    derOid([0x55, 0x1d, 0x13]),
+    derTlv(0x04, derSeq([])), // cA: FALSE
+  ]);
+  const leafKeyUsage = derSeq([
+    derOid([0x55, 0x1d, 0x0f]),
+    derTlv(0x01, Buffer.from([0xff])),
+    derTlv(0x04, derBitString(Buffer.from([0xa0]), 5)), // digitalSignature | keyEncipherment
+  ]);
+  const leafEku = derSeq([
+    derOid([0x55, 0x1d, 0x25]),
+    derTlv(0x04, derSeq([derOid([0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01])])), // serverAuth
+  ]);
+  const leafSan = derSeq([
+    derOid([0x55, 0x1d, 0x11]),
+    derTlv(0x04, derSeq([derTlv(0x87, Buffer.from([127, 0, 0, 1]))])),
+  ]);
+  const leafTbs = derSeq([
+    derTlv(0xa0, derInt([0x02])), // v3
+    derInt(crypto.randomBytes(8)),
+    sigAlg,
+    caName,
+    validity,
+    leafName,
+    leafPair.publicKey.export({ type: 'spki', format: 'der' }),
+    derTlv(0xa3, derSeq([leafBasicConstraints, leafKeyUsage, leafEku, leafSan])),
+  ]);
+  const leafSig = crypto.sign('sha256', leafTbs, caPair.privateKey);
+  const leafCertPem = derToPem(derSeq([leafTbs, sigAlg, derBitString(leafSig)]));
+  const leafKeyPem = leafPair.privateKey.export({ type: 'pkcs8', format: 'pem' });
+  return { caCert: caCertPem, key: leafKeyPem, cert: leafCertPem };
 }
 
-function getFreePort() {
+function waitForReadyPort(proc, getStderr, timeoutMs = 20_000) {
   return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.listen(0, '127.0.0.1', () => {
-      const { port } = srv.address();
-      srv.close(() => resolve(port));
+    let buffer = '';
+    const timer = setTimeout(
+      () => reject(new Error(`timed out waiting for packaged Host --ready-fd; stderr=${getStderr()}`)),
+      timeoutMs,
+    );
+    proc.stdio[3].setEncoding('utf8');
+    proc.stdio[3].on('data', (chunk) => {
+      buffer += chunk;
+      if (buffer.includes('\n')) {
+        clearTimeout(timer);
+        try {
+          const ready = JSON.parse(buffer.split('\n')[0]);
+          assert.equal(ready.schema, 'workerlet-ready-v1');
+          assert.ok(Number.isInteger(ready.port) && ready.port > 0 && ready.port <= 65535);
+          resolve(ready.port);
+        } catch (err) {
+          reject(err);
+        }
+      }
     });
-    srv.on('error', reject);
+    proc.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    proc.once('exit', (code, signal) => {
+      clearTimeout(timer);
+      reject(new Error(`packaged Host exited before ready (code=${code}, signal=${signal}); stderr=${getStderr()}`));
+    });
   });
+}
+
+async function stopHostGracefully(proc, getStderr) {
+  const closed = new Promise((resolve) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) resolve();
+    else proc.once('close', resolve);
+  });
+  if (proc.exitCode === null && proc.signalCode === null) {
+    proc.stdio[4].end(Buffer.from([1]));
+  }
+  await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 15_000))]);
+  if (proc.exitCode === null && proc.signalCode === null) {
+    proc.kill('SIGKILL');
+    await closed;
+    throw new Error(`packaged Host did not exit cleanly on --stop-fd; stderr=${getStderr()}`);
+  }
+  assert.equal(
+    proc.exitCode,
+    0,
+    `packaged Host exited with non-zero status ${proc.exitCode} (signal=${proc.signalCode}) on --stop-fd; stderr=${getStderr()}`,
+  );
 }
 
 const args = new Map();
@@ -496,7 +584,7 @@ if (process.platform === 'win32' && !hostBin.endsWith('.exe') && fs.existsSync(`
   hostBin = `${hostBin}.exe`;
 }
 
-const { key, cert } = generateSelfSignedLoopbackCert();
+const { caCert, key, cert } = generateTestCaAndLoopbackLeaf();
 let tcpConnections = 0;
 let sawClientHello = false;
 let secureConnections = 0;
@@ -504,7 +592,43 @@ let tlsClientErrors = 0;
 
 const tlsBackend = tls.createServer({ key, cert }, (tlsSock) => {
   secureConnections += 1;
-  tlsSock.destroy();
+  let reqBuf = '';
+  tlsSock.on('data', (chunk) => {
+    reqBuf += chunk.toString('latin1');
+    const hdrEnd = reqBuf.indexOf('\r\n\r\n');
+    if (hdrEnd === -1) return;
+    const headerText = reqBuf.slice(0, hdrEnd);
+    const firstLine = headerText.split('\r\n')[0] ?? '';
+    if (firstLine.startsWith('GET /ws ')) {
+      const keyMatch = /^sec-websocket-key:\s*([^\r\n]+)$/im.exec(headerText);
+      if (keyMatch) {
+        const accept = crypto
+          .createHash('sha1')
+          .update(`${keyMatch[1].trim()}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+          .digest('base64');
+        tlsSock.write(
+          'HTTP/1.1 101 Switching Protocols\r\n' +
+            'Upgrade: websocket\r\n' +
+            'Connection: Upgrade\r\n' +
+            `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+        );
+        return;
+      }
+    }
+    if (firstLine.startsWith('GET /https-ping ')) {
+      const body = 'tls-fetch-ok';
+      tlsSock.end(
+        'HTTP/1.1 200 OK\r\n' +
+          'Content-Type: text/plain\r\n' +
+          `Content-Length: ${body.length}\r\n` +
+          'Connection: close\r\n\r\n' +
+          body,
+      );
+      return;
+    }
+    tlsSock.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+  });
+  tlsSock.on('error', () => {});
 });
 tlsBackend.on('tlsClientError', () => {
   tlsClientErrors += 1;
@@ -536,6 +660,8 @@ const tlsPort = tlsServer.address().port;
 
 const appDir = path.join(workDir, 'app');
 fs.mkdirSync(appDir, { recursive: true });
+const caPath = path.join(workDir, 'smoke-ca.pem');
+fs.writeFileSync(caPath, caCert, 'utf8');
 fs.writeFileSync(
   path.join(appDir, 'workerlet.json'),
   JSON.stringify({
@@ -551,9 +677,25 @@ fs.writeFileSync(
 fs.writeFileSync(
   path.join(appDir, 'bundle.mjs'),
   `export default {
-  async fetch() {
+  async fetch(request) {
+    const pathname = new URL(request.url).pathname;
+    if (pathname === '/fetch-probe') {
+      try {
+        const res = await fetch('https://127.0.0.1:${tlsPort}/https-ping');
+        const text = await res.text();
+        return new Response(JSON.stringify({ ok: res.ok, status: res.status, text }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+    }
     const outcome = await new Promise((resolve) => {
-      const ws = new WebSocket('wss://127.0.0.1:${tlsPort}/');
+      const ws = new WebSocket('wss://127.0.0.1:${tlsPort}/ws');
       let errored = false;
       ws.addEventListener('open', () => {
         ws.close();
@@ -575,67 +717,92 @@ fs.writeFileSync(
 `,
 );
 
-const httpPort = await getFreePort();
-const cleanEnv = { ...process.env };
-delete cleanEnv.SSL_CERT_FILE;
-delete cleanEnv.SSL_CERT_DIR;
-
-let stderrText = '';
-const proc = spawn(
-  hostBin,
-  [
-    '--worker',
-    workerBin,
-    '--app-dir',
-    appDir,
-    '--strict-sandbox',
-    'on',
-    '--listen',
-    `127.0.0.1:${httpPort}`,
-  ],
-  { env: cleanEnv, stdio: ['ignore', 'ignore', 'pipe'] },
-);
-proc.stderr.on('data', (chunk) => {
-  stderrText += chunk.toString('utf8');
-});
+function startProbeHost(env) {
+  let stderrText = '';
+  const proc = spawn(
+    hostBin,
+    [
+      '--worker',
+      workerBin,
+      '--app-dir',
+      appDir,
+      '--strict-sandbox',
+      'on',
+      '--listen',
+      '127.0.0.1:0',
+      '--ready-fd',
+      '3',
+      '--stop-fd',
+      '4',
+    ],
+    { env, stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] },
+  );
+  proc.stdio[4].on('error', () => {});
+  proc.stderr.on('data', (chunk) => {
+    stderrText += chunk.toString('utf8');
+  });
+  return { proc, getStderr: () => stderrText };
+}
 
 try {
-  const deadline = Date.now() + 20_000;
-  let outcome = null;
-  while (Date.now() < deadline) {
-    if (proc.exitCode !== null) {
-      throw new Error(`packaged Host exited (${proc.exitCode}): ${stderrText}`);
-    }
-    try {
-      const res = await fetch(`http://127.0.0.1:${httpPort}/`);
-      if (res.ok) {
-        outcome = await res.json();
-        break;
-      }
-    } catch {
-      // retry until Host listener is ready
-    }
-    await new Promise((r) => setTimeout(r, 40));
+  // Phase 1: Untrusted CA must be rejected by OS TLS trust store (negative check).
+  const untrustedEnv = { ...process.env };
+  delete untrustedEnv.SSL_CERT_FILE;
+  delete untrustedEnv.SSL_CERT_DIR;
+  const neg = startProbeHost(untrustedEnv);
+  try {
+    const httpPort = await waitForReadyPort(neg.proc, neg.getStderr);
+    const res = await fetch(`http://127.0.0.1:${httpPort}/ws-probe`);
+    assert.equal(res.status, 200, `negative ws-probe HTTP failed: ${res.status}`);
+    const outcome = await res.json();
+    assert.equal(outcome.opened, false, 'untrusted TLS server must not open WebSocket');
+    assert.equal(outcome.errored, true, 'untrusted TLS dial must report WebSocket error');
+    assert.ok(
+      tcpConnections >= 1 && sawClientHello,
+      `Host did not send TLS ClientHello with SSL_CERT_FILE/DIR unset: tcp=${tcpConnections}, clientHello=${sawClientHello}, tlsErrors=${tlsClientErrors}, stderr=${neg.getStderr()}`,
+    );
+    assert.equal(
+      secureConnections,
+      0,
+      'Host OS TLS trust store accepted an untrusted certificate',
+    );
+  } finally {
+    await stopHostGracefully(neg.proc, neg.getStderr);
   }
-  assert.ok(outcome !== null, `timed out probing packaged Host TLS dial; stderr=${stderrText}`);
-  assert.equal(outcome.opened, false, 'untrusted self-signed TLS server must not open WebSocket');
-  assert.equal(outcome.errored, true, 'untrusted self-signed TLS dial must report WebSocket error');
-  assert.ok(
-    tcpConnections >= 1 && sawClientHello,
-    `Host did not send TLS ClientHello with SSL_CERT_FILE/DIR unset (tls_ready was false?): tcp=${tcpConnections}, clientHello=${sawClientHello}, tlsErrors=${tlsClientErrors}, stderr=${stderrText}`,
-  );
-  assert.equal(
-    secureConnections,
-    0,
-    'Host OS TLS trust store accepted an untrusted self-signed certificate',
-  );
+
+  // Phase 2: Trusted CA via SSL_CERT_FILE must succeed for BOTH Host wss:// AND Worker fetch('https://...').
+  const trustedEnv = { ...process.env, SSL_CERT_FILE: caPath };
+  delete trustedEnv.SSL_CERT_DIR;
+  const pos = startProbeHost(trustedEnv);
+  try {
+    const httpPort = await waitForReadyPort(pos.proc, pos.getStderr);
+    const wsRes = await fetch(`http://127.0.0.1:${httpPort}/ws-probe`);
+    assert.equal(wsRes.status, 200, `positive ws-probe HTTP failed: ${wsRes.status}`);
+    const wsOutcome = await wsRes.json();
+    assert.equal(
+      wsOutcome.opened,
+      true,
+      `trusted CA via SSL_CERT_FILE failed wss:// handshake: ${JSON.stringify(wsOutcome)}, stderr=${pos.getStderr()}`,
+    );
+    assert.equal(wsOutcome.errored, false, `unexpected wss:// error: ${JSON.stringify(wsOutcome)}`);
+    assert.ok(secureConnections >= 1, 'TLS server did not record completed positive wss:// handshake');
+
+    const fetchRes = await fetch(`http://127.0.0.1:${httpPort}/fetch-probe`);
+    assert.equal(fetchRes.status, 200, `positive fetch-probe HTTP failed: ${fetchRes.status}`);
+    const fetchOutcome = await fetchRes.json();
+    assert.equal(
+      fetchOutcome.ok,
+      true,
+      `trusted CA via SSL_CERT_FILE failed Worker fetch('https://...'): ${JSON.stringify(fetchOutcome)}, stderr=${pos.getStderr()}`,
+    );
+    assert.equal(fetchOutcome.status, 200);
+    assert.equal(fetchOutcome.text, 'tls-fetch-ok');
+  } finally {
+    await stopHostGracefully(pos.proc, pos.getStderr);
+  }
 } finally {
   tlsServer.close();
   tlsBackend.close();
-  if (proc.exitCode === null && proc.signalCode === null) {
-    proc.kill('SIGTERM');
-    await new Promise((resolve) => proc.once('exit', resolve));
-  }
 }
 ]==])
     execute_process(
@@ -1077,6 +1244,32 @@ if(WORKERLET_SMOKE_SECRET_FILES)
         "${WORKERLET_SMOKE_SECRET_FILES}")
 endif()
 
+# Exported CMake package files must remain relocatable across machines:
+# forbid Xcode/macOS SDK absolute paths, framework paths, and CI runner paths.
+foreach(_cmake_export_rel IN ITEMS
+        "lib/cmake/workerlet/workerlet-targets.cmake"
+        "lib/cmake/workerlet/workerlet-config.cmake")
+    set(_cmake_export_file "${WORKERLET_PACKAGE_ROOT}/${_cmake_export_rel}")
+    if(NOT EXISTS "${_cmake_export_file}")
+        message(FATAL_ERROR "package is missing ${_cmake_export_rel}")
+    endif()
+    file(READ "${_cmake_export_file}" _cmake_export_text)
+    foreach(_bad_export_pattern IN ITEMS
+            "/Applications/Xcode"
+            "\\.sdk/"
+            "/Library/Developer/"
+            "/System/Library/Frameworks/"
+            "/Users/runner/"
+            "/home/runner/"
+            "[A-Za-z]:[/\\\\]Users[/\\\\]runneradmin"
+            "[A-Za-z]:[/\\\\]a[/\\\\]")
+        if(_cmake_export_text MATCHES "${_bad_export_pattern}")
+            message(FATAL_ERROR
+                "${_cmake_export_rel} leaked non-relocatable host/SDK path matching '${_bad_export_pattern}'")
+        endif()
+    endforeach()
+endforeach()
+
 # ---- §12.4 step 5b: no undeclared dynamic dependencies -----------------------
 string(TOUPPER "${WORKERLET_PACKAGE_ASAN_RUNTIME}" WORKERLET_PACKAGE_ASAN_RUNTIME_UPPER)
 # The static worker must depend only on the platform libc family. A NEEDED
@@ -1124,6 +1317,18 @@ foreach(binary IN LISTS WORKERLET_SMOKE_BINARIES)
             message(FATAL_ERROR "${binary_name} has an undeclared dynamic "
                 "dependency: ${stripped}")
         endforeach()
+        execute_process(
+            COMMAND otool -l "${binary}"
+            RESULT_VARIABLE otool_load_result
+            OUTPUT_VARIABLE otool_load_out
+            ERROR_VARIABLE otool_load_err)
+        if(NOT otool_load_result EQUAL 0)
+            message(FATAL_ERROR "otool -l failed for ${binary_name}:\n${otool_load_err}")
+        endif()
+        if(otool_load_out MATCHES "\\$ORIGIN")
+            message(FATAL_ERROR
+                "${binary_name} Mach-O LC_RPATH contains ELF '$ORIGIN' instead of '@loader_path/../lib'")
+        endif()
     elseif(WORKERLET_SMOKE_SYSTEM_NAME STREQUAL "Windows")
         # The scan is required. Ordinary binaries must retain static /MT;
         # only the verified ASan runtime closure has explicit VC DLL edges.

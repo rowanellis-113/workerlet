@@ -23,8 +23,13 @@ const SymbolCtor = Symbol;
 const RegExpCtor = RegExp;
 const DateCtor = Date;
 const ErrorCtor = Error;
+const EvalErrorCtor = EvalError;
 const TypeErrorCtor = TypeError;
 const RangeErrorCtor = RangeError;
+const ReferenceErrorCtor = ReferenceError;
+const SyntaxErrorCtor = SyntaxError;
+const URIErrorCtor = URIError;
+const AggregateErrorCtor = AggregateError;
 const MapCtor = Map;
 const SetCtor = Set;
 const WeakMapCtor = WeakMap;
@@ -56,8 +61,13 @@ export const runtimeIntrinsics = {
   RegExp: RegExpCtor,
   Date: DateCtor,
   Error: ErrorCtor,
+  EvalError: EvalErrorCtor,
   TypeError: TypeErrorCtor,
   RangeError: RangeErrorCtor,
+  ReferenceError: ReferenceErrorCtor,
+  SyntaxError: SyntaxErrorCtor,
+  URIError: URIErrorCtor,
+  AggregateError: AggregateErrorCtor,
   Map: MapCtor,
   Set: SetCtor,
   WeakMap: WeakMapCtor,
@@ -177,6 +187,7 @@ export const runtimeIntrinsics = {
   typedArrayByteOffsetGet: getOwnPropertyDescriptor(TypedArrayPrototype, 'byteOffset').get,
   typedArrayByteLengthGet: getOwnPropertyDescriptor(TypedArrayPrototype, 'byteLength').get,
   typedArrayLengthGet: getOwnPropertyDescriptor(TypedArrayPrototype, 'length').get,
+  typedArrayAt: TypedArrayPrototype.at,
   uint8ArraySet: Uint8ArrayCtor.prototype.set,
   uint8ArraySlice: TypedArrayPrototype.slice,
   uint8ArraySubarray: TypedArrayPrototype.subarray,

@@ -9,6 +9,7 @@
 #include <utility>
 
 #if defined(_WIN32)
+#include "common/win32_compat.h"
 #include <io.h>
 #if defined(_MSC_VER) && defined(_DEBUG)
 #include <crtdbg.h>
@@ -78,6 +79,21 @@ intptr_t stop_descriptor_handle(int fd, bool* inspected) {
     return handle;
 }
 #endif
+
+#if defined(_WIN32)
+bool is_win32_socket_handle(intptr_t handle) {
+    if (handle == -1 || handle == -2) {
+        return false;
+    }
+    if (!workerlet::win32::ensure_winsock()) {
+        return false;
+    }
+    int sock_type = 0;
+    int sock_type_len = sizeof(sock_type);
+    return getsockopt(static_cast<SOCKET>(handle), SOL_SOCKET, SO_TYPE,
+                      reinterpret_cast<char*>(&sock_type), &sock_type_len) == 0;
+}
+#endif
 }
 
 std::unique_ptr<ParentStopMonitor> ParentStopMonitor::create(int fd, std::string* error) {
@@ -94,17 +110,20 @@ std::unique_ptr<ParentStopMonitor> ParentStopMonitor::create(int fd, std::string
 #else
     const intptr_t handle = _get_osfhandle(fd);
 #endif
-    DWORD available = 0;
-    const bool pipe = handle != -1 && handle != -2 &&
-                      GetFileType(reinterpret_cast<HANDLE>(handle)) == FILE_TYPE_PIPE;
-    const BOOL peeked = pipe ? PeekNamedPipe(reinterpret_cast<HANDLE>(handle), nullptr, 0, nullptr,
-                                             &available, nullptr)
-                             : FALSE;
-    const DWORD code = peeked ? ERROR_SUCCESS : GetLastError();
-    if (!pipe || (!peeked && code != ERROR_BROKEN_PIPE && code != ERROR_PIPE_NOT_CONNECTED)) {
-        if (error)
-            *error = "descriptor must be a readable pipe";
-        return nullptr;
+    const bool is_socket = is_win32_socket_handle(handle);
+    if (!is_socket) {
+        DWORD available = 0;
+        const bool pipe = handle != -1 && handle != -2 &&
+                          GetFileType(reinterpret_cast<HANDLE>(handle)) == FILE_TYPE_PIPE;
+        const BOOL peeked = pipe ? PeekNamedPipe(reinterpret_cast<HANDLE>(handle), nullptr, 0,
+                                                 nullptr, &available, nullptr)
+                                 : FALSE;
+        const DWORD code = peeked ? ERROR_SUCCESS : GetLastError();
+        if (!pipe || (!peeked && code != ERROR_BROKEN_PIPE && code != ERROR_PIPE_NOT_CONNECTED)) {
+            if (error)
+                *error = "descriptor must be a readable pipe or socket";
+            return nullptr;
+        }
     }
     owned = _dup(fd);
     if (owned >= 0 && !SetHandleInformation(reinterpret_cast<HANDLE>(_get_osfhandle(owned)),
@@ -187,18 +206,38 @@ void ParentStopMonitor::cancel() {
 }
 
 void ParentStopMonitor::watch(std::function<void()> request_stop) {
+#if defined(_WIN32)
+    const intptr_t raw_handle = _get_osfhandle(fd_);
+    const bool is_socket = is_win32_socket_handle(raw_handle);
+#endif
     while (!cancelled_.load(std::memory_order_acquire)) {
         bool requested = false;
 #if defined(_WIN32)
-        DWORD available = 0;
-        if (!PeekNamedPipe(reinterpret_cast<HANDLE>(_get_osfhandle(fd_)), nullptr, 0, nullptr,
-                           &available, nullptr)) {
-            const DWORD code = GetLastError();
-            if (code != ERROR_BROKEN_PIPE && code != ERROR_PIPE_NOT_CONNECTED)
-                error_ = "parent stop pipe failed: " + std::to_string(code);
-            requested = true;
-        } else
-            requested = available != 0;
+        if (is_socket) {
+            WSAPOLLFD pfd = {};
+            pfd.fd = static_cast<SOCKET>(raw_handle);
+            pfd.events = POLLRDNORM;
+            const int ready = WSAPoll(&pfd, 1, 50);
+            if (ready == SOCKET_ERROR) {
+                error_ = "parent stop socket failed: " + std::to_string(WSAGetLastError());
+                requested = true;
+            } else if (ready > 0) {
+                if ((pfd.revents & POLLNVAL) != 0) {
+                    error_ = "parent stop descriptor became invalid";
+                }
+                requested = true;
+            }
+        } else {
+            DWORD available = 0;
+            if (!PeekNamedPipe(reinterpret_cast<HANDLE>(raw_handle), nullptr, 0, nullptr,
+                               &available, nullptr)) {
+                const DWORD code = GetLastError();
+                if (code != ERROR_BROKEN_PIPE && code != ERROR_PIPE_NOT_CONNECTED)
+                    error_ = "parent stop pipe failed: " + std::to_string(code);
+                requested = true;
+            } else
+                requested = available != 0;
+        }
 #else
         struct pollfd watched{fd_, POLLIN, 0};
         const int result = poll(&watched, 1, 50);
@@ -218,8 +257,10 @@ void ParentStopMonitor::watch(std::function<void()> request_stop) {
             return;
         }
 #if defined(_WIN32)
-        std::unique_lock<std::mutex> lock(mutex_);
-        cv_.wait_for(lock, std::chrono::milliseconds(50), [this] { return cancelled_.load(); });
+        if (!is_socket) {
+            std::unique_lock<std::mutex> lock(mutex_);
+            cv_.wait_for(lock, std::chrono::milliseconds(50), [this] { return cancelled_.load(); });
+        }
 #endif
     }
 }

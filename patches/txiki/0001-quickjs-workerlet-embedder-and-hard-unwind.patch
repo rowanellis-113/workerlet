@@ -1,5 +1,5 @@
 diff --git a/deps/quickjs/quickjs.c b/deps/quickjs/quickjs.c
-index 8cbc85e..94b68cb 100644
+index 8cbc85e..236389c 100644
 --- a/deps/quickjs/quickjs.c
 +++ b/deps/quickjs/quickjs.c
 @@ -45,6 +45,10 @@
@@ -1195,7 +1195,45 @@ index 8cbc85e..94b68cb 100644
      abuf->opaque = opaque;
      abuf->realloc_func = realloc_func;
      if (alloc_flag && buf)
-@@ -59554,6 +60237,31 @@ int JS_SetImmutableArrayBuffer(JSValueConst obj, bool immutable)
+@@ -59413,6 +60096,7 @@ static void js_array_buffer_finalizer(JSRuntime *rt, JSValueConst val)
+             if (abuf->realloc_func)
+                 abuf->realloc_func(rt, abuf->opaque, abuf->data, 0);
+         }
++        p->u.array_buffer = NULL;
+         js_free_rt(rt, abuf);
+     }
+ }
+@@ -59505,7 +60189,7 @@ static JSValue js_array_buffer_get_resizable(JSContext *ctx,
+     return js_bool(array_buffer_is_resizable(abuf));
+ }
+ 
+-void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
++void JS_DetachArrayBufferRT(JSRuntime *rt, JSValueConst obj)
+ {
+     JSArrayBuffer *abuf = JS_GetOpaque(obj, JS_CLASS_ARRAY_BUFFER);
+     struct list_head *el;
+@@ -59513,7 +60197,7 @@ void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
+     if (!abuf || abuf->detached)
+         return;
+     if (abuf->realloc_func) {
+-        abuf->realloc_func(ctx->rt, abuf->opaque, abuf->data, 0);
++        abuf->realloc_func(rt, abuf->opaque, abuf->data, 0);
+         /* The backing data has been released. Do not release it again when
+            the detached ArrayBuffer object is later finalized. */
+         abuf->realloc_func = NULL;
+@@ -59537,6 +60221,11 @@ void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
+     }
+ }
+ 
++void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
++{
++    JS_DetachArrayBufferRT(ctx->rt, obj);
++}
++
+ int JS_IsImmutableArrayBuffer(JSValueConst obj)
+ {
+     JSArrayBuffer *abuf = JS_GetOpaque(obj, JS_CLASS_ARRAY_BUFFER);
+@@ -59554,6 +60243,44 @@ int JS_SetImmutableArrayBuffer(JSValueConst obj, bool immutable)
      return 0;
  }
  
@@ -1224,10 +1262,23 @@ index 8cbc85e..94b68cb 100644
 +    return !abuf->realloc_func;
 +}
 +
++int JS_IsLengthTrackingArrayBufferView(JSValueConst obj)
++{
++    JSObject *p;
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
++        return -1;
++    p = JS_VALUE_GET_OBJ(obj);
++    if (!is_typed_array(p->class_id) && p->class_id != JS_CLASS_DATAVIEW)
++        return -1;
++    if (!p->u.typed_array)
++        return -1;
++    return p->u.typed_array->track_rab ? 1 : 0;
++}
++
  /* get an ArrayBuffer or SharedArrayBuffer */
  static JSArrayBuffer *js_get_array_buffer(JSContext *ctx, JSValueConst obj)
  {
-@@ -59663,6 +60371,8 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
+@@ -59663,6 +60390,8 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
          return JS_ThrowTypeErrorImmutableArrayBuffer(ctx);
      if (abuf->detached)
          return JS_ThrowTypeErrorDetachedArrayBuffer(ctx);
@@ -1236,7 +1287,7 @@ index 8cbc85e..94b68cb 100644
      pmax_len = NULL;
      if (magic == JS_ARRAY_BUFFER_TRANSFER) {
          if (array_buffer_is_resizable(abuf)) { // carry over maxByteLength
-@@ -63089,12 +63799,15 @@ static const JSCFunctionListEntry js_perf_proto_funcs[] = {
+@@ -63089,12 +63818,15 @@ static const JSCFunctionListEntry js_perf_proto_funcs[] = {
  
  int JS_AddPerformance(JSContext *ctx)
  {
@@ -1254,7 +1305,7 @@ index 8cbc85e..94b68cb 100644
      JS_DefinePropertyValueStr(ctx, ctx->global_obj, "performance",
                             js_dup(performance),
 diff --git a/deps/quickjs/quickjs.h b/deps/quickjs/quickjs.h
-index 1324066..69cc0b3 100644
+index 1324066..e1424a6 100644
 --- a/deps/quickjs/quickjs.h
 +++ b/deps/quickjs/quickjs.h
 @@ -1061,6 +1061,8 @@ JS_EXTERN int JS_DefinePropertyValue(JSContext *ctx, JSValueConst this_obj,
@@ -1266,7 +1317,14 @@ index 1324066..69cc0b3 100644
  JS_EXTERN int JS_DefinePropertyValueStr(JSContext *ctx, JSValueConst this_obj,
                                          const char *prop, JSValue val, int flags);
  JS_EXTERN int JS_DefinePropertyGetSet(JSContext *ctx, JSValueConst this_obj,
-@@ -1104,6 +1106,12 @@ JS_EXTERN bool JS_IsArrayBuffer(JSValueConst obj);
+@@ -1098,12 +1100,21 @@ JS_EXTERN JSValue JS_NewArrayBuffer(JSContext *ctx, uint8_t *buf, size_t len,
+                                     void *opaque, bool is_shared);
+ JS_EXTERN JSValue JS_NewArrayBufferCopy(JSContext *ctx, const uint8_t *buf, size_t len);
+ JS_EXTERN void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj);
++JS_EXTERN void JS_DetachArrayBufferRT(JSRuntime *rt, JSValueConst obj);
+ JS_EXTERN uint8_t *JS_GetArrayBuffer(JSContext *ctx, size_t *psize, JSValueConst obj);
+ JS_EXTERN bool JS_IsArrayBuffer(JSValueConst obj);
+ // returns true or false if obj is an ArrayBuffer, -1 otherwise
  JS_EXTERN int JS_IsImmutableArrayBuffer(JSValueConst obj);
  // returns 0 if obj is an ArrayBuffer, -1 otherwise
  JS_EXTERN int JS_SetImmutableArrayBuffer(JSValueConst obj, bool immutable);
@@ -1276,10 +1334,12 @@ index 1324066..69cc0b3 100644
 +JS_EXTERN int JS_SetNonDetachableArrayBuffer(JSValueConst obj, bool non_detachable);
 +// returns 1 if obj is an external ArrayBuffer (realloc_func == NULL), 0 if JS-owned, -1 otherwise
 +JS_EXTERN int JS_IsExternalArrayBuffer(JSValueConst obj);
++// returns 1 if obj is a length-tracking TypedArray or DataView, 0 if fixed-length, -1 otherwise
++JS_EXTERN int JS_IsLengthTrackingArrayBufferView(JSValueConst obj);
  JS_EXTERN uint8_t *JS_GetUint8Array(JSContext *ctx, size_t *psize, JSValueConst obj);
  
  typedef enum JSTypedArrayEnum {
-@@ -1150,6 +1158,8 @@ typedef enum JSPromiseStateEnum {
+@@ -1150,6 +1161,8 @@ typedef enum JSPromiseStateEnum {
  } JSPromiseStateEnum;
  
  JS_EXTERN JSValue JS_NewPromiseCapability(JSContext *ctx, JSValue *resolving_funcs);
@@ -1288,7 +1348,7 @@ index 1324066..69cc0b3 100644
  JS_EXTERN JSValue JS_PromiseThen(JSContext *ctx, JSValueConst promise,
                                  JSValueConst on_fulfilled,
                                  JSValueConst on_rejected);
-@@ -1192,6 +1202,76 @@ JS_EXTERN void JS_SetHostPromiseRejectionTracker(JSRuntime *rt, JSHostPromiseRej
+@@ -1192,6 +1205,76 @@ JS_EXTERN void JS_SetHostPromiseRejectionTracker(JSRuntime *rt, JSHostPromiseRej
  typedef int JSInterruptHandler(JSContext *ctx, void *opaque);
  JS_EXTERN void JS_SetInterruptHandler(JSRuntime *rt, JSInterruptHandler *cb, void *opaque);
  /* if can_block is true, Atomics.wait() can be used */

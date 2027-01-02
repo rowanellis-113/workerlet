@@ -87,60 +87,7 @@ using workerlet::valid_binding_name;
 using workerlet::valid_binding_secret_key;
 
 bool valid_binding_path(const std::string& value) {
-    if (value.empty() || value.size() > kMaxBindingPathBytes) {
-        return false;
-    }
-    for (size_t i = 0; i < value.size(); ++i) {
-        const unsigned char ch = static_cast<unsigned char>(value[i]);
-        if (ch < 0x20 || ch == 0x7f) {
-            return false;
-        }
-    }
-    size_t start = 0;
-#if defined(_WIN32)
-    if (value[0] == '/') {
-        if (value.size() == 1) {
-            return true;
-        }
-        start = 1;
-    } else if (value.size() >= 3 && value[0] >= 'A' && value[0] <= 'Z' && value[1] == ':' &&
-               value[2] == '/') {
-        if (value.find('\\') != std::string::npos) {
-            return false;
-        }
-        if (value.size() == 3) {
-            return true;
-        }
-        start = 3;
-    } else {
-        return false;
-    }
-#else
-    if (value[0] != '/') {
-        return false;
-    }
-    if (value.size() == 1) {
-        return true;
-    }
-    start = 1;
-#endif
-    if (value[value.size() - 1] == '/') {
-        return false;
-    }
-    while (start < value.size()) {
-        const size_t slash = value.find('/', start);
-        const size_t end = (slash == std::string::npos) ? value.size() : slash;
-        const size_t len = end - start;
-        if (len == 0 || (len == 1 && value[start] == '.') ||
-            (len == 2 && value[start] == '.' && value[start + 1] == '.')) {
-            return false;
-        }
-        if (slash == std::string::npos) {
-            break;
-        }
-        start = slash + 1;
-    }
-    return true;
+    return value.size() <= kMaxBindingPathBytes && workerlet::is_valid_policy_fs_path(value);
 }
 
 bool valid_binding_env_name(const std::string& value) {

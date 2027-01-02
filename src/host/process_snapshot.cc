@@ -4,6 +4,7 @@
 #include <psapi.h>
 #elif defined(__APPLE__)
 #include <libproc.h>
+#include <mach/mach_time.h>
 #include <sys/proc_info.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -123,8 +124,16 @@ bool read_cpu_seconds(pid_t pid, std::uint64_t* cpu_seconds) {
         static_cast<int>(sizeof(info))) {
         return false;
     }
-    *cpu_seconds =
-        static_cast<std::uint64_t>(info.pti_total_user + info.pti_total_system) / 1000000000ULL;
+    mach_timebase_info_data_t tb = {};
+    if (mach_timebase_info(&tb) != KERN_SUCCESS || tb.denom == 0) {
+        return false;
+    }
+    const std::uint64_t ticks = static_cast<std::uint64_t>(info.pti_total_user) +
+                                static_cast<std::uint64_t>(info.pti_total_system);
+    const std::uint64_t q = ticks / tb.denom;
+    const std::uint64_t r = ticks % tb.denom;
+    const std::uint64_t ns = q * tb.numer + (r * tb.numer) / tb.denom;
+    *cpu_seconds = ns / 1000000000ULL;
     return true;
 }
 

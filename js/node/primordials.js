@@ -107,6 +107,7 @@ export function captureNodePrimordials(bootBridge) {
     Event: globalThis.Event,
     EventTarget: globalThis.EventTarget,
     Blob: globalThis.Blob,
+    File: globalThis.File,
     TextEncoderStream: globalThis.TextEncoderStream,
     TextDecoderStream: globalThis.TextDecoderStream,
     CompressionStream: globalThis.CompressionStream,
@@ -450,8 +451,16 @@ export function captureNodePrimordials(bootBridge) {
   });
   for (const streamName of [
     'ReadableStream',
+    'ReadableStreamDefaultReader',
+    'ReadableStreamBYOBReader',
+    'ReadableStreamBYOBRequest',
+    'ReadableByteStreamController',
+    'ReadableStreamDefaultController',
     'WritableStream',
+    'WritableStreamDefaultWriter',
+    'WritableStreamDefaultController',
     'TransformStream',
+    'TransformStreamDefaultController',
     'ByteLengthQueuingStrategy',
     'CountQueuingStrategy',
   ]) {

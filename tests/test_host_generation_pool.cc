@@ -34,6 +34,10 @@
 #endif
 #if !defined(_WIN32)
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/proc.h>
+#include <sys/sysctl.h>
+#endif
 #endif
 
 #include <atomic>
@@ -343,7 +347,35 @@ void kill_worker_child() {
     require(worker_pid > 0, "cannot find the live worker child process");
     require(kill(worker_pid, SIGKILL) == 0, "cannot SIGKILL the worker");
 }
-#endif // __linux__
+#elif defined(__APPLE__)
+std::vector<pid_t> darwin_worker_children() {
+    const pid_t self = getpid();
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+    std::size_t size = 0;
+    require(sysctl(mib, 3, nullptr, &size, nullptr, 0) == 0 && size > 0,
+            "query macOS process table size");
+    std::vector<struct kinfo_proc> procs(size / sizeof(struct kinfo_proc) + 16U);
+    size = procs.size() * sizeof(struct kinfo_proc);
+    require(sysctl(mib, 3, procs.data(), &size, nullptr, 0) == 0, "read macOS process table");
+    const std::size_t count = size / sizeof(struct kinfo_proc);
+    std::vector<pid_t> result;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& p = procs[i];
+        if (p.kp_eproc.e_ppid == self && p.kp_proc.p_stat != SZOMB && p.kp_proc.p_pid > 0) {
+            result.push_back(p.kp_proc.p_pid);
+        }
+    }
+    return result;
+}
+
+std::size_t worker_child_count() { return darwin_worker_children().size(); }
+
+void kill_worker_child() {
+    const auto children = darwin_worker_children();
+    require(!children.empty(), "cannot find a live macOS worker child process");
+    require(kill(children.front(), SIGKILL) == 0, "cannot SIGKILL the macOS worker");
+}
+#endif // __linux__ / __APPLE__
 
 void test_create_and_drain(const std::string& worker_path) {
     std::string error;
@@ -391,14 +423,15 @@ void test_startup_failure_reaps(const std::string& worker_path) {
     require(pool == nullptr, "create must fail on a partial barrier");
     require(spawn_calls == 2, "the factory must be called exactly twice");
     require(error.find("2/2") != std::string::npos, "error names the failing slot: " + error);
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
     // The reaped first worker's process must be gone.
-    require(worker_child_count() == 0, "no worker child survives a failed barrier");
+    require(wait_for([] { return worker_child_count() == 0; }, std::chrono::seconds(3)),
+            "no worker child survives a failed barrier");
 #endif
     std::cout << "PASS: startup failure reaps the started workers" << std::endl;
 }
 
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
 void test_n_to_n_minus_1_to_n(const std::string& worker_path) {
     std::string error;
     std::shared_ptr<GenerationPool> pool =
@@ -613,7 +646,7 @@ void test_notification_does_not_own_pool(const std::string& worker_path, bool ad
               << " notification vs final owner release reaps pool/factory" << std::endl;
 }
 
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
 void test_final_owner_during_replacement(const std::string& worker_path) {
     struct Gate {
         std::mutex mutex;
@@ -1161,7 +1194,7 @@ int main(int argc, char** argv) {
 #if defined(_WIN32)
     native_no_worker_children();
 #endif
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
     test_final_owner_during_replacement(worker_path);
 #if defined(_WIN32)
     native_no_worker_children();

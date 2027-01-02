@@ -468,7 +468,7 @@ if(WORKERLET_BUILD_HOST)
             host_static_pool_server_start_stop_race PROPERTIES LABELS "host;integration;m2" TIMEOUT 30)
         workerlet_add_cc_test(test-host-admission NO_MAYBE_UNINIT CXX_STD 20 SOURCES
             tests/test_host_admission.cc LIBS workerlet_runtime workerlet_host_core Boost::system
-            workerlet_jansson OpenSSL::Crypto)
+            workerlet_jansson OpenSSL::Crypto $<$<PLATFORM_ID:Windows>:advapi32>)
         workerlet_register_test(host_admission_inflight_full_rejects COMMAND test-host-admission
             inflight-full-rejects $<TARGET_FILE:workerlet-core>)
         workerlet_register_test(host_admission_queue_full_rejects COMMAND test-host-admission
@@ -488,11 +488,9 @@ if(WORKERLET_BUILD_HOST)
             workerlet_register_test(host_admission_${case_suffix} TIMEOUT 8 COMMAND test-host-admission
                 ${mode} $<TARGET_FILE:workerlet-core>)
         endforeach()
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            workerlet_register_test(host_admission_worker_death_returns_503 TIMEOUT 30 LABELS
-                "host;integration;m2" COMMAND test-host-admission worker-death-503
-                $<TARGET_FILE:workerlet-core>)
-        endif()
+        workerlet_register_test(host_admission_worker_death_returns_503 TIMEOUT 30 LABELS
+            "host;integration;m2" COMMAND test-host-admission worker-death-503
+            $<TARGET_FILE:workerlet-core>)
         workerlet_register_test(host_admission_pool_forwards_options TIMEOUT 30 LABELS
             "host;integration;m2" COMMAND test-host-admission pool-forwards-admission
             $<TARGET_FILE:workerlet-core>)
@@ -545,23 +543,17 @@ if(WORKERLET_BUILD_HOST)
             PROPERTIES LABELS "host;integration;m2" TIMEOUT 30)
         workerlet_add_cc_test(test-host-static-pool-integration NO_MAYBE_UNINIT CXX_STD 20 SOURCES
             tests/test_host_static_pool_integration.cc LIBS workerlet_runtime workerlet_host_core
-            Boost::system workerlet_jansson OpenSSL::Crypto)
+            Boost::system workerlet_jansson OpenSSL::Crypto $<$<PLATFORM_ID:Windows>:advapi32>)
         if(NOT WIN32)
             workerlet_register_test(host_static_pool_activation_barrier COMMAND
                 test-host-static-pool-integration activation-barrier $<TARGET_FILE:workerlet-core>)
-            workerlet_register_test(host_static_pool_worker_exit_isolation COMMAND
-                test-host-static-pool-integration worker-exit $<TARGET_FILE:workerlet-core>)
+            set_tests_properties(host_static_pool_activation_barrier PROPERTIES LABELS
+                "host;integration;m2" TIMEOUT 30)
         endif()
-        if(NOT WIN32)
-            set_tests_properties(host_static_pool_activation_barrier
-                host_static_pool_worker_exit_isolation PROPERTIES LABELS "host;integration;m2" TIMEOUT
-                30)
-            set_tests_properties(host_static_pool_worker_exit_isolation PROPERTIES SKIP_RETURN_CODE 77)
-        endif()
-        set(WORKERLET_WS_SECONDARY_MODES static-pool)
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            list(APPEND WORKERLET_WS_SECONDARY_MODES managed)
-        endif()
+        workerlet_register_test(host_static_pool_worker_exit_isolation TIMEOUT 30 LABELS
+            "host;integration;m2" COMMAND test-host-static-pool-integration worker-exit
+            $<TARGET_FILE:workerlet-core>)
+        set(WORKERLET_WS_SECONDARY_MODES static-pool managed)
         set(WORKERLET_WS_BACKEND_MODES single-worker ${WORKERLET_WS_SECONDARY_MODES})
         set(WORKERLET_CORE_MANAGED_SECONDARY_MODES static-pool managed)
         set(WORKERLET_CORE_MANAGED_MODES single-worker ${WORKERLET_CORE_MANAGED_SECONDARY_MODES})
@@ -1912,7 +1904,7 @@ if(WORKERLET_BUILD_WORKER)
         workerlet_register_test(host_generation_pool_portable_contract TIMEOUT 40 LABELS
             "host;managed;lifecycle" COMMAND test-host-generation-pool $<TARGET_FILE:workerlet-core>
             --portable)
-        if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$")
+        if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$")
             set_tests_properties(host_generation_pool_contract PROPERTIES SKIP_RETURN_CODE 77)
         endif()
         workerlet_register_test(host_generation_reclamation_idle TIMEOUT 20 LABELS "host;lifecycle"
@@ -1973,7 +1965,7 @@ if(WORKERLET_BUILD_WORKER)
             LIBS workerlet_runtime workerlet_host_core Boost::system workerlet_jansson OpenSSL::Crypto
             DEPENDS workerlet-core)
         if(WIN32)
-            target_link_libraries(test-host-elastic-pool PRIVATE ws2_32)
+            target_link_libraries(test-host-elastic-pool PRIVATE ws2_32 advapi32)
         endif()
         if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$")
             foreach(WORKERLET_ELASTIC_CASE IN ITEMS scale_to_zero_burst_and_reclaim
@@ -1990,14 +1982,12 @@ if(WORKERLET_BUILD_WORKER)
                     "host;managed;lifecycle" COMMAND test-host-elastic-pool
                     $<TARGET_FILE:workerlet-core> "${WORKERLET_ELASTIC_CASE}")
             endforeach()
-            if(NOT WIN32)
-                workerlet_register_test(host_elastic_pool_cold_cycles_release_descriptors TIMEOUT 30
-                    LABELS "host;managed;lifecycle" COMMAND test-host-elastic-pool
-                    $<TARGET_FILE:workerlet-core> cold_cycles_release_descriptors)
-                workerlet_register_test(host_elastic_pool_disk_backed_generation_tamper_fails TIMEOUT 90
-                    LABELS "host;managed;lifecycle" COMMAND test-host-elastic-pool
-                    $<TARGET_FILE:workerlet-core> disk_backed_generation_tamper_fails)
-            endif()
+            workerlet_register_test(host_elastic_pool_cold_cycles_release_descriptors TIMEOUT 30
+                LABELS "host;managed;lifecycle" COMMAND test-host-elastic-pool
+                $<TARGET_FILE:workerlet-core> cold_cycles_release_descriptors)
+            workerlet_register_test(host_elastic_pool_disk_backed_generation_tamper_fails TIMEOUT 90
+                LABELS "host;managed;lifecycle" COMMAND test-host-elastic-pool
+                $<TARGET_FILE:workerlet-core> disk_backed_generation_tamper_fails)
         endif()
         workerlet_add_cc_test(test-host-eviction-coordinator CXX_STD 20 SOURCES
             tests/test_host_eviction_coordinator.cc LIBS workerlet_runtime workerlet_host_core

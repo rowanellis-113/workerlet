@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <utility>
 
@@ -596,6 +597,19 @@ bool spawn_and_load_worker(const WorkerLaunchPlan& plan,
     }
 
     workerlet_worker_config cfg = plan.config;
+    std::string env_tls_ca_bundle;
+    if (cfg.tls_ca_bundle_path == nullptr || cfg.tls_ca_bundle_path[0] == '\0') {
+        if (const char* ssl_cert_file = std::getenv("SSL_CERT_FILE");
+            ssl_cert_file != nullptr && ssl_cert_file[0] != '\0') {
+            std::error_code ec;
+            const std::filesystem::path ca_path(ssl_cert_file);
+            if (std::filesystem::is_regular_file(ca_path, ec) && !ec &&
+                std::filesystem::file_size(ca_path, ec) > 0 && !ec) {
+                env_tls_ca_bundle = ssl_cert_file;
+                cfg.tls_ca_bundle_path = env_tls_ca_bundle.c_str();
+            }
+        }
+    }
     std::shared_ptr<WorkerCgroupLease> cgroup_lease;
     if (plan.strict_sandbox && !plan.cgroup_root.empty()) {
         cgroup_lease = create_worker_cgroup(plan.cgroup_root, error, plan.tenant,

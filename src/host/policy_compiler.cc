@@ -4,6 +4,7 @@
 
 #include "host/config.h"
 #include "host/json_codec.h"
+#include "common/capability_policy.h"
 #include "common/json_escape.h"
 #include "common/node_builtin_modules.h"
 #include "host/net_target.h"
@@ -63,6 +64,12 @@ bool normalize_path(const std::string& path, std::string* out) {
     if (path.empty() || path.size() > 4096) {
         return false;
     }
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(path[i]);
+        if (ch < 0x20 || ch == 0x7f) {
+            return false;
+        }
+    }
     std::string root = "/";
     std::size_t begin = 1;
     bool windows_drive = false;
@@ -98,25 +105,40 @@ bool normalize_path(const std::string& path, std::string* out) {
         }
         begin = component_end + 1;
     }
-    *out = root;
+    std::string candidate = root;
     for (const std::string& component : components) {
-        if (!out->empty() && out->back() != '/') {
-            out->push_back('/');
+        if (!candidate.empty() && candidate.back() != '/') {
+            candidate.push_back('/');
         }
-        *out += component;
+        candidate += component;
     }
-    if (out->size() > root.size() && out->back() == '/') {
-        out->pop_back();
+    if (candidate.size() > root.size() && candidate.back() == '/') {
+        candidate.pop_back();
     }
+    if (!workerlet::is_valid_policy_fs_path(candidate)) {
+        return false;
+    }
+    *out = std::move(candidate);
     return true;
 }
 
 bool path_within(const std::string& path, const std::string& root) {
-    if (path == root) {
+    const std::string norm_path = workerlet::canonicalize_darwin_system_symlink_path(path);
+    const std::string norm_root = workerlet::canonicalize_darwin_system_symlink_path(root);
+    if (norm_path == norm_root) {
         return true;
     }
-    return path.size() > root.size() && path.compare(0, root.size(), root) == 0 &&
-           path[root.size()] == '/';
+    if (norm_root == "/") {
+        return !norm_path.empty() && norm_path[0] == '/';
+    }
+#if defined(_WIN32)
+    if (norm_root.size() == 3 && norm_root[1] == ':' && norm_root[2] == '/') {
+        return norm_path.size() >= 3 && norm_path.compare(0, 3, norm_root) == 0;
+    }
+#endif
+    return norm_path.size() > norm_root.size() &&
+           norm_path.compare(0, norm_root.size(), norm_root) == 0 &&
+           norm_path[norm_root.size()] == '/';
 }
 
 // Frozen env-pattern grammar: "*", an exact name, or a single trailing

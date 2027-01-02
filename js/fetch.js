@@ -1,5 +1,10 @@
 import core from 'tjs:internal/core';
-import { isStreamInstance, streamGlobals } from './stream-globals.js';
+import {
+  captureStreamAccessors,
+  isStreamInstance,
+  streamGlobals,
+  withCleanLazyLoadIntrinsics,
+} from './stream-globals.js';
 import { toDOMString, toUSVString } from './internal-webidl.js';
 import {
   setResponseWebSocket,
@@ -260,7 +265,7 @@ function installBindingStreams(hook) {
     if (streamsReady) {
       const desc = bodyProperty(globalThis, name);
       if (desc?.configurable && desc.value === streamGlobals[name]) {
-        defineBodyProperty(globalThis, name, { ...desc, value: ctor });
+        defineBodyProperty(globalThis, name, { __proto__: null, ...desc, value: ctor });
       }
     }
     streamGlobals[name] = ctor;
@@ -278,11 +283,14 @@ export function loadStreamGlobal(name) {
     if (installingStreams) throw new TypeError('recursive stream initialization');
     installingStreams = true;
     try {
-      installStreams();
-      if (streamInstallHook) {
-        installBindingStreams(streamInstallHook);
-        streamInstallHook = undefined;
-      }
+      withCleanLazyLoadIntrinsics(() => {
+        installStreams();
+        if (streamInstallHook) {
+          installBindingStreams(streamInstallHook);
+          streamInstallHook = undefined;
+        }
+        captureStreamAccessors(true);
+      });
       streamsReady = true;
     } finally {
       installingStreams = false;
@@ -296,6 +304,7 @@ function installStreams() {
   const readableLocked = bodyProperty(streamGlobals.ReadableStream.prototype, 'locked').get;
   const streamTee = streamGlobals.ReadableStream.prototype.tee;
   defineBodyProperty(streamGlobals.ReadableStream.prototype, 'tee', {
+    __proto__: null,
     ...bodyProperty(streamGlobals.ReadableStream.prototype, 'tee'),
     value: function tee() {
       if (

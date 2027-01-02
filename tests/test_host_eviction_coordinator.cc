@@ -1401,6 +1401,8 @@ void run_tenant_quota_swap_and_rejections(const std::string& worker_path) {
     }
     while (acme_b->evict_idle_worker(0, "global_lru")) {
     }
+    require(wait_for([&] { return ledger.elastic_used() == 0; }, std::chrono::milliseconds(4000)),
+            "acme evicted elastic slots did not finish reaping");
 
     // 3. tenant_hard_memory (tightmem hardMemory = 15 MiB; 1 busy worker = 15 MiB -> 2nd spawn fails).
     std::thread tight_busy([port] {
@@ -1453,6 +1455,8 @@ void run_tenant_quota_swap_and_rejections(const std::string& worker_path) {
     }
     while (qfull_pool->evict_idle_worker(0, "global_lru")) {
     }
+    require(wait_for([&] { return ledger.elastic_used() == 0; }, std::chrono::milliseconds(4000)),
+            "tight/qfull evicted elastic slots did not finish reaping");
 
     // Start the worker before issuing the occupying request. A cold start can
     // itself take longer than this pool's 80ms admission queue deadline.

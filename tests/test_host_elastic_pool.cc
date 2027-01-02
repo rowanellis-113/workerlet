@@ -1108,7 +1108,7 @@ void run_disk_backed_generation_tamper_fails(const std::string& worker_path) {
     require(factory_error.find("digest mismatch") != std::string::npos,
             "unexpected factory error for tampered bundle: " + factory_error);
 
-    apps_dir.close();
+    apps_dir.reset();
     workerlet::test_fs::remove_tree_best_effort(apps_root);
     workerlet::test_fs::remove_tree_best_effort(state_root);
     std::cout << "PASS: disk_backed_generation_tamper_fails" << std::endl;

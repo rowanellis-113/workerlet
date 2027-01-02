@@ -545,7 +545,7 @@ void append_string32(std::vector<uint8_t>* output, const std::string& value) {
     output->insert(output->end(), value.begin(), value.end());
 }
 
-workerlet::protocol::Frame minimal_hello() {
+workerlet::protocol::Frame minimal_hello(uint32_t file_descriptor_limit = 64) {
     workerlet::protocol::Frame hello;
     hello.type = workerlet::protocol::kHello;
     hello.flags = 0;
@@ -553,7 +553,7 @@ workerlet::protocol::Frame minimal_hello() {
     workerlet::protocol::append_u32(&hello.payload, WORKERLET_ABI_VERSION);
     workerlet::protocol::append_u64(&hello.payload, 64u * 1024u * 1024u);
     workerlet::protocol::append_u64(&hello.payload, 0);
-    workerlet::protocol::append_u32(&hello.payload, 64);
+    workerlet::protocol::append_u32(&hello.payload, file_descriptor_limit);
     workerlet::protocol::append_u64(&hello.payload, 5000);
     workerlet::protocol::append_u32(&hello.payload, 1024u * 1024u);
     workerlet::protocol::append_u32(&hello.payload, 4);
@@ -581,7 +581,9 @@ workerlet::protocol::Frame minimal_hello() {
     return hello;
 }
 
-void send_hello(int fd) { send_frame(fd, minimal_hello()); }
+void send_hello(int fd, uint32_t file_descriptor_limit = 64) {
+    send_frame(fd, minimal_hello(file_descriptor_limit));
+}
 
 void send_bundle(int fd, const std::string& bundle) {
     workerlet::protocol::Frame load;
@@ -1332,7 +1334,7 @@ void test_binding_isolation_globals_modules_and_handles(const char* worker_path,
 
     int fd = -1;
     WorkerHandle worker = spawn_worker(worker_path, &fd);
-    send_hello(fd);
+    send_hello(fd, 256);
 
     workerlet::protocol::Frame mongo;
     mongo.type = workerlet::protocol::kLoadBinding;

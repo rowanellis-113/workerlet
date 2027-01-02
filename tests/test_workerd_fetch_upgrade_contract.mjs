@@ -67,11 +67,7 @@ function matrix(platform = 'win32') {
     host: 'a'.repeat(64),
     worker: 'b'.repeat(64),
   };
-  const candidates = [
-    'single-worker',
-    'static-pool',
-    ...(platform === 'linux' ? ['managed'] : []),
-  ].map((mode) => {
+  const candidates = ['single-worker', 'static-pool', 'managed'].map((mode) => {
     const report = structuredClone(reference);
     report.mode = mode;
     report.binaries = { host: expected.host, worker: expected.worker };
@@ -122,7 +118,7 @@ for (const platform of ['win32', 'linux'])
     assert.deepEqual(compareFetchUpgradeReports(reference, candidates, expected), {
       complete: true,
       casesPerBackend: 13,
-      backends: platform === 'linux' ? 3 : 2,
+      backends: 3,
     });
   });
 for (const kind of fetchUpgradeCases)

@@ -606,12 +606,20 @@ bool rule_matches(const workerlet::CapabilityPolicy::Rule& rule, const std::stri
     case WORKERLET_PERMISSION_READ:
     case WORKERLET_PERMISSION_WRITE:
     case WORKERLET_PERMISSION_FFI:
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32)
+        if (rule.action == WORKERLET_PERMISSION_DENY) {
+            return path_matches(resource, rule.resource) ||
+                   matches_denied_path(resource, rule.resource);
+        }
+        return win32_path_matches_ci(resource, rule.resource);
+#elif defined(__APPLE__)
         if (rule.action == WORKERLET_PERMISSION_DENY && !path_matches(resource, rule.resource)) {
             return matches_denied_path(resource, rule.resource);
         }
-#endif
         return path_matches(resource, rule.resource);
+#else
+        return path_matches(resource, rule.resource);
+#endif
     case WORKERLET_PERMISSION_ENV:
         return rule.resource == "*" ||
                (rule.resource[rule.resource.size() - 1] == '*'

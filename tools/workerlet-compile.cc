@@ -886,7 +886,8 @@ int main(int argc, char** argv) {
     if (canonical_bytecode_out == canonical_attestation_out ||
         canonical_bytecode_out == canonical_message_out ||
         canonical_attestation_out == canonical_message_out) {
-        std::fputs("workerlet-compile: output paths must be distinct\n", stderr);
+        std::fputs("workerlet-compile: output commit failed: output paths must be distinct\n",
+                   stderr);
         return 1;
     }
 

@@ -150,12 +150,7 @@ for (const [platform, arch, asset, filename, binaryHash, assetHash] of [
     assert.equal(lock.release_asset_sha256, assetHash, 'reviewed official compressed asset');
     assert.equal(referencePlatform(lock), platform);
     assert.equal(referenceArchitecture(lock), arch);
-    assert.deepEqual(
-      referenceBackendModes(lock),
-      platform === 'linux'
-        ? ['single-worker', 'static-pool', 'managed']
-        : ['single-worker', 'static-pool'],
-    );
+    assert.deepEqual(referenceBackendModes(lock), ['single-worker', 'static-pool', 'managed']);
     for (const field of [
       'source_commit',
       'release_tag',

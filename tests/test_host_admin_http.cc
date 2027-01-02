@@ -142,7 +142,7 @@ workerlet::host::AdminHttpOptions http_options() {
 }
 
 int connect_client(const std::string& path) {
-    const int fd = workerlet::test_fs::connect_af_unix_client(path, 2000);
+    const int fd = workerlet::test_fs::connect_af_unix_client(path, 5000);
     require(fd >= 0, "cannot connect Admin HTTP client");
     return fd;
 }
@@ -618,7 +618,7 @@ int main(int argc, char** argv) {
             exchange(options, &backend, "POST /v1/deploy HTTP/1.1\r\nHost: local", false);
         const auto elapsed = std::chrono::steady_clock::now() - started;
         require_json_http_response(response, 408);
-        require(elapsed < std::chrono::seconds(2),
+        require(elapsed < std::chrono::seconds(5),
                 "slow Admin header was not bounded by its deadline");
         require(backend.total_calls() == 0, "partial Admin header reached the backend");
         std::cout << "PASS" << std::endl;

@@ -420,6 +420,7 @@
       "references": ["tests/fixtures/workerd-owner-report.json"]
     },
     "tools/workerd-platform.mjs": {
+      "archive": "tests/fixtures/workerd-ws/v042-standards-capture-inputs.zip",
       "sha256": "bd05eaaff4e60deaa46c8d5def7c2d69b5d440954a835d4500ba76a065afcc2f",
       "references": [
         "tests/fixtures/workerd-native-reader-lifecycle-report.json.gz",

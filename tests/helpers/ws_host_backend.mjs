@@ -477,9 +477,21 @@ export function stopWorkerlet(child) {
   if (!stopRequests.has(child)) stopRequests.set(child, stopOnce(child));
   return stopRequests.get(child);
 }
+function cleanupExternalRunRoot(child) {
+  const externalRunRoot = childCleanupDirs.get(child);
+  if (externalRunRoot) {
+    childCleanupDirs.delete(child);
+    try {
+      fs.rmSync(externalRunRoot, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of short run directory.
+    }
+  }
+}
 async function stopOnce(child) {
   if (child.exitCode !== null || child.signalCode !== null) {
     await childClosures.get(child);
+    cleanupExternalRunRoot(child);
     return { code: child.exitCode, signal: child.signalCode, forced: false };
   }
   // ChildProcess exit precedes closure of its stdio. Returning only after
@@ -502,15 +514,7 @@ async function stopOnce(child) {
   ]);
   clearTimeout(timer);
   await exited;
-  const externalRunRoot = childCleanupDirs.get(child);
-  if (externalRunRoot) {
-    childCleanupDirs.delete(child);
-    try {
-      fs.rmSync(externalRunRoot, { recursive: true, force: true });
-    } catch {
-      // Best-effort cleanup of short run directory.
-    }
-  }
+  cleanupExternalRunRoot(child);
   if (control?.error && child.exitCode !== 0)
     throw new Error('parent stop control failed', { cause: control.error });
   return { code: child.exitCode, signal: child.signalCode, forced };

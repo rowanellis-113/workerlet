@@ -35,6 +35,7 @@
 
 #include "host/config.h"
 #include "host/json_codec.h"
+#include "host/managed_fs.h"
 #include "host/policy_compiler.h"
 #include "host/request_normalization.h"
 #include "host/secret_snapshot.h"
@@ -1166,12 +1167,25 @@ bool valid_posix_canonical_path(std::string_view value) {
 }
 
 bool valid_entry_name(std::string_view value) {
-    if (value.empty() || value.size() > 255 || value == "." || value == ".." ||
-        value.find('/') != std::string_view::npos || value.find('\\') != std::string_view::npos ||
-        value.find(':') != std::string_view::npos || value.find('\0') != std::string_view::npos) {
+    if (value.empty() || value.size() > 1024 || value.front() == '/' || value.back() == '/' ||
+        value.find('\\') != std::string_view::npos || value.find(':') != std::string_view::npos ||
+        value.find('\0') != std::string_view::npos) {
         return false;
     }
-    return value.find("..") == std::string_view::npos;
+    std::size_t start = 0;
+    while (start < value.size()) {
+        const std::size_t slash = value.find('/', start);
+        const std::size_t end = slash == std::string_view::npos ? value.size() : slash;
+        const std::string_view segment = value.substr(start, end - start);
+        if (!is_valid_managed_component(segment)) {
+            return false;
+        }
+        if (slash == std::string_view::npos) {
+            break;
+        }
+        start = slash + 1;
+    }
+    return true;
 }
 
 // Dispatches the named grammar; an unknown grammar name fails closed.
@@ -1395,7 +1409,8 @@ bool validate_string_leaf(const Schema& schema, json_t* node, const std::string&
         error.code = ConfigErrorCode::kInvalidValue;
         error.path = path;
         error.message = schema.grammar == "entry-name"
-                            ? "entry must be a plain file name inside the app directory"
+                            ? "entry must be a plain file name or relative path inside the app "
+                              "directory"
                             : "unsupported value";
         return false;
     }

@@ -211,7 +211,7 @@ bool win32_verify_binding_final_path(const workerlet::CapabilityPolicy& policy,
             if (!workerlet::is_valid_policy_fs_path(final_path)) {
                 return false;
             }
-            return policy.evaluate(permission, final_path).state ==
+            return policy.evaluate_final_path(permission, final_path).state ==
                    WORKERLET_PERMISSION_STATE_GRANTED;
         }
         const DWORD err = GetLastError();

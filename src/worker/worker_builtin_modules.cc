@@ -168,7 +168,7 @@ bool open_win32_handle_no_reparse(const std::string& canonical_path, DWORD leaf_
     }
     std::string final_path;
     if (!win32_normalized_final_path(leaf_handle, &final_path) ||
-        policy.evaluate(WORKERLET_PERMISSION_READ, final_path).state !=
+        policy.evaluate_final_path(WORKERLET_PERMISSION_READ, final_path).state !=
             WORKERLET_PERMISSION_STATE_GRANTED) {
         CloseHandle(leaf_handle);
         errno = EACCES;

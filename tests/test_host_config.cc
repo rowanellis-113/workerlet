@@ -793,6 +793,27 @@ void test_host_v3_cross_platform_isolation_and_paths() {
         require_error(ConfigDocument::kHost, doc, ConfigErrorCode::kInvalidValue,
                       "/isolation/linux/cgroupRoot", label.c_str());
     }
+
+    // R3-P1-2: Application "entry" accepts safe relative subdirectory paths
+    // (parity with ManagedHost artifact_safe_read and LocalDevHost) while
+    // rejecting traversal, absolute/drive paths, backslashes, and empty segments.
+    for (const char* good_entry : {"bundle.mjs", "dist/worker.mjs", "src/api/v1/index.mjs"}) {
+        const std::string doc =
+            std::string(R"json({"apiVersion":"workerlet/app-v4","entry":")json") + good_entry +
+            R"json(","pool":{"workers":1}})json";
+        const std::string label = std::string("valid relative entry ") + good_entry;
+        require_valid(ConfigDocument::kApplication, doc, label.c_str());
+    }
+    for (const char* bad_entry :
+         {"../outside.mjs", "/abs/worker.mjs", "dist//worker.mjs", "dist/./worker.mjs",
+          "dist/../worker.mjs", "dist\\\\worker.mjs", "C:/worker.mjs", "dist/", ""}) {
+        const std::string doc =
+            std::string(R"json({"apiVersion":"workerlet/app-v4","entry":")json") + bad_entry +
+            R"json(","pool":{"workers":1}})json";
+        const std::string label = std::string("invalid entry ") + bad_entry;
+        require_error(ConfigDocument::kApplication, doc, ConfigErrorCode::kInvalidValue, "/entry",
+                      label.c_str());
+    }
 }
 
 } // namespace

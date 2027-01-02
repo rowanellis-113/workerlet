@@ -236,7 +236,17 @@ bool worker_binary_lacks_users_rx(const std::wstring& wpath) {
     if (!dup_ok || imp_token == NULL) {
         return false;
     }
+    HANDLE prev_thread_token = NULL;
+    const bool had_thread_token =
+        OpenThreadToken(GetCurrentThread(), TOKEN_IMPERSONATE, TRUE, &prev_thread_token) != FALSE;
+    if (!had_thread_token && GetLastError() != ERROR_NO_TOKEN) {
+        CloseHandle(imp_token);
+        return false;
+    }
     if (!ImpersonateLoggedOnUser(imp_token)) {
+        if (had_thread_token) {
+            CloseHandle(prev_thread_token);
+        }
         CloseHandle(imp_token);
         return false;
     }
@@ -246,7 +256,12 @@ bool worker_binary_lacks_users_rx(const std::wstring& wpath) {
     if (probe != INVALID_HANDLE_VALUE) {
         CloseHandle(probe);
     }
-    (void)RevertToSelf();
+    if (had_thread_token) {
+        (void)SetThreadToken(NULL, prev_thread_token);
+        CloseHandle(prev_thread_token);
+    } else {
+        (void)RevertToSelf();
+    }
     CloseHandle(imp_token);
     return probe == INVALID_HANDLE_VALUE && err == ERROR_ACCESS_DENIED;
 }

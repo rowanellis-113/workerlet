@@ -565,7 +565,7 @@ export default {
         '',
         'unquoted-value',
         '--' + boundary,
-        'Content-Disposition: form-data; name="semi;key"; filename="a;\\"b\\".txt"',
+        'Content-Disposition: form-data; name="semi;key"; filename="a;\\\\"b\\\\".txt"',
         'Content-Type: text/plain',
         '',
         'quoted-special',

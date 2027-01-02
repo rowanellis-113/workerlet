@@ -860,10 +860,13 @@ export default {
         survivingView[1] = 0x42;
         survivingView[2] = 0x43;
       })();
-      for (let round = 0; round < 64 && !survivingBuf.detached; round += 1) {
-        const junk = [];
+      for (let round = 0; round < 32 && !survivingBuf.detached; round += 1) {
+        // Allocate unreachable cyclic garbage so QuickJS refcounting cannot
+        // reclaim it immediately and malloc_size crosses rt->gc_threshold,
+        // triggering cycle GC to collect ephemeral (instance <-> WeakMap[mem]).
         for (let j = 0; j < 256; j += 1) {
-          junk.push({ idx: j, arr: new Array(32).fill(round) });
+          const cyc = { idx: j, pad: new Uint8Array(4096) };
+          cyc.self = cyc;
         }
       }
       const gcDetached = survivingBuf.detached === true && survivingBuf.byteLength === 0;
@@ -887,6 +890,26 @@ export default {
         oldZeroBuf.detached === true &&
         zeroMem.buffer !== oldZeroBuf &&
         zeroMem.buffer.detached === false;
+
+      // R3-P2-1: 0-page WAMR-backed WebAssembly.Memory.prototype.buffer must
+      // also reject .transfer() (TypeError) and structuredClone transfer (DataCloneError).
+      const zeroWamrBuf = zeroMem.buffer;
+      let zeroWamrTransferErr = 'none';
+      try {
+        zeroWamrBuf.transfer();
+      } catch (err) {
+        zeroWamrTransferErr = err?.name ?? String(err);
+      }
+      let zeroWamrCloneErr = 'none';
+      try {
+        structuredClone(zeroWamrBuf, { transfer: [zeroWamrBuf] });
+      } catch (err) {
+        zeroWamrCloneErr = err?.name ?? String(err);
+      }
+      const zeroWamrNonDetachable =
+        zeroWamrTransferErr === 'TypeError' &&
+        zeroWamrCloneErr === 'DataCloneError' &&
+        zeroWamrBuf.detached === false;
 
       // WL-FN-P0-2 (part 1): Imported Memory preserves pre-existing non-zero bytes,
       // applies active (data) segments on top (disjoint + overlapping), and exposes
@@ -1009,6 +1032,7 @@ export default {
         gcViewDecoded,
         zeroOldWasAttached,
         zeroOldDetachedAfterBind,
+        zeroWamrNonDetachable,
         importedMemActiveData,
         importedTableActiveElem,
         importedTableSeededStart,
@@ -1067,6 +1091,7 @@ export default {
       gcViewDecoded: '',
       zeroOldWasAttached: true,
       zeroOldDetachedAfterBind: true,
+      zeroWamrNonDetachable: true,
       importedMemActiveData: {
         pre0: [0x11, 0x22, 0x33, 0x44],
         overlap8: [0xaa, 0xbb],

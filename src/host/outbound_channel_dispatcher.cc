@@ -408,36 +408,38 @@ TlsTrustStoreResult configure_tls_trust_store(SSL_CTX* ctx) {
             CFRelease(trust_settings);
             return AppleSslTrust::kTrust;
         }
-        AppleSslTrust decision = AppleSslTrust::kUnspecified;
+        AppleSslTrust ssl_specific_decision = AppleSslTrust::kUnspecified;
+        AppleSslTrust wildcard_decision = AppleSslTrust::kUnspecified;
         for (CFIndex i = 0; i < count; ++i) {
             const void* entry = CFArrayGetValueAtIndex(trust_settings, i);
             if (entry == nullptr || CFGetTypeID(entry) != CFDictionaryGetTypeID()) {
                 continue;
             }
             auto dict = static_cast<CFDictionaryRef>(entry);
-            bool matches_ssl = true;
-            const void* policy_val = CFDictionaryGetValue(dict, kSecTrustSettingsPolicy);
-            if (policy_val != nullptr) {
-                matches_ssl = false;
-                if (CFGetTypeID(policy_val) == SecPolicyGetTypeID()) {
-                    auto policy_ref = static_cast<SecPolicyRef>(const_cast<void*>(policy_val));
-                    CFDictionaryRef props = SecPolicyCopyProperties(policy_ref);
-                    if (props != nullptr) {
-                        const void* oid_val = CFDictionaryGetValue(props, kSecPolicyOid);
-                        if (oid_val != nullptr && CFGetTypeID(oid_val) == CFStringGetTypeID() &&
-                            CFEqual(oid_val, kSecPolicyAppleSSL)) {
-                            matches_ssl = true;
-                        }
-                        CFRelease(props);
-                    }
-                }
-            }
-            if (!matches_ssl) {
-                continue;
-            }
             // Do not promote hostname-scoped trust exceptions into global trust roots.
             if (CFDictionaryGetValue(dict, kSecTrustSettingsPolicyString) != nullptr) {
                 continue;
+            }
+            bool is_ssl_specific = false;
+            const void* policy_val = CFDictionaryGetValue(dict, kSecTrustSettingsPolicy);
+            if (policy_val != nullptr) {
+                if (CFGetTypeID(policy_val) != SecPolicyGetTypeID()) {
+                    continue;
+                }
+                auto policy_ref = static_cast<SecPolicyRef>(const_cast<void*>(policy_val));
+                CFDictionaryRef props = SecPolicyCopyProperties(policy_ref);
+                if (props == nullptr) {
+                    continue;
+                }
+                const void* oid_val = CFDictionaryGetValue(props, kSecPolicyOid);
+                const bool matches_ssl = oid_val != nullptr &&
+                                         CFGetTypeID(oid_val) == CFStringGetTypeID() &&
+                                         CFEqual(oid_val, kSecPolicyAppleSSL);
+                CFRelease(props);
+                if (!matches_ssl) {
+                    continue;
+                }
+                is_ssl_specific = true;
             }
             SInt32 trust_result = static_cast<SInt32>(kSecTrustSettingsResultTrustRoot);
             const void* res_val = CFDictionaryGetValue(dict, kSecTrustSettingsResult);
@@ -452,24 +454,32 @@ TlsTrustStoreResult configure_tls_trust_store(SSL_CTX* ctx) {
                 continue;
             }
             const std::uint32_t result_code = static_cast<std::uint32_t>(trust_result);
+            AppleSslTrust& target_decision =
+                is_ssl_specific ? ssl_specific_decision : wildcard_decision;
             if (result_code == static_cast<std::uint32_t>(kSecTrustSettingsResultDeny)) {
-                CFRelease(trust_settings);
-                return AppleSslTrust::kDeny;
-            }
-            if (result_code == static_cast<std::uint32_t>(kSecTrustSettingsResultTrustRoot) ||
-                result_code == static_cast<std::uint32_t>(kSecTrustSettingsResultTrustAsRoot)) {
-                decision = AppleSslTrust::kTrust;
+                target_decision = AppleSslTrust::kDeny;
+            } else if ((result_code ==
+                            static_cast<std::uint32_t>(kSecTrustSettingsResultTrustRoot) ||
+                        result_code ==
+                            static_cast<std::uint32_t>(kSecTrustSettingsResultTrustAsRoot)) &&
+                       target_decision != AppleSslTrust::kDeny) {
+                target_decision = AppleSslTrust::kTrust;
             }
         }
         CFRelease(trust_settings);
-        return decision;
+        return ssl_specific_decision != AppleSslTrust::kUnspecified ? ssl_specific_decision
+                                                                    : wildcard_decision;
     };
 
+    std::set<Sha256Fingerprint> decided_fingerprints;
     std::set<Sha256Fingerprint> denied_fingerprints;
-    std::set<Sha256Fingerprint> admin_trusted_fingerprints;
     std::set<Sha256Fingerprint> added_fingerprints;
 
+    // Strict Apple domain precedence: User > Admin > System. A certificate
+    // explicitly decided (Trust or Deny) in a higher-precedence domain is not
+    // overridden by a lower-precedence domain.
     const SecTrustSettingsDomain domains[] = {
+        kSecTrustSettingsDomainUser,
         kSecTrustSettingsDomainAdmin,
         kSecTrustSettingsDomainSystem,
     };
@@ -502,21 +512,12 @@ TlsTrustStoreResult configure_tls_trust_store(SSL_CTX* ctx) {
                 X509* x509 = d2i_X509(nullptr, &der, static_cast<long>(der_len));
                 if (x509 != nullptr) {
                     Sha256Fingerprint fp{};
-                    if (x509_sha256(x509, &fp)) {
+                    if (x509_sha256(x509, &fp) && decided_fingerprints.insert(fp).second) {
                         if (trust == AppleSslTrust::kDeny) {
-                            if (domain == kSecTrustSettingsDomainAdmin ||
-                                admin_trusted_fingerprints.find(fp) ==
-                                    admin_trusted_fingerprints.end()) {
-                                denied_fingerprints.insert(fp);
-                            }
-                        } else if (denied_fingerprints.find(fp) == denied_fingerprints.end()) {
-                            if (domain == kSecTrustSettingsDomainAdmin) {
-                                admin_trusted_fingerprints.insert(fp);
-                            }
-                            if (added_fingerprints.insert(fp).second) {
-                                (void)X509_STORE_add_cert(store, x509);
-                                ERR_clear_error();
-                            }
+                            denied_fingerprints.insert(fp);
+                        } else if (added_fingerprints.insert(fp).second) {
+                            (void)X509_STORE_add_cert(store, x509);
+                            ERR_clear_error();
                         }
                     }
                     X509_free(x509);

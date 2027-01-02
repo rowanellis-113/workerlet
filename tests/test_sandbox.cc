@@ -3194,6 +3194,7 @@ int main(int argc, char** argv) {
         write_test_file_bytes(sub_dir + "/nested.txt", "nested");
         write_test_file_bytes(secret_dir + "/api.key", "top-secret-key");
 
+        std::string short_leaf_name;
         std::string short_secret_dir;
         const std::wstring secret_dir_w = to_win32_wide_path(secret_dir);
         const DWORD short_needed = GetShortPathNameW(secret_dir_w.c_str(), NULL, 0);
@@ -3212,6 +3213,7 @@ int main(int argc, char** argv) {
                     // Combine the long granted parent with ONLY the 8.3 short
                     // leaf name so lexical policy matches ALLOW fs_dir and
                     // GetFinalPathNameByHandleW re-verification is what blocks it.
+                    short_leaf_name = short_leaf;
                     short_secret_dir = fs_dir + "/" + short_leaf;
                 }
             }
@@ -3268,9 +3270,62 @@ int main(int argc, char** argv) {
         const std::string fs_res = run_strict_fs_worker_probe(
             {{WORKERLET_PERMISSION_ALLOW, 1, fs_dir}, {WORKERLET_PERMISSION_DENY, 2, secret_dir}},
             fs_probe_js);
-        workerlet_sandbox_test::remove_test_tree(fs_dir);
         if (fs_res != "true|true|true|true|true|true") {
+            workerlet_sandbox_test::remove_test_tree(fs_dir);
             fail("win32 workerlet:fs directory stat / short-name / path check failed: " + fs_res);
+        }
+
+        // R3-P1-1: lowercase/mixed-case ALLOW rule must still succeed after
+        // GetFinalPathNameByHandleW returns canonical NTFS on-disk casing,
+        // while DENY (including 8.3 short-name bypass) remains blocked.
+        std::string mixed_fs_dir = fs_dir;
+        for (size_t i = 3; i < mixed_fs_dir.size(); ++i) {
+            mixed_fs_dir[i] =
+                static_cast<char>(std::tolower(static_cast<unsigned char>(mixed_fs_dir[i])));
+        }
+        if (mixed_fs_dir == fs_dir) {
+            const size_t leaf_pos = mixed_fs_dir.rfind('/');
+            if (leaf_pos != std::string::npos && leaf_pos + 1 < mixed_fs_dir.size()) {
+                mixed_fs_dir[leaf_pos + 1] = static_cast<char>(
+                    std::toupper(static_cast<unsigned char>(mixed_fs_dir[leaf_pos + 1])));
+            }
+        }
+        const std::string mixed_short_secret_dir =
+            short_leaf_name.empty() ? std::string() : (mixed_fs_dir + "/" + short_leaf_name);
+        const std::string mixed_probe_js =
+            "import { fs } from 'workerlet:fs';\n"
+            "const root = '" +
+            mixed_fs_dir +
+            "';\n"
+            "const shortSecretDir = '" +
+            mixed_short_secret_dir +
+            "';\n"
+            "export default { fetch() {\n"
+            "  const rootStat = fs.stat(root);\n"
+            "  const text = fs.readText(root + '/hello.txt');\n"
+            "  let denyDir = false;\n"
+            "  try { fs.stat(root + '/secret-directory'); } catch (_) { denyDir = true; }\n"
+            "  let denyShort = true;\n"
+            "  if (shortSecretDir.length > 0) {\n"
+            "    let shortStatBlocked = false;\n"
+            "    try { fs.stat(shortSecretDir); } catch (_) { shortStatBlocked = true; }\n"
+            "    let shortReadBlocked = false;\n"
+            "    try { fs.readText(shortSecretDir + '/api.key'); } catch (_) { shortReadBlocked = true; }\n"
+            "    denyShort = shortStatBlocked && shortReadBlocked;\n"
+            "  }\n"
+            "  return new Response([\n"
+            "    rootStat.type === 'directory' && rootStat.size === 0,\n"
+            "    text === 'hello-win',\n"
+            "    denyDir && denyShort\n"
+            "  ].join('|'));\n"
+            "} };\n";
+        const std::string mixed_res =
+            run_strict_fs_worker_probe({{WORKERLET_PERMISSION_ALLOW, 1, mixed_fs_dir},
+                                        {WORKERLET_PERMISSION_DENY, 2, secret_dir}},
+                                       mixed_probe_js);
+        workerlet_sandbox_test::remove_test_tree(fs_dir);
+        if (mixed_res != "true|true|true") {
+            fail("win32 workerlet:fs mixed-case ALLOW / 8.3 DENY check failed: " + mixed_res);
         }
     }
     // Negative control (NEW-P1-1): launching without CreateProcessAsUserA

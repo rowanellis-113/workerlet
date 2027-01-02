@@ -32,7 +32,6 @@ WINDOWS_ALLOWED_IMPORT_DLLS = frozenset(
         "secur32.dll",
         "shell32.dll",
         "shlwapi.dll",
-        "ucrtbase.dll",
         "user32.dll",
         "userenv.dll",
         "winhttp.dll",
@@ -41,7 +40,7 @@ WINDOWS_ALLOWED_IMPORT_DLLS = frozenset(
     }
 )
 WINDOWS_ALLOWED_IMPORT_RE = re.compile(
-    r"^(?:api-ms-win-[a-z0-9_.-]+|ext-ms-win-[a-z0-9_.-]+|vcruntime[0-9_]+|msvcp[0-9_]+|bcrypt[a-z0-9_]*)\.dll$"
+    r"^(?:api-ms-win-[a-z0-9_.-]+|ext-ms-win-[a-z0-9_.-]+|bcrypt[a-z0-9_]*)\.dll$"
 )
 FORBIDDEN_CMAKE_EXPORT_PATTERNS = (
     (re.compile(r"/Applications/Xcode", re.I), "macOS Xcode runner path"),

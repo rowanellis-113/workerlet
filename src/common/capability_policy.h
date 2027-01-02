@@ -60,6 +60,11 @@ class CapabilityPolicy {
     ModuleDecision module_decision(const std::string& name) const;
     PermissionDecision evaluate(workerlet_permission_name permission,
                                 const std::string& resource) const;
+    // Evaluates a canonical OS-resolved final path (e.g. GetFinalPathNameByHandleW
+    // on Windows). On Windows, DENY and ALLOW match case-insensitively on the
+    // canonical path; on POSIX this delegates directly to evaluate().
+    PermissionDecision evaluate_final_path(workerlet_permission_name permission,
+                                           const std::string& resource) const;
     PermissionDecision query(workerlet_permission_name permission, const std::string& resource,
                              uint16_t port) const;
     bool engine_operation_allowed(const std::string& operation) const;

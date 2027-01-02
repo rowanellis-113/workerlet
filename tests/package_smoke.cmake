@@ -414,7 +414,12 @@ function derOid(bytes) {
 }
 
 function derInt(buf) {
-  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  let b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  let i = 0;
+  while (i < b.length - 1 && b[i] === 0) {
+    i += 1;
+  }
+  b = b.subarray(i);
   return derTlv(0x02, (b[0] & 0x80) !== 0 ? Buffer.concat([Buffer.from([0x00]), b]) : b);
 }
 

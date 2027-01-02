@@ -2159,7 +2159,7 @@ const crlfBytes = new Uint8Array([0x0d, 0x0a]);
 const doubleCrlfBytes = new Uint8Array([0x0d, 0x0a, 0x0d, 0x0a]);
 
 function extractBoundary(contentType) {
-  const match = /boundary\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;]+))/i.exec(contentType);
+  const match = /(?:^|;)\s*boundary\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;]+))/i.exec(contentType);
   if (!match) {
     throw new bodyTypeError('multipart/form-data missing boundary');
   }

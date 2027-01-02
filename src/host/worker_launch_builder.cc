@@ -599,16 +599,45 @@ bool spawn_and_load_worker(const WorkerLaunchPlan& plan,
     workerlet_worker_config cfg = plan.config;
     std::string env_tls_ca_bundle;
     if (cfg.tls_ca_bundle_path == nullptr || cfg.tls_ca_bundle_path[0] == '\0') {
-        if (const char* ssl_cert_file = std::getenv("SSL_CERT_FILE");
-            ssl_cert_file != nullptr && ssl_cert_file[0] != '\0') {
+#if defined(_WIN32)
+        const wchar_t* ssl_cert_file = _wgetenv(L"SSL_CERT_FILE");
+        if (ssl_cert_file != nullptr && ssl_cert_file[0] != L'\0') {
+            if (!workerlet::win32::wide_to_utf8(ssl_cert_file, &env_tls_ca_bundle) ||
+                env_tls_ca_bundle.empty()) {
+                if (error != nullptr) {
+                    *error = "SSL_CERT_FILE contains invalid UTF-16";
+                }
+                return false;
+            }
             std::error_code ec;
             const std::filesystem::path ca_path(ssl_cert_file);
-            if (std::filesystem::is_regular_file(ca_path, ec) && !ec &&
-                std::filesystem::file_size(ca_path, ec) > 0 && !ec) {
-                env_tls_ca_bundle = ssl_cert_file;
-                cfg.tls_ca_bundle_path = env_tls_ca_bundle.c_str();
+            const bool is_reg = std::filesystem::is_regular_file(ca_path, ec) && !ec;
+            const std::uintmax_t size = is_reg ? std::filesystem::file_size(ca_path, ec) : 0U;
+            if (!is_reg || ec || size == 0U) {
+                if (error != nullptr) {
+                    *error = "SSL_CERT_FILE is not a readable non-empty regular file";
+                }
+                return false;
             }
+            cfg.tls_ca_bundle_path = env_tls_ca_bundle.c_str();
         }
+#else
+        const char* ssl_cert_file = std::getenv("SSL_CERT_FILE");
+        if (ssl_cert_file != nullptr && ssl_cert_file[0] != '\0') {
+            std::error_code ec;
+            const std::filesystem::path ca_path(ssl_cert_file);
+            const bool is_reg = std::filesystem::is_regular_file(ca_path, ec) && !ec;
+            const std::uintmax_t size = is_reg ? std::filesystem::file_size(ca_path, ec) : 0U;
+            if (!is_reg || ec || size == 0U) {
+                if (error != nullptr) {
+                    *error = "SSL_CERT_FILE is not a readable non-empty regular file";
+                }
+                return false;
+            }
+            env_tls_ca_bundle = ssl_cert_file;
+            cfg.tls_ca_bundle_path = env_tls_ca_bundle.c_str();
+        }
+#endif
     }
     std::shared_ptr<WorkerCgroupLease> cgroup_lease;
     if (plan.strict_sandbox && !plan.cgroup_root.empty()) {

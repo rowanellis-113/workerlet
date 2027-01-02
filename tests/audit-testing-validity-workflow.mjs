@@ -417,11 +417,15 @@ export function auditRegisteredTestFiles(rootDir) {
   assert.ok(testFiles.length > 0, 'tests/ must contain test_* files');
 
   const referenceDocs = [];
-  const collectFiles = (dir, extRe) => {
+  const collectFiles = (dir, extRe, { excludeTestPrefixed = false } = {}) => {
     if (!fs.existsSync(dir)) return;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
-      if (entry.isFile() && extRe.test(entry.name)) {
+      if (
+        entry.isFile() &&
+        extRe.test(entry.name) &&
+        !(excludeTestPrefixed && /^test_/.test(entry.name))
+      ) {
         referenceDocs.push({
           rel: path.relative(rootDir, full).replaceAll('\\', '/'),
           content: fs.readFileSync(full, 'utf8'),
@@ -433,7 +437,7 @@ export function auditRegisteredTestFiles(rootDir) {
   collectFiles(path.join(rootDir, 'cmake', 'tests'), /\.cmake$/);
   collectFiles(path.join(rootDir, '.github', 'workflows'), /\.ya?ml$/);
   collectFiles(path.join(rootDir, 'tools'), /\.(?:mjs|py|sh)$/);
-  collectFiles(testsDir, /\.(?:cmake|mjs|py|sh|json)$/);
+  collectFiles(testsDir, /\.(?:cmake|mjs|py|sh|json)$/, { excludeTestPrefixed: true });
   for (const topFile of ['CMakeLists.txt', 'package.json']) {
     const full = path.join(rootDir, topFile);
     if (fs.existsSync(full)) {

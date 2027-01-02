@@ -9,6 +9,7 @@
 #include <thread>
 
 #if defined(_WIN32)
+#include "common/win32_compat.h"
 #include <fcntl.h>
 #include <io.h>
 #if defined(_MSC_VER) && defined(_DEBUG)
@@ -167,18 +168,54 @@ bool basic_descriptors() {
     monitor.reset();
     if (!check(callbacks.load() == 1, "stop callback runs once and joins before destruction"))
         return false;
-#if !defined(_WIN32)
     int sockets[2] = {-1, -1};
+#if defined(_WIN32)
+    if (!check(workerlet::win32::ensure_winsock(), "initialize Winsock for stop socket test"))
+        return false;
+    if (!check(workerlet::win32::create_socket_pair(sockets), "create owned local socket pair"))
+        return false;
+#else
     if (!check(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0, "create owned local socket pair"))
         return false;
+#endif
     monitor = workerlet::host::ParentStopMonitor::create(sockets[0], &error);
     const bool accepted = monitor != nullptr;
-    monitor.reset();
-    close(sockets[0]);
-    close(sockets[1]);
-    if (!check(accepted, "accept readable local socket on Unix"))
-        return false;
+    std::atomic<unsigned> sock_callbacks{0};
+    bool sock_started = false;
+    if (accepted) {
+        sock_started = monitor->start([&] { sock_callbacks.fetch_add(1); }, &error);
+    }
+#if defined(_WIN32)
+    if (sock_started) {
+        (void)_close(sockets[1]);
+        sockets[1] = -1;
+    }
+#else
+    if (sock_started) {
+        close(sockets[1]);
+        sockets[1] = -1;
+    }
 #endif
+    if (sock_started) {
+        const auto sock_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (sock_callbacks.load() == 0 && std::chrono::steady_clock::now() < sock_deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    monitor.reset();
+#if defined(_WIN32)
+    if (sockets[0] >= 0)
+        _close(sockets[0]);
+    if (sockets[1] >= 0)
+        _close(sockets[1]);
+#else
+    if (sockets[0] >= 0)
+        close(sockets[0]);
+    if (sockets[1] >= 0)
+        close(sockets[1]);
+#endif
+    if (!check(accepted && sock_started && sock_callbacks.load() == 1,
+               "accept readable local socket and trigger stop on peer close"))
+        return false;
     return true;
 }
 } // namespace

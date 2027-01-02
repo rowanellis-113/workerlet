@@ -164,7 +164,8 @@ std::string receive_to_eof(int fd) {
     std::string bytes;
     char buffer[4096];
     for (;;) {
-        const ssize_t count = workerlet::win32::recv_fd(fd, buffer, sizeof(buffer), 0);
+        const ssize_t count =
+            workerlet::test_fs::recv_af_unix_eof_aware(fd, buffer, sizeof(buffer), 5000);
         if (count > 0) {
             bytes.append(buffer, static_cast<std::size_t>(count));
             require(bytes.size() <= 64U * 1024U, "Admin HTTP response exceeded the test ceiling");

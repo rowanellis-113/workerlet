@@ -494,7 +494,8 @@ std::string http_request(const std::string& path, const std::string& request) {
     std::string response;
     char buffer[2048];
     for (;;) {
-        const ssize_t count = workerlet::win32::recv_fd(fd, buffer, sizeof(buffer), 0);
+        const ssize_t count =
+            workerlet::test_fs::recv_af_unix_eof_aware(fd, buffer, sizeof(buffer), 5000);
         if (count < 0 && errno == EINTR) {
             continue;
         }

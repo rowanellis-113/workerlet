@@ -161,7 +161,8 @@ std::string read_to_close(int fd) {
     std::string response;
     char buffer[1024];
     for (;;) {
-        const ssize_t count = workerlet::win32::recv_fd(fd, buffer, sizeof(buffer), 0);
+        const ssize_t count =
+            workerlet::test_fs::recv_af_unix_eof_aware(fd, buffer, sizeof(buffer), 2000);
         if (count < 0 && errno == EINTR) {
             continue;
         }

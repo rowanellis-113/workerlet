@@ -421,6 +421,65 @@ int accept_admin_connection(int listener_fd) {
 #endif
 }
 
+void finish_admin_http_connection_close(int fd, int stop_fd) {
+#if defined(_WIN32)
+    const SOCKET sock = static_cast<SOCKET>(_get_osfhandle(fd));
+    if (sock == INVALID_SOCKET) {
+        return;
+    }
+    (void)shutdown(sock, SD_SEND);
+    // RFC 7230 §6.6 bounded lingering close on Windows AF_UNIX: drain any
+    // in-flight client bytes until the peer reads the response + FIN and
+    // closes its end (or stop_fd wakes / 250 ms elapses). This prevents
+    // Winsock AF_UNIX from issuing an abortive RST that drops the buffered
+    // HTTP response when the peer is still sending bytes.
+    const auto linger_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    char discard[512];
+    for (;;) {
+        const ssize_t count = workerlet::win32::read_fd(fd, discard, sizeof(discard));
+        if (count == 0) {
+            break;
+        }
+        if (count > 0) {
+            continue;
+        }
+        if (errno != EAGAIN && errno != EINTR) {
+            break;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= linger_deadline) {
+            break;
+        }
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(linger_deadline - now);
+        workerlet_pollfd descriptors[2] = {};
+        descriptors[0].fd = fd;
+        descriptors[0].events = POLLIN;
+        std::size_t nfds = 1;
+        if (stop_fd >= 0) {
+            descriptors[1].fd = stop_fd;
+            descriptors[1].events = POLLIN;
+            nfds = 2;
+        }
+        const int ready = workerlet::win32::workerlet_poll(
+            descriptors, nfds, static_cast<int>(std::max<std::int64_t>(1, remaining.count())));
+        if (ready <= 0) {
+            break;
+        }
+        if (nfds == 2 && (descriptors[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+            break;
+        }
+        if ((descriptors[0].revents & POLLIN) == 0 &&
+            (descriptors[0].revents & (POLLHUP | POLLERR)) != 0) {
+            break;
+        }
+    }
+#else
+    (void)fd;
+    (void)stop_fd;
+#endif
+}
+
 bool serve_one_admin_http_connection(int listener_fd, const AdminHttpOptions& options,
                                      AdminBackend* backend, std::string* error) {
     // One Unix connection; the listener stays owned by the caller.
@@ -432,17 +491,9 @@ bool serve_one_admin_http_connection(int listener_fd, const AdminHttpOptions& op
         return false;
     }
     const bool served = serve_accepted_admin_http_connection(fd, options, backend, error);
-#if defined(_WIN32)
     if (served) {
-        // Half-close write side before closing so Winsock AF_UNIX flushes the
-        // buffered HTTP response to the peer instead of aborting on unread
-        // client bytes.
-        const SOCKET sock = static_cast<SOCKET>(_get_osfhandle(fd));
-        if (sock != INVALID_SOCKET) {
-            (void)shutdown(sock, SD_SEND);
-        }
+        finish_admin_http_connection_close(fd);
     }
-#endif
     // The wrapper owns the accepted fd: close it exactly once, whether
     // the connection was served or rejected early.
     close(fd);

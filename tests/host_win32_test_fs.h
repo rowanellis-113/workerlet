@@ -776,6 +776,31 @@ inline int connect_af_unix_client(const std::string& path, unsigned recv_timeout
 #endif
 }
 
+// Receives from an AF_UNIX client socket while guarding against the Windows
+// afunix.sys race where WSAPoll reports POLLHUP (peer closed with zero bytes
+// remaining) yet a subsequent blocking recv() hangs until SO_RCVTIMEO.
+inline ssize_t recv_af_unix_eof_aware(int fd, void* buffer, std::size_t size, int timeout_ms) {
+#if defined(_WIN32)
+    workerlet_pollfd pfd = {};
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    const int ready = workerlet::win32::workerlet_poll(&pfd, 1, timeout_ms);
+    if (ready == 0) {
+        errno = EAGAIN;
+        return -1;
+    }
+    if (ready < 0) {
+        return -1;
+    }
+    if ((pfd.revents & POLLIN) == 0 && (pfd.revents & (POLLHUP | POLLERR)) != 0) {
+        return 0;
+    }
+#else
+    (void)timeout_ms;
+#endif
+    return workerlet::win32::recv_fd(fd, buffer, size, 0);
+}
+
 inline bool kill_process_hard(std::int64_t pid) {
     if (pid <= 0) {
         return false;

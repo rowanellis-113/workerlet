@@ -50,6 +50,12 @@ int accept_admin_connection(int listener_fd);
 bool serve_one_admin_http_connection(int listener_fd, const AdminHttpOptions& options,
                                      AdminBackend* backend, std::string* error);
 
+// Performs platform-specific graceful write-side half-close and bounded
+// lingering drain before closing a served Admin connection descriptor.
+// No-op on POSIX; on Windows AF_UNIX, prevents Winsock from discarding the
+// buffered HTTP response with an abortive RST when unread client bytes remain.
+void finish_admin_http_connection_close(int fd, int stop_fd = -1);
+
 } // namespace workerlet::host
 
 #endif

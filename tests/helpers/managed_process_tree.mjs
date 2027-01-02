@@ -338,7 +338,18 @@ export function listChildPids(parentPid) {
     return result;
   }
   if (process.platform === 'win32') {
-    const command = `Get-CimInstance Win32_Process -Filter "ParentProcessId=${parentPid}" | ForEach-Object { $_.ProcessId }`;
+    // Windows reuses PIDs aggressively without clearing ParentProcessId on
+    // still-running processes spawned by an earlier process that held the same
+    // PID, and may attach an OS conhost.exe helper as a child. Filter by
+    // CreationDate >= parent.CreationDate (matching the kernel's unique
+    // (PID, start-time) process identity) and exclude conhost.exe.
+    const command =
+      `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${parentPid}"; ` +
+      `if ($p -and $p.CreationDate -ne $null) { ` +
+      `Get-CimInstance Win32_Process -Filter "ParentProcessId=${parentPid}" | ` +
+      `Where-Object { $_.CreationDate -ne $null -and $_.CreationDate -ge $p.CreationDate -and $_.Name -ne 'conhost.exe' } | ` +
+      `ForEach-Object { $_.ProcessId } ` +
+      `}`;
     const out = execFileSync(
       WIN_POWERSHELL,
       ['-NoProfile', '-NonInteractive', '-Command', command],

@@ -183,7 +183,8 @@ class PublicationTests(unittest.TestCase):
     def test_lexically_different_aliases_are_not_published_twice(self):
         outputs = [self.outputs[0], str(self.root) + "/./bundle.qjsb", self.outputs[2]]
         result = self.run_compiler(outputs)
-        self.assert_diagnostic(result)
+        self.assertEqual(2, result.returncode, result.stderr.decode(errors="replace"))
+        self.assertIn(b"output paths must be distinct", result.stderr)
         self.assertFalse(self.outputs[0].exists())
         self.assertFalse(self.outputs[2].exists())
         self.assert_no_temporaries()

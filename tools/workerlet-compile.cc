@@ -875,20 +875,15 @@ int main(int argc, char** argv) {
         std::fputs("workerlet-compile: invalid claim value\n", stderr);
         return 2;
     }
-    if (bytecode_out == attestation_out || bytecode_out == message_out ||
-        attestation_out == message_out) {
-        std::fputs("workerlet-compile: output paths must be distinct\n", stderr);
-        return 2;
-    }
     const std::string canonical_bytecode_out = canonical_output_key(bytecode_out);
     const std::string canonical_attestation_out = canonical_output_key(attestation_out);
     const std::string canonical_message_out = canonical_output_key(message_out);
-    if (canonical_bytecode_out == canonical_attestation_out ||
+    if (bytecode_out == attestation_out || bytecode_out == message_out ||
+        attestation_out == message_out || canonical_bytecode_out == canonical_attestation_out ||
         canonical_bytecode_out == canonical_message_out ||
         canonical_attestation_out == canonical_message_out) {
-        std::fputs("workerlet-compile: output commit failed: output paths must be distinct\n",
-                   stderr);
-        return 1;
+        std::fputs("workerlet-compile: output paths must be distinct\n", stderr);
+        return 2;
     }
 
     std::vector<std::uint8_t> source;

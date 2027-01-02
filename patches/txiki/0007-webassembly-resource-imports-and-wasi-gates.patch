@@ -2640,7 +2640,7 @@ index 0432744..f776153 100644
 -}
 +export const nativeWebAssembly = wasm ? new WebAssembly() : undefined;
 diff --git a/src/wasm.c b/src/wasm.c
-index 3d175e1..8dfe341 100644
+index 3d175e1..e3ef18c 100644
 --- a/src/wasm.c
 +++ b/src/wasm.c
 @@ -23,6 +23,7 @@
@@ -3036,7 +3036,7 @@ index 3d175e1..8dfe341 100644
 +    for (uint32_t k = 0; k < m->import_table_init_count && k < module_inst->table_count; k++) {
 +        WASMTableInstance *tbl = module_inst->tables[k];
 +        TJSWasmTableInit *init = &m->import_table_inits[k];
-+        if (!tbl || !tbl->elems || init->length == 0) {
++        if (!tbl || init->length == 0) {
 +            continue;
 +        }
 +        uint32_t count = init->length < tbl->cur_size ? init->length : tbl->cur_size;

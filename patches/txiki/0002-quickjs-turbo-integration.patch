@@ -1097,6 +1097,19 @@ index 6a3c6ee..cdf9b53 100644
  ELIGIBLE_OPCODES = (
      "add",
      "add_loc",
+diff --git a/deps/quickjs/vm/tools/common/backports/debugger.py b/deps/quickjs/vm/tools/common/backports/debugger.py
+index 951f267..17e7f94 100644
+--- a/deps/quickjs/vm/tools/common/backports/debugger.py
++++ b/deps/quickjs/vm/tools/common/backports/debugger.py
+@@ -722,7 +722,7 @@ def core_overlay(patched: str, raw: str, root: Path, build_root: Path) -> str:
+         patched,
+         "    if (!abuf || abuf->detached)\n        return;\n    if (abuf->realloc_func) {",
+         "    if (!abuf || abuf->detached) return;\n"
+-        "    if (abuf->data) qjs_debug_on_array_buffer_free(ctx->rt, JS_VALUE_GET_OBJ(obj), abuf);\n"
++        "    if (abuf->data) qjs_debug_on_array_buffer_free(rt, JS_VALUE_GET_OBJ(obj), abuf);\n"
+         "    if (abuf->realloc_func) {",
+         "JS_DetachArrayBuffer backing store invalidation",
+     )
 diff --git a/deps/quickjs/vm/tools/common/backports/keyed_async.py b/deps/quickjs/vm/tools/common/backports/keyed_async.py
 index 2edab72..9e054e2 100644
 --- a/deps/quickjs/vm/tools/common/backports/keyed_async.py
